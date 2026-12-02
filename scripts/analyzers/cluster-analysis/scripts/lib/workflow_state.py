@@ -33,9 +33,12 @@ def cache_key(root, mw, skill_dir, parameters):
             if s.st_size <= 1024 * 1024:
                 digest.update(p.read_bytes())
     code_dir = Path(skill_dir)
+    suffixes = {'.py'}
+    if not parameters.get('skip_report'):
+        suffixes.update({'.md', '.html', '.js', '.css'})
     for p in sorted(code_dir.rglob('*')):
         relative = p.relative_to(code_dir)
-        if p.suffix not in ('.py', '.md', '.html', '.js', '.css'):
+        if p.suffix not in suffixes:
             continue
         if '__pycache__' in relative.parts or 'tests' in relative.parts or not p.is_file():
             continue

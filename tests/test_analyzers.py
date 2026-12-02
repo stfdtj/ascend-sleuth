@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -1089,6 +1090,23 @@ class ClusterCompareTests(AnalyzerTestBase):
 
 
 class ClusterAnalysisTests(AnalyzerTestBase):
+    def test_report_assets_only_affect_report_cache(self):
+        state_path = REPO / "scripts" / "analyzers" / "cluster-analysis" / "scripts" / "lib" / "workflow_state.py"
+        spec = importlib.util.spec_from_file_location("cluster_workflow_state", state_path)
+        state = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(state)
+        source = self.tmp / "cache" / "source"
+        source.mkdir(parents=True)
+        skill = self.tmp / "cache" / "skill"
+        output = self.out("workflow-cache")
+        asset = skill / "scripts" / "report_assets" / "template.html"
+        write_text(asset, "first")
+        before = [state.cache_key(source, output, skill, {"skip_report": flag}) for flag in (True, False)]
+        write_text(asset, "second")
+        after = [state.cache_key(source, output, skill, {"skip_report": flag}) for flag in (True, False)]
+        self.assertEqual(before[0], after[0])
+        self.assertNotEqual(before[1], after[1])
+
     def test_two_cards_keep_json_comparison_after_upstream_update(self):
         root = self.tmp / "multi-card"
         for rank in (0, 1):
