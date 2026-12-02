@@ -65,7 +65,8 @@ def read_result(out_dir: Path) -> dict:
 class AnalyzerTestBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = Path(tempfile.mkdtemp(prefix="sleuth-analyzers-"))
+        # Windows TEMP may use 8.3 aliases; the CLI returns resolved paths.
+        cls.tmp = Path(tempfile.mkdtemp(prefix="sleuth-analyzers-")).resolve()
 
     @classmethod
     def tearDownClass(cls):
