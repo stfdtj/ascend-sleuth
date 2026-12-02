@@ -25,8 +25,8 @@ content:
   tool_name: "客户现场采集器清单与打包入口（scripts/collectors/cli.py，6 个采集器：env-snapshot / cpu-trace / network-evidence / cpu-power-audit / ibmc-dump / ascend-logs）"
   invocation: >-
     先 `python3 scripts/collectors/cli.py list --json` 看可用采集器与返回物；
-    再用 `show <名字> --json` 取脚本路径、用途、适用环境、执行命令、权限、运行影响与返回文件；
-    需要发包时用 `bundle <名字> --out-dir <新目录>` 复制脚本、依赖和 README。
+    再用 `show <名字> --json` 取文件绝对路径、执行条件与回传用途。打开脚本或使用说明核对命令。
+    多文件采集器用 `bundle <名字> --out-dir <新目录> --json` 准备交付文件。
     本命令只读清单、只复制文件：不执行采集、不访问网络、不改客户环境。
   commands:
     list: "`python3 scripts/collectors/cli.py list --json` 取 name / title / kind / purpose / outputs / consumer"
@@ -36,10 +36,11 @@ content:
   output_meaning:
     - "`name` / `title` / `purpose`：推荐时说明「采什么、为什么这条证据能推进当前诊断」"
     - "`environments` / `privilege` / `impact` / `duration`：说明在哪跑、要不要 root、对业务有什么影响、预计多久"
-    - "`command`：`show` 里的「建议命令」把占位符换成现场 PID/路径；`<...>` 是必须替换的占位符"
-    - "`outputs`：客户需要返回的文件；`consumer` 是拿到结果后的分析器"
+    - "`files[].source_absolute` 是工程师本地路径。`bundle_command` 从客户收到的文件目录运行。按现场值替换 PID、CPU 范围或路径。"
+    - "`outputs` 列出回传文件。`consumer` 给出后续分析器，`verification` 给出拿到证据后要核对什么。"
+    - "`customer_instructions` 可作客户说明底稿。按已确认节点、时间窗和业务场景缩写。"
     - "`sensitive`：分享前要复核的敏感信息；脚本的脱敏不是分享许可"
-    - "`bundle` 产物：README.md（给客户看的执行说明）、collector.json（文件哈希与上游提交）、脚本与依赖"
+    - "`delivery_files` 列出 README.md、脚本与依赖的绝对路径及包内文件名。`internal_manifest` 给工程师核对来源与哈希。"
   pitfalls:
     - "**只推荐，不执行**：诊断 agent 不在客户机器上运行采集脚本，也不代客户上传数据；执行与回传由工程师和客户完成"
     - "**先看已有证据**：已有日志/采集包能回答的问题不要重复采集；先按 `sleuth-analyzers` 分析已有数据"

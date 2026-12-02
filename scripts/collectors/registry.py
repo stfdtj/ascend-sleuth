@@ -3,7 +3,7 @@
 """客户现场采集器清单。
 
 一个采集器只描述「采什么、在哪跑、要什么权限、有什么影响、返回什么」；
-清单不执行采集，也不访问网络。新增采集器改这里与各采集器目录、`instructions/`。
+清单不执行采集，也不访问网络。新增采集器改这里与脚本或操作说明。
 """
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ COLLECTORS = [
             "环境变量与 rank table 可能含 IP、路径和部署信息。"
         ),
         "consumer": "ascend-dump-analyzer",
+        "verification": "核对运行环境的驱动、固件和 CANN 版本配套。指定进程时还可核对已加载的库；有前后快照时可查配置漂移。",
         "notes": [
             "单份快照看版本与配套；变更前后各采一份可做配置漂移比对。",
             "采业务进程时追加 --target worker-0=<PID>（可重复），跨快照沿用同一角色名。",
@@ -76,7 +77,7 @@ COLLECTORS = [
         "command": "sudo bash {script} --minimal --no-hostbound --no-ascend-dump --duration 5 "
         "--buffer-size 1024 --cpu-list '<业务CPU列表>'",
         "environments": [
-            "Linux 宿主机，Bash 4+、awk、ftrace 可用",
+            "Linux 宿主机，Bash 4+、awk、tar、gzip 和可用的 ftrace/tracefs",
             "需要 root 或等价能力创建私有 trace instance 并读取 tracefs",
             "容器内通常不可用；应在宿主机执行",
             "Python 3 可选：内嵌环境 dump 需要 Python 3，缺失时跳过该子项并在采集记录中标注",
@@ -91,14 +92,16 @@ COLLECTORS = [
         "outputs": ["cpu_trace_<时间戳>_<随机后缀>.tar.gz"],
         "sensitive": "包含主机名、进程/线程命令行、NPU 与网络拓扑、环境变量白名单值；分享前复核。",
         "consumer": "cpu-host-performance",
+        "verification": "按采样窗口核对指定 CPU 的调度切换、运行分布和频率读数，判断 Host 侧是否还需补证。",
         "notes": [
-            "把 <业务CPU列表> 换成现场核实的逻辑 CPU 编号或范围，例如 0-7,16。"
+            "运行前确认宿主机与获批采集窗口。把 <业务CPU列表> 换成已核实的逻辑 CPU 编号或范围，"
+            "例如 0-7,16。暂时无法确认时先联系现场工程师，保留 --cpu-list 参数，省略它会采集所有 CPU。",
             "命令保留频率轮询和系统快照，省略中断事件、进程发现和内嵌环境快照。",
             "脚本会报告实际缓冲区大小，设置失败时仍可能继续采样。输出默认写当前目录，"
             "可用 --output 指定现场批准的输出目录。",
             "确需中断事件时另行评估全量跟踪。确需目标进程 NUMA 或亲和性数据时另行评估"
             " --hostbound -p PID；该模式还会发现宿主机进程，并收集命令行。",
-            "采集包直接交给 cpu-host-performance 分析，不需要客户安装 Python 包。",
+            "推荐命令仅使用随附的 Bash 脚本和系统命令。回传完整压缩包。",
         ],
     },
     {
@@ -135,14 +138,13 @@ COLLECTORS = [
             "只读计数器：不改 IRQ affinity、RPS/XPS、irqbalance 或网络配置。"
             "两次快照之间按 --interval 等待，不产生业务流量。"
         ),
-        "duration": "约 --interval 秒加少量读取时间（默认 10 秒）。",
+        "duration": "两次计数器快照相隔 10 秒，另计系统信息和网卡查询耗时。",
         "outputs": ["network-window.json"],
         "sensitive": "包含网卡名、PCI 地址、IP 相关配置与中断分布；分享前复核。",
         "consumer": None,
+        "verification": "结合故障窗口，比较两次计数器快照的中断增量，核对网卡队列与 CPU 亲和性。",
         "notes": [
-            "这是 CPU ftrace 采集的补充证据，不替代 cpu-trace；最好与 trace 同一时间窗采集。",
-            "输出目前没有自动消费的适配器：可交给 cpu-host-performance 的报告一起读，"
-            "或由诊断 agent 直接读 JSON 的计数增量与 affinity。",
+            "如果同时采集调度 trace，请尽量对齐两个采集时间窗。",
             "输出路径必须是新文件；重复采集请换文件名。",
         ],
     },
@@ -169,10 +171,11 @@ COLLECTORS = [
         ],
         "privilege": "普通用户通常可读；个别机型需要 root 才能读 cpuinfo_cur_freq。",
         "impact": "只读：不写 sysfs、不改 governor、不启动压测、不联网。",
-        "duration": "约 samples × interval 秒（默认 10 秒）。",
+        "duration": "建议命令读取 10 次，相邻采样间隔 1 秒。",
         "outputs": ["cpu-power-audit.json"],
         "sensitive": "包含 CPU 型号、策略域与频率读数，通常不含业务数据。",
         "consumer": None,
+        "verification": "核对业务窗口内的 governor、策略上限、硬件上限和频率采样。",
         "notes": [
             "应在业务稳定期、代表性负载下采集；空闲时的频率不能代表业务核是否满载。",
             "输出是事实读数：OS 策略、策略上限与硬件上限分别记录，不替诊断下「已满频」结论。",
@@ -183,7 +186,7 @@ COLLECTORS = [
         "name": "ibmc-dump",
         "title": "iBMC 一键收集（带外日志）",
         "kind": "manual",
-        "purpose": "从 iBMC Web 或命令行导出一键收集包，供 ibmc_analyzer 分析服务器硬件与带外事件。",
+        "purpose": "从目标服务器的 iBMC 导出日志包，核对硬件状态、当前告警和历史事件。",
         "files": [
             {
                 "source": "docs/guide/collectors/instructions/ibmc-dump.md",
@@ -193,30 +196,30 @@ COLLECTORS = [
         "command": None,
         "environments": [
             "能访问目标服务器 iBMC 管理网",
-            "浏览器或 iBMC 命令行；不需要在业务 OS 上装软件",
+            "通过浏览器登录 iBMC Web；业务 OS 无需额外软件",
         ],
         "privilege": "需要 iBMC 管理员或具备一键收集/日志导出权限的账号。",
         "impact": "带外操作，不经过业务 OS；一键收集会读取 BMC 日志与硬件状态，通常不影响业务。",
         "duration": "导出通常数分钟，取决于 BMC 日志量。",
-        "outputs": ["含 dump_info/ 的压缩包"],
+        "outputs": ["保存到浏览器下载目录的压缩包（应包含 dump_info/）"],
         "sensitive": "含序列号、IP、账号登录记录、硬件与传感器读数；按客户要求脱敏后再流转。",
         "consumer": "ibmc_analyzer",
+        "verification": "对照故障节点与时间核对当前告警、电源和传感器读数，再与历史硬件事件比较。",
         "steps": [
             "登录 iBMC Web。",
             "进入「维护诊断」→「一键收集」，选择完整日志导出。",
-            "下载压缩包并解压，确认其中包含 dump_info/ 目录。",
-            "把 dump_info/ 目录或压缩包交给 ibmc_analyzer。",
+            "下载压缩包。打开压缩包确认其中有 dump_info/，保留原包回传。",
         ],
         "notes": [
             "不同 iBMC 版本的菜单名可能不同，以现场界面为准。",
-            "多台机器分别导出，一起交给 ibmc_analyzer 做集群对比。",
+            "多台机器分别导出，每份标注对应节点。",
         ],
     },
     {
         "name": "ascend-logs",
         "title": "plog / slog / device / 框架 / dmesg 日志",
         "kind": "manual",
-        "purpose": "按问题时间窗收集 CANN、Device、Host 内核与训练/推理框架日志，供 issue-analyzer 做日志取证。",
+        "purpose": "收集故障时间窗内的 CANN、Device、Host 内核和训练或推理日志，保留报错前后的记录。",
         "files": [
             {
                 "source": "docs/guide/collectors/instructions/ascend-logs.md",
@@ -236,15 +239,16 @@ COLLECTORS = [
             "dmesg_<host>_<时间>.log",
             "journal_<host>.log（如有）",
             "npu_smi_info_<host>.txt 和可用的板卡、故障查询输出",
-            "框架和 rank 日志、问题时间窗及受影响 rank",
+            "framework_<host>.tar.gz（框架和 rank 日志）、问题时间窗及受影响 rank",
         ],
         "sensitive": "日志可能含 IP、路径、模型名、账号与业务数据；分享前按客户要求脱敏。",
         "consumer": "issue-analyzer",
+        "verification": "核对日志的时间窗、节点和 rank，定位第一个相关报错并对照设备及框架日志。",
         "steps": [
             "先确定问题发生的时间窗与受影响 rank。",
             "按随包的 ascend-logs.md 收集 plog、dmesg、npu-smi 与框架日志。",
             "核对覆盖问题窗口的活动日志和轮转文件，保留前后上下文。",
-            "工程师收到后先解包，再把日志目录或日志文件交给 issue-analyzer。",
+            "回传工作目录内的采集文件，并注明故障时间窗与受影响 rank。",
         ],
         "notes": [
             "npu-smi 状态在问题复现时采最准；事后补采仍有参考价值。",

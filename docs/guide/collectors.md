@@ -28,7 +28,7 @@ scripts/collectors/
 |---|---|---|---|---|
 | `env-snapshot` | 脚本 | 系统、驱动/固件、CANN、NPU、环境变量、进程启动环境、rank table、HCCL 链路 | `snapshot-<host>.json` | `ascend-dump-analyzer` |
 | `cpu-trace` | 脚本（root） | Host ftrace、系统快照、NUMA/NPU 拓扑、进程/线程快照 | `cpu_trace_*.tar.gz` | `cpu-host-performance` |
-| `network-evidence` | 脚本 | 网卡到 PCI/NUMA、MSI IRQ、affinity、队列、RPS/XPS、ethtool | `network-window.json` | 与 `cpu-host-performance` 报告一起读 |
+| `network-evidence` | 脚本 | 网卡到 PCI/NUMA、MSI IRQ、affinity、队列、RPS/XPS、ethtool | `network-window.json` | 直接读 JSON，按采集窗口对照 CPU 调度数据 |
 | `cpu-power-audit` | 脚本 | CPUFreq 策略、governor、策略/硬件上限、实际频率采样 | `cpu-power-audit.json` | agent 直接读 |
 | `ibmc-dump` | 人工 | iBMC 一键收集（带外） | 含 `dump_info/` 的压缩包 | `ibmc_analyzer` |
 | `ascend-logs` | 人工 | plog、dmesg、npu-smi、框架/rank 日志 | 日志包与文本 | `issue-analyzer` |
@@ -48,33 +48,27 @@ python3 scripts/collectors/cli.py list --json
 python3 scripts/collectors/cli.py show env-snapshot
 python3 scripts/collectors/cli.py show env-snapshot --json
 
-# 打包成可直接发给客户的目录：脚本 + 依赖 + README.md + collector.json
-python3 scripts/collectors/cli.py bundle env-snapshot --out-dir /tmp/env-snapshot-bundle
+# 准备有依赖的采集包。换成工程师能打开的新目录。
+python3 scripts/collectors/cli.py bundle network-evidence --out-dir "<工程师可访问的新目录>" --json
 ```
 
-`bundle` 只复制文件，不执行、不联网；输出目录必须是新目录或空目录。`collector.json` 记录文件 SHA-256 与上游提交，便于核对客户回传的是同一份脚本。
+从 Sleuth 检出目录运行上述命令。Windows 可用 `python`。`bundle` 只在本地复制文件，输出目录接受新目录或空目录。
+
+发送 `delivery_files` 列出的文件并保留子目录。客户用 `README.md` 确认命令。工程师用 `internal_manifest` 指向的 `collector.json` 核对文件哈希与来源。
 
 ## 推荐给工程师时带什么
 
-按 `show` 的字段给，不要只丢一个路径：
+从 `show --json` 取实际源文件路径和 `bundle_command`。打开脚本或说明核对参数、依赖和生成文件。包含依赖时先打包，用 `delivery_files` 的绝对路径核对每个文件。`customer_instructions` 可作为转发说明的底稿。
 
-| 字段 | 内容 |
-|---|---|
-| 脚本路径 | `show` 输出的「脚本文件」或「交付文件」；需要发包时给 `bundle` 目录 |
-| 采集目的 | 为什么这条证据能推进当前诊断 |
-| 适用环境 | 宿主机/容器、OS、Python 版本、是否为 root |
-| 执行命令 | `show` 的「建议命令」或「执行步骤」，含占位符替换说明 |
-| 权限与运行影响 | 是否 root、是否短时开启 ftrace、是否读取带外、预计耗时 |
-| 客户返回 | `outputs` 列出的文件，必要时附时间窗和节点名 |
-| 后续分析 | `consumer`，并把 analyzer 的调用命令一起给出 |
+给工程师列出发哪些文件、本地路径，以及回传后要验证的问题。客户说明用收到的文件名，写明执行环境、完整命令、权限、运行影响、输出目录和回传文件。脚本未生成结果时收集报错。
 
-Agent 只推荐，不执行采集。`cpu-trace` 需要 root 且会短时开启 ftrace，必须写明现场授权与窗口；`network-evidence` 与 `cpu-power-audit` 是只读采集。
+`cpu-trace` 需要 root，并在采样时开启 ftrace。使用经过确认的业务 CPU 范围和获批的采集窗口。`network-evidence` 与 `cpu-power-audit` 读取运行状态。
 
 ## 与诊断流程的接入
 
-`skills/diagnose/SKILL.md` 步骤 5 与 `skills/diagnose/references/steps/3-cases.md` 的数据缺口段指向 `skills/diagnose/references/collector-dispatch.md`；该文件按缺口选采集器，并说明推荐格式。诊断 agent 不把采集器放进自动调用图，也不因为推荐了采集器就把它当成已执行。
+诊断流程在需要工程师转交工具时调用交付规则。Agent 可以在工程师工作机核验和打包。工程师转发，客户在目标环境执行。[采集器选择与交付规则](../../skills/diagnose/references/collector-dispatch.md)
 
-采集结果回来后，按 `consumer` 调对应 Analyzer；Analyzer 的读法与失败退化见 `skills/diagnose/references/analyzer-dispatch.md`。
+采集结果回来后，先核对节点、时间窗和文件。按 `consumer` 调对应 Analyzer，或按 `verification` 直接核对证据。分析器读法见 [分析器调用说明](../../skills/diagnose/references/analyzer-dispatch.md)。
 
 ## 来源与许可
 

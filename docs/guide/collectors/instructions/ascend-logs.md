@@ -2,11 +2,11 @@
 
 ## 用途
 
-按问题时间窗收集 CANN 平台日志、Device 日志、Host 内核日志与训练/推理框架日志，交给 `issue-analyzer` 做日志取证：清单、错误提取、聚合与回验。
+收集 CANN、Device、Host 内核和训练或推理框架的日志，用于对照故障节点与时间窗内的报错。
 
 ## 适用环境
 
-- Linux 宿主机或容器。
+- 在运行任务的 Linux 环境读取业务日志。在受影响节点的宿主机读取内核日志。
 - 业务用户可读 `~/ascend/log/plog/`；`dmesg`、`/var/log/messages` 和部分 Device 日志需要 root。
 - 不同 CANN 版本的日志目录可能不同，先用实际目录核对，不要假设固定路径。
 
@@ -18,7 +18,7 @@
 
 ## 采集命令
 
-先确定问题发生的时间窗和受影响 rank。以下命令按现场路径调整。
+先确认问题时间窗、时区和受影响 rank。进入一个新的可写目录。把 `START`、`END`、`PLOG_DIR` 和 `FRAMEWORK_LOG_DIR` 换成现场值。生成的文件保存在当前目录。
 
 ```bash
 # 问题时间窗；按实际时间替换
@@ -31,10 +31,11 @@ dmesg -T > dmesg_$(hostname)_$(date +%Y%m%d_%H%M).log
 # 系统日志（有 journalctl 时）
 journalctl --since "$START" --until "$END" > journal_$(hostname).log
 
-# NPU 设备状态与故障历史（问题复现时采最准）
+# NPU 状态。先用 npu-smi info -h 核对版本支持的查询，再按需填写受影响的设备 ID。
 npu-smi info > npu_smi_info_$(hostname).txt
-npu-smi info -t board -i 0 > npu_smi_board_0.txt
-npu-smi info -t fault -i 0 > npu_smi_fault_0.txt
+DEVICE_ID=0
+npu-smi info -t board -i "$DEVICE_ID" > "npu_smi_board_$DEVICE_ID.txt"
+npu-smi info -t fault -i "$DEVICE_ID" > "npu_smi_fault_$DEVICE_ID.txt"
 
 # plog：列出从问题开始后仍有写入的候选文件
 PLOG_DIR="$HOME/ascend/log/plog"
@@ -61,10 +62,10 @@ tar -czf "plog_$(hostname)_window.tar.gz" -C "$PLOG_DIR" -- "host/host-0.log" "d
 - `dmesg_<host>_<时间>.log`
 - `journal_<host>.log`（有则给）
 - `npu_smi_info_<host>.txt`，以及按卡采集的 board/fault 输出（有则给）
-- 训练/推理框架日志与各 rank 输出
-- 问题时间窗、受影响 rank、任务启动时间
+- `framework_<host>.tar.gz`（训练或推理框架日志，包括受影响 rank 的输出）
+- 问题时间窗与时区、节点名、受影响 rank、任务启动时间
 
-工程师收到归档后先解包，再将一个日志目录或一个或多个日志文件传给 `issue-analyzer`。
+把这些文件发给请求采集的工程师。缺文件时注明失败的命令或无法读取的目录，附上报错。
 
 ## 敏感信息
 

@@ -262,11 +262,10 @@ gates:
     branches:
       - when: gap
         action: >-
-          先 `python3 scripts/collectors/cli.py list --json` 看有没有对口的采集器，再用 `show <名字> --json`
-          取脚本路径、用途、适用环境、执行命令、权限、运行影响和客户需要返回的文件。只把脚本与说明交给
-          工程师转客户，不自己执行、不上传、不改客户环境；需要 root 或短时开启 ftrace 的脚本要写明授权
-          与影响。数据回来后按 `consumer` 调对应 Analyzer；已有证据够用时不要重复采集，没有对应采集器
-          时如实说明缺什么，不临时编写采集脚本
+          先读同目录的 collector-dispatch.md，按证据缺口选采集器。
+          用 list 与 show 核查实际文件和依赖，打开脚本或说明确认参数与输出位置。
+          多文件采集器先 bundle。给工程师已核验的绝对路径和验证目标，再附可转发的现场命令、
+          执行环境、权限与影响、产物位置和回传要求。数据回来后按 consumer 或 verification 接续验证
         refs:
           - sleuth-collectors
     caveat_refs:

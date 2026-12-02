@@ -82,6 +82,7 @@ def _payload(item: dict) -> dict:
     if entry_source is not None and entry_target:
         source_command = _command(item, _rel(entry_source))
         bundle_command = _command(item, entry_target)
+    installed = all(file_entry["exists"] for file_entry in files)
     return {
         "name": item["name"],
         "title": item["title"],
@@ -98,10 +99,12 @@ def _payload(item: dict) -> dict:
         "outputs": item["outputs"],
         "sensitive": item["sensitive"],
         "consumer": item.get("consumer"),
+        "verification": item["verification"],
         "steps": item.get("steps") or [],
         "notes": item.get("notes") or [],
         "files": files,
-        "installed": all(file_entry["exists"] for file_entry in files),
+        "installed": installed,
+        "customer_instructions": _readme(item) if installed else None,
     }
 
 
@@ -153,23 +156,25 @@ def cmd_show(args: argparse.Namespace) -> int:
     print(f"权限：{payload['privilege']}")
     print(f"运行影响：{payload['impact']}")
     print(f"预计耗时：{payload['duration']}")
-    if payload["source_command"]:
-        print(f"建议命令：{payload['source_command']}")
-    if payload["steps"]:
+    if payload["installed"] and payload["bundle_command"]:
+        print(f"客户执行命令（在收到的文件目录内）：{payload['bundle_command']}")
+    if payload["installed"] and payload["steps"]:
         print("执行步骤：")
         for index, step in enumerate(payload["steps"], 1):
             print(f"  {index}. {step}")
     print("脚本文件：" if payload["kind"] == "script" else "交付文件：")
     for file_entry in payload["files"]:
         mark = "" if file_entry["exists"] else "（缺失）"
-        print(f"  - {file_entry['source']}{mark}")
+        print(f"  - {file_entry['target']} ← {file_entry['source_absolute']}{mark}")
     print("客户需要返回：")
     for value in payload["outputs"]:
         print(f"  - {value}")
     if payload["consumer"]:
-        print(f"采集后交给：{payload['consumer']}（scripts/analyzers/cli.py run {payload['consumer']}）")
+        print(f"内部分析入口：python3 scripts/analyzers/cli.py run {payload['consumer']}"
+              ' --inputs "<回传材料绝对路径>"')
     else:
         print("采集后交给：无自动适配器；由诊断 agent 直接读 JSON 证据")
+    print(f"回传后验证：{payload['verification']}")
     print(f"敏感信息：{payload['sensitive']}")
     if payload["notes"]:
         print("注意：")
@@ -188,9 +193,7 @@ def _sha256(path: Path) -> str:
 
 def _readme(item: dict) -> str:
     lines = [
-        f"# {item['title']}（{item['name']}）",
-        "",
-        "本采集器在客户现场执行。Sleuth 只负责推荐与交付文件，不操作客户环境。",
+        f"# {item['title']}",
         "",
         "## 用途",
         "",
@@ -213,8 +216,16 @@ def _readme(item: dict) -> str:
         f"预计耗时：{item['duration']}",
         "",
     ]
+    lines += ["## 附件", ""]
+    lines += [f"- `{entry['target']}`" for entry in item["files"]]
+    lines += [""]
     if item["kind"] == "script":
-        lines += ["## 执行命令", "", "```bash", _command(item, item["entry"]), "```", ""]
+        lines += [
+            "## 执行命令", "",
+            "把附件放在一个新的可写目录，保留上面列出的子目录。进入该目录后运行命令。",
+            "", "```bash", _command(item, item["entry"]), "```", "",
+            "命令生成的文件保存在当前目录。", "",
+        ]
     else:
         lines += ["## 执行步骤", ""]
         lines += [f"{index}. {step}" for index, step in enumerate(item.get("steps") or [], 1)]
@@ -223,14 +234,8 @@ def _readme(item: dict) -> str:
     lines += [f"- {value}" for value in item["outputs"]]
     lines += [
         "",
-        "## 采集后交给",
-        "",
-        (
-            f"把结果回传给 Sleuth 侧，由 `{item['consumer']}` 分析"
-            f"（Sleuth 侧执行：`python3 scripts/analyzers/cli.py run {item['consumer']} --inputs <绝对路径>`）。"
-            if item.get("consumer")
-            else "没有自动适配器；把 JSON 与诊断材料一起交给诊断 agent 读取。"
-        ),
+        "请把上述结果发给请求采集的工程师，并注明执行节点、采集时间和时区。"
+        "有文件未生成时，请一并发回报错或终端输出。",
         "",
         "## 敏感信息",
         "",
@@ -241,13 +246,6 @@ def _readme(item: dict) -> str:
         lines += ["## 注意", ""]
         lines += [f"- {value}" for value in item["notes"]]
         lines += [""]
-    lines += [
-        "## 来源",
-        "",
-        f"上游：{UPSTREAM_URL}，提交 `{UPSTREAM_COMMIT_FULL}`。",
-        "上游未声明开源许可；迁入与再分发依据迁入方确认的作者口头授权，尚无书面许可记录。",
-        "",
-    ]
     return "\n".join(lines)
 
 
@@ -257,7 +255,7 @@ def cmd_bundle(args: argparse.Namespace) -> int:
         print(f"未知采集器：{args.name}；可用：{', '.join(x['name'] for x in COLLECTORS)}", file=sys.stderr)
         return 2
     payload = _payload(item)
-    missing = [file_entry["source"] for file_entry in payload["files"] if not file_entry["exists"]]
+    missing = [file_entry["source_absolute"] for file_entry in payload["files"] if not file_entry["exists"]]
     if missing:
         print("以下源文件缺失，未生成采集包：" + "；".join(missing), file=sys.stderr)
         return 1
@@ -291,7 +289,8 @@ def cmd_bundle(args: argparse.Namespace) -> int:
             }
         )
 
-    (out_dir / "README.md").write_text(_readme(item), encoding="utf-8")
+    readme_path = out_dir / "README.md"
+    readme_path.write_text(payload["customer_instructions"], encoding="utf-8")
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "name": item["name"],
@@ -306,6 +305,7 @@ def cmd_bundle(args: argparse.Namespace) -> int:
         "outputs": item["outputs"],
         "sensitive": item["sensitive"],
         "consumer": item.get("consumer"),
+        "verification": item["verification"],
         "steps": item.get("steps") or [],
         "notes": item.get("notes") or [],
         "files": files,
@@ -317,19 +317,24 @@ def cmd_bundle(args: argparse.Namespace) -> int:
         },
         "generated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
     }
-    (out_dir / "collector.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    manifest_path = out_dir / "collector.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    delivery_files = [
+        {"path": name, "absolute_path": str(out_dir / name)}
+        for name in [*(file_entry["path"] for file_entry in files), readme_path.name]
+    ]
 
     if args.json:
-        print(json.dumps({"bundle_dir": str(out_dir), "files": files}, ensure_ascii=False, indent=2))
+        print(json.dumps({
+            "bundle_dir": str(out_dir), "files": files, "delivery_files": delivery_files,
+            "internal_manifest": str(manifest_path),
+        }, ensure_ascii=False, indent=2))
     else:
         print(f"采集包：{out_dir}")
-        print("文件：")
-        for file_entry in files:
-            print(f"  - {file_entry['path']}  sha256={file_entry['sha256'][:16]}…")
-        print("说明：README.md")
-        print("清单：collector.json")
+        print("发给客户（保留子目录）：")
+        for file_entry in delivery_files:
+            print(f"  - {file_entry['path']} ← {file_entry['absolute_path']}")
+        print(f"内部校验清单：{manifest_path}")
         print(f"BUNDLE_DIR={out_dir}")
     return 0
 
