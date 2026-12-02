@@ -1,12 +1,12 @@
 # 来源、许可与本地改动
 
-本地分析脚本来自 hu669293657/skills，固定提交为 bf82e886ddda0a9955c2d5422f50b0b4caeb80b6。原作者为 hu669293657。逐项对应关系见 PROVENANCE.yaml，客户采集脚本见 ../collectors/PROVENANCE.yaml。
+本地分析脚本来自 hu669293657/skills，固定提交为 bf82e886ddda0a9955c2d5422f50b0b4caeb80b6。原作者为 hu669293657。逐项对应关系见[分析器来源清单](PROVENANCE.yaml)。客户采集脚本见[采集器来源清单](../collectors/PROVENANCE.yaml)。
 
 上游未声明开源许可证。迁入方此前确认了作者对迁入和再分发的口头授权，当前尚无书面许可记录。
 
 ## 文件组织
 
-每个分析器的实现放在 scripts/analyzers/<name>/ 中，run.py 是 Sleuth 调用入口。保留运行所需的脚本、模板、配套数据和参考资料。
+分析器实现在 `scripts/analyzers/<name>/`，由 `run.py` 接入 Sleuth。该目录保留运行所需的脚本、报告模板和数据。参考文档见[文档目录](../../README.md)。
 
 客户采集脚本位于 scripts/collectors/ascend-dump/ 和 scripts/collectors/cpu-host/。CPU ftrace 采集与分析器共用同一份脚本，通过采集器清单打包。
 

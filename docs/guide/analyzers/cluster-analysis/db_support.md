@@ -1,4 +1,4 @@
-# DB-only 适配契约（references/db_support.md）
+# DB-only 适配契约
 
 实际分析先经 `scripts/lib/analysis_scope.py` 统一口径：无分步时整段按每卡一个 `prof` step。原始 DB NULL-step/窗口事实仍由下述 reader 保留；详见 [whole_prof_step.md](whole_prof_step.md)。
 

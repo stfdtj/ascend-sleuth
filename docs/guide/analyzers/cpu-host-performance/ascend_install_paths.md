@@ -68,4 +68,4 @@ done
 - [华为环境变量说明](https://www.hiascend.com/doc_center/source/zh/CANNCommunityEdition/910/maintenref/envvar/envref_07_0003.html)
 - [整包版本查询](https://www.hiascend.com/doc_center/source/zh/canncommercial/850/softwareinst/instg/instg_0064.html)
 
-本页按上游 `cpu-host-performance/references/ascend_install_paths.md` 整理，上游固定提交见 `scripts/analyzers/PROVENANCE.yaml`。
+本页按上游 `cpu-host-performance/references/ascend_install_paths.md` 整理，上游固定提交见 [来源清单](../PROVENANCE.yaml)。

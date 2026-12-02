@@ -2,7 +2,7 @@
 
 当前有 7 个分析器通过 Python 命令调用。环境快照支持单份版本配套与多份配置漂移，单卡 Prof 对比提供 Host/Device 热点。`vllm-ascend-tuning` 提供调优说明和配置模板。单卡性能对比的读法见[性能基准对照](../../references/methodologies/performance-baseline-comparison-reading.yaml)。
 
-上游来源、固定提交与许可状态见 [NOTICE.md](NOTICE.md) 和 [PROVENANCE.yaml](PROVENANCE.yaml)。客户现场采集见 [collectors](../collectors/README.md)。
+上游来源、固定提交与许可状态见 [来源与许可](analyzers/NOTICE.md) 和 [PROVENANCE.yaml](analyzers/PROVENANCE.yaml)。客户现场采集见 [采集器指南](collectors.md)。
 
 ## 目录
 
@@ -11,7 +11,7 @@ scripts/analyzers/
 ├── cli.py                 查看状态、启停和运行分析器
 ├── registry.py            分析器清单与输入形态
 ├── _lib.py                开关、路径校验、子进程、result.json
-└── <name>/                适配器、分析脚本、模板和所需参考资料
+└── <name>/                适配器、分析脚本、报告模板和运行数据
 ```
 
 ## 启用分析器
@@ -100,7 +100,7 @@ python3 scripts/analyzers/cli.py run <name> --inputs "<绝对路径 1>
 
 ## 客户现场采集（不在自动调用范围）
 
-分析路径本身是离线的：适配器只读已有输入，不调用采集脚本。没有现成数据时返回缺路径/缺数据，由工程师通过 [collectors](../collectors/README.md) 选择脚本交给客户现场执行；采集不在自动调用图里。
+分析路径本身是离线的：适配器只读已有输入，不调用采集脚本。没有现成数据时返回缺路径/缺数据，由工程师通过 [采集器指南](collectors.md) 选择脚本交给客户现场执行；采集不在自动调用图里。
 
 `cpu-host-performance` 生成的 `cpu_binder_simple.py` 是建议脚本，本次不执行；执行前需人工核对 PID、线程身份与回退。
 

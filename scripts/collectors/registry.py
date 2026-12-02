@@ -186,7 +186,7 @@ COLLECTORS = [
         "purpose": "从 iBMC Web 或命令行导出一键收集包，供 ibmc_analyzer 分析服务器硬件与带外事件。",
         "files": [
             {
-                "source": "scripts/collectors/instructions/ibmc-dump.md",
+                "source": "docs/guide/collectors/instructions/ibmc-dump.md",
                 "target": "ibmc-dump.md",
             }
         ],
@@ -219,7 +219,7 @@ COLLECTORS = [
         "purpose": "按问题时间窗收集 CANN、Device、Host 内核与训练/推理框架日志，供 issue-analyzer 做日志取证。",
         "files": [
             {
-                "source": "scripts/collectors/instructions/ascend-logs.md",
+                "source": "docs/guide/collectors/instructions/ascend-logs.md",
                 "target": "ascend-logs.md",
             }
         ],

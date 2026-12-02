@@ -672,7 +672,7 @@ CATEGORIES = [
 ]
 
 # 扩展 recipe：随全量执行、产出 csv 并计入状态，但不注册 CATEGORIES
-# （不进入五大类能力矩阵汇总，定位见 references/recipes_catalog.md）
+# （不进入五大类能力矩阵汇总，定位见 docs/guide/analyzers/cluster-analysis/recipes_catalog.md）
 EXTRA_RECIPES = [
     ('communication_bandwidth_sum', recipe_communication_bandwidth_sum),
 ]

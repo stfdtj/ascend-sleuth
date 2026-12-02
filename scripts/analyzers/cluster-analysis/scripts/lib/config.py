@@ -2,7 +2,7 @@
 """共享常量：目录名、产物名、通信算子正则。
 
 单一事实来源（SSOT）：所有跨脚本共享的常量只允许定义在这里
-（约定见 references/pipeline.md「扩展守则」）。
+（约定见 docs/guide/analyzers/cluster-analysis/pipeline.md「扩展守则」）。
 """
 
 import re

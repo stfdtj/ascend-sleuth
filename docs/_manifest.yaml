@@ -137,6 +137,96 @@ docs:
   - path: docs/guide/handoff.md
     layer: guide
     purpose: 把一单诊断交到另一台机器继续（交接包的布局、交接单字段、两条命令的契约与强度边界）
+  - path: docs/guide/analyzers.md
+    layer: guide
+    purpose: 启用离线分析器、选择输入和读取报告
+  - path: docs/guide/analyzers/NOTICE.md
+    layer: guide
+    purpose: 离线分析器的上游来源、许可与本地改动
+  - path: docs/guide/collectors.md
+    layer: guide
+    purpose: 按证据缺口选择采集器、打包和交付
+  - path: docs/guide/collectors/instructions/ibmc-dump.md
+    layer: guide
+    purpose: 人工采集 iBMC 日志包
+  - path: docs/guide/collectors/instructions/ascend-logs.md
+    layer: guide
+    purpose: 人工采集昇腾设备与训练日志
+  - path: docs/guide/analyzers/cluster-analysis/db_support.md
+    layer: guide
+    purpose: 集群性能分析的 DB 导出读取与字段约定
+  - path: docs/guide/analyzers/cluster-analysis/html_template_spec.md
+    layer: guide
+    purpose: 集群性能分析报告的 HTML 模板约定
+  - path: docs/guide/analyzers/cluster-analysis/insight_localization.md
+    layer: guide
+    purpose: 从单卡时间线定位集群性能问题
+  - path: docs/guide/analyzers/cluster-analysis/msprof_cli.md
+    layer: guide
+    purpose: 集群分析与 msprof-analyze 命令的对应关系
+  - path: docs/guide/analyzers/cluster-analysis/pipeline.md
+    layer: guide
+    purpose: 集群性能分析各步骤的输入和产物
+  - path: docs/guide/analyzers/cluster-analysis/recipes_catalog.md
+    layer: guide
+    purpose: 集群性能分析支持的指标和计算方式
+  - path: docs/guide/analyzers/cluster-analysis/whole_prof_step.md
+    layer: guide
+    purpose: 缺少 step 标识时的整段性能分析规则
+  - path: docs/guide/analyzers/cluster-compare/db_schema.md
+    layer: guide
+    purpose: 双集群对比读取的数据库字段
+  - path: docs/guide/analyzers/cluster-compare/text_schema.md
+    layer: guide
+    purpose: 双集群对比读取的文本字段
+  - path: docs/guide/analyzers/cpu-host-performance/analysis_v2.md
+    layer: guide
+    purpose: 主机侧性能分析与旧采集包兼容说明
+  - path: docs/guide/analyzers/cpu-host-performance/ascend_host_thread_knowledge.md
+    layer: guide
+    purpose: 昇腾主机线程与设备任务的对应关系
+  - path: docs/guide/analyzers/cpu-host-performance/ascend_install_paths.md
+    layer: guide
+    purpose: 昇腾软件包安装路径与版本文件
+  - path: docs/guide/analyzers/cpu-host-performance/binding_workflow.md
+    layer: guide
+    purpose: CPU 绑核方案的现场审计流程
+  - path: docs/guide/analyzers/cpu-host-performance/collection_contract.md
+    layer: guide
+    purpose: 主机性能采集包的字段与文件约定
+  - path: docs/guide/analyzers/cpu-host-performance/hostbound_diagnosis_rules.md
+    layer: guide
+    purpose: 主机侧性能瓶颈的判读方法
+  - path: docs/guide/analyzers/cpu-host-performance/npu_numa_binding.md
+    layer: guide
+    purpose: NPU 拓扑与 NUMA 绑核建议
+  - path: docs/guide/analyzers/cpu-host-performance/official_tool_integration.md
+    layer: guide
+    purpose: 主机性能分析引用的官方工具
+  - path: docs/guide/analyzers/ibmc_analyzer/file_inventory.md
+    layer: guide
+    purpose: iBMC 日志包的文件清单
+  - path: docs/guide/analyzers/ibmc_analyzer/judgement.md
+    layer: guide
+    purpose: iBMC 日志和传感器的判读规则
+  - path: docs/guide/analyzers/ibmc_analyzer/versions.md
+    layer: guide
+    purpose: iBMC 日志中的组件版本读取方式
+  - path: docs/guide/analyzers/issue-analyzer/analysis-strategy.md
+    layer: guide
+    purpose: 故障日志的取证顺序
+  - path: docs/guide/analyzers/issue-analyzer/fault-patterns.md
+    layer: guide
+    purpose: 故障日志中的常见错误特征
+  - path: docs/guide/analyzers/issue-analyzer/log-structure.md
+    layer: guide
+    purpose: 昇腾故障日志中的文件和字段
+  - path: docs/guide/analyzers/issue-analyzer/report-template.md
+    layer: guide
+    purpose: 故障日志分析的报告样例
+  - path: docs/guide/analyzers/cpu-host-performance/report_template.md
+    layer: guide
+    purpose: 主机侧性能分析的报告样例
   - path: docs/plan/roadmap.md
     layer: plan
     purpose: 闸门驱动的演进计划（每个事项的入口条件与验收标准）

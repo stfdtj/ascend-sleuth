@@ -1,6 +1,6 @@
 # 八阶段流水线规范（pipeline.md）
 
-> 本文件是执行链路的**单一事实来源（SSOT）**：所有命令、参数与产物路径均以 `scripts/run_workflow.py` 及各脚本 argparse 实现为准（核实基准：当前 scripts/ 代码）。
+本页命令从仓库内的 `scripts/analyzers/cluster-analysis/` 执行。参数与产物路径以该目录下的 `scripts/run_workflow.py` 和各步骤脚本为准。
 
 ## 1. 目录与产物契约
 

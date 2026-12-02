@@ -46,8 +46,8 @@ def _machine_label(machine: dict) -> str:
     return label or Path(str(machine.get("source_root") or "unknown")).name
 
 
-# 机型 → 预期卡数。只登记本目录 references/versions.md 列出的 Atlas/KunTai
-# 整机机型（每节点 8 卡）；未登记的机型不做数量判定，避免把别的机型按 8 卡误判。
+# 机型与版本见 docs/guide/analyzers/ibmc_analyzer/versions.md。
+# 下表仅登记每节点 8 卡的 Atlas/KunTai 整机机型。未登记的机型不做数量判定。
 NPU_COUNT_BY_MODEL = (
     (re.compile(r"Atlas\s*800[IT]\s*A2(?!\s*2UP)", re.IGNORECASE), 8),
     (re.compile(r"Atlas\s*900\s*A2", re.IGNORECASE), 8),

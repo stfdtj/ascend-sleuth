@@ -1,6 +1,6 @@
 # 最终 HTML 报告模板规范（P7 report_generator.py）
 
-> 本规范适用于 P7 总报告及其配套 HTML。双卡比对子报告的模板、样式和交互脚本位于 `scripts/prof_compare/`。
+本规范适用于 P7 总报告及其配套 HTML。文中的 `scripts/` 路径相对于仓库内的 `scripts/analyzers/cluster-analysis/`。
 
 卡级 Prof 和已有集群输出共用 P7 主报告模板。首页分别显示用于出报的集群 Rank × Step 覆盖与可用卡级 Prof 覆盖，缺少证据的卡级章节和导航项按需省略。
 

@@ -37,11 +37,11 @@ collectors:
   patches: none
 - name: ibmc-dump
   upstream_path: ibmc_analyzer/README.md
-  local_path: scripts/collectors/instructions/ibmc-dump.md
+  local_path: docs/guide/collectors/instructions/ibmc-dump.md
   upstream_entry: null
   patches: 重新撰写为面向客户的操作说明，只保留一键收集的入口与返回物
 - name: ascend-logs
   upstream_path: issue-analyzer/references/log-structure.md
-  local_path: scripts/collectors/instructions/ascend-logs.md
+  local_path: docs/guide/collectors/instructions/ascend-logs.md
   upstream_entry: null
   patches: 重新撰写为面向客户的操作说明，保留上游的现场采集命令并去掉分析侧内容

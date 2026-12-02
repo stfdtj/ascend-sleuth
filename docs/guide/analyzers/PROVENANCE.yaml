@@ -72,16 +72,16 @@ patches:
 - file: scripts/analyzers/ibmc_analyzer/scripts/parse_bmc_collect.py
   change: 每台机器 JSON 文件名加入序列号，仍冲突时追加序号
   reason: 同名目录或同名压缩包的不同机器不能互相覆盖
-- file: scripts/analyzers/cpu-host-performance/references/ascend_install_paths.md
+- file: docs/guide/analyzers/cpu-host-performance/ascend_install_paths.md
   change: 按上游固定提交整理安装路径说明，补现场采集需要的目录与版本文件
   reason: 原本地链接指向未交付文件
-- file: scripts/analyzers/cpu-host-performance/references/binding_workflow.md
+- file: docs/guide/analyzers/cpu-host-performance/binding_workflow.md
   change: 客户生成指南与定制容量预算改为固定上游提交链接
   reason: 对应生成器不在本仓交付范围
-- file: scripts/analyzers/cpu-host-performance/references/collection_contract.md
+- file: docs/guide/analyzers/cpu-host-performance/collection_contract.md
   change: 定制绑定说明改为固定上游提交链接
   reason: 对应生成器不在本仓交付范围
-- file: scripts/analyzers/cpu-host-performance/references/npu_numa_binding.md
+- file: docs/guide/analyzers/cpu-host-performance/npu_numa_binding.md
   change: 客户模板与定制容量预算改为固定上游提交链接
   reason: 对应生成器不在本仓交付范围
 - file: scripts/analyzers/cpu-host-performance/analyzer/analyze_cpu_trace.py
@@ -98,6 +98,6 @@ patches:
   change: 将上游标准库工作簿模块移入 lib，并更新 compare_fallback 导入
   reason: 保留双卡差异工作簿，复用独立单卡对比入口
 collectors:
-  manifest: scripts/collectors/PROVENANCE.yaml
+  manifest: docs/guide/collectors/PROVENANCE.yaml
   note: 采集脚本与人工采集说明的来源、固定提交与改动记在采集器目录的 PROVENANCE.yaml
 implementation_root: scripts/analyzers

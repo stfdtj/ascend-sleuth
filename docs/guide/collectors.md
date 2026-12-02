@@ -14,10 +14,11 @@ collector（现场采集） → 返回文件 → analyzer（离线提取事实�
 scripts/collectors/
 ├── cli.py                  list / show / bundle 三个入口
 ├── registry.py             采集器清单（用途、环境、权限、影响、返回文件）
-├── instructions/           人工采集说明（iBMC、日志）
 ├── ascend-dump/            环境采集脚本
 └── cpu-host/               CPU 和网卡采集脚本与依赖
 ```
+
+[iBMC 采集说明](collectors/instructions/ibmc-dump.md)和[昇腾日志采集说明](collectors/instructions/ascend-logs.md)随对应采集包交付。
 
 `cpu-trace` 使用 Analyzer 侧已保留的 `cpu_trace_collect.sh`，不复制第二份。其余脚本在各自的采集器目录下。
 
@@ -34,7 +35,7 @@ scripts/collectors/
 
 `network-evidence` 与 `cpu-power-audit` 目前没有自动消费的适配器，输出由诊断 agent 直接读；这是有意的：先把证据拿回来，不为它们各写一个分析器。
 
-Profiling 数据采集没有新增脚本：性能类数据缺口继续按 [`msprof-collect-parse`](../../references/tools/msprof-collect-parse.yaml) 等先验词条给命令；本目录只补环境、Host、BMC 与日志侧证据。
+Profiling 数据采集没有新增脚本：性能类数据缺口继续按 [`msprof-collect-parse`](../../references/tools/msprof-collect-parse.yaml) 等先验词条给命令；这里列出的采集器补充环境、Host、BMC 与日志侧证据。
 
 ## 使用
 
@@ -77,4 +78,4 @@ Agent 只推荐，不执行采集。`cpu-trace` 需要 root 且会短时开启 f
 
 ## 来源与许可
 
-上游来源、固定提交、文件对应关系与改动见 [PROVENANCE.yaml](PROVENANCE.yaml)。上游未声明开源许可；迁入与再分发依据迁入方确认的作者口头授权，尚无书面许可记录。保留原作者署名。
+上游来源、固定提交、文件对应关系与改动见 [PROVENANCE.yaml](collectors/PROVENANCE.yaml)。上游未声明开源许可；迁入与再分发依据迁入方确认的作者口头授权，尚无书面许可记录。保留原作者署名。

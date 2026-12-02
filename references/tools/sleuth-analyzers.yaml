@@ -6,7 +6,7 @@ summary: '内置分析器默认关闭。status 列出可用工具和启用命令
 sources:
   - type: engineer-input
     engineer: "ascend-sleuth 维护者（本次迁入的适配层作者）"
-    document: "scripts/analyzers/cli.py、scripts/analyzers/registry.py、scripts/analyzers/_lib.py、scripts/analyzers/README.md、skills/diagnose/references/analyzer-dispatch.md"
+    document: "scripts/analyzers/cli.py、scripts/analyzers/registry.py、scripts/analyzers/_lib.py、docs/guide/analyzers.md、skills/diagnose/references/analyzer-dispatch.md"
     input_session: "session-b307be67-960e-48dd-a1ef-ee10a2d91d24"
     confirmed_at: 2026-11-27
     verification: cross-checked-source

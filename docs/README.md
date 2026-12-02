@@ -74,6 +74,36 @@
 - [reference-ingest-pipeline.md](../docs/guide/reference-ingest-pipeline.md) — 文档仓 → reference 的导入管道（状态文件、成本结构、已知坑）
 - [windows-setup.md](../docs/guide/windows-setup.md) — Windows 下让 agent 发现 skills：三种状态的判别与两条修法
 - [handoff.md](../docs/guide/handoff.md) — 把一单诊断交到另一台机器继续（交接包的布局、交接单字段、两条命令的契约与强度边界）
+- [analyzers.md](../docs/guide/analyzers.md) — 启用离线分析器、选择输入和读取报告
+- [NOTICE.md](../docs/guide/analyzers/NOTICE.md) — 离线分析器的上游来源、许可与本地改动
+- [collectors.md](../docs/guide/collectors.md) — 按证据缺口选择采集器、打包和交付
+- [ibmc-dump.md](../docs/guide/collectors/instructions/ibmc-dump.md) — 人工采集 iBMC 日志包
+- [ascend-logs.md](../docs/guide/collectors/instructions/ascend-logs.md) — 人工采集昇腾设备与训练日志
+- [db_support.md](../docs/guide/analyzers/cluster-analysis/db_support.md) — 集群性能分析的 DB 导出读取与字段约定
+- [html_template_spec.md](../docs/guide/analyzers/cluster-analysis/html_template_spec.md) — 集群性能分析报告的 HTML 模板约定
+- [insight_localization.md](../docs/guide/analyzers/cluster-analysis/insight_localization.md) — 从单卡时间线定位集群性能问题
+- [msprof_cli.md](../docs/guide/analyzers/cluster-analysis/msprof_cli.md) — 集群分析与 msprof-analyze 命令的对应关系
+- [pipeline.md](../docs/guide/analyzers/cluster-analysis/pipeline.md) — 集群性能分析各步骤的输入和产物
+- [recipes_catalog.md](../docs/guide/analyzers/cluster-analysis/recipes_catalog.md) — 集群性能分析支持的指标和计算方式
+- [whole_prof_step.md](../docs/guide/analyzers/cluster-analysis/whole_prof_step.md) — 缺少 step 标识时的整段性能分析规则
+- [db_schema.md](../docs/guide/analyzers/cluster-compare/db_schema.md) — 双集群对比读取的数据库字段
+- [text_schema.md](../docs/guide/analyzers/cluster-compare/text_schema.md) — 双集群对比读取的文本字段
+- [analysis_v2.md](../docs/guide/analyzers/cpu-host-performance/analysis_v2.md) — 主机侧性能分析与旧采集包兼容说明
+- [ascend_host_thread_knowledge.md](../docs/guide/analyzers/cpu-host-performance/ascend_host_thread_knowledge.md) — 昇腾主机线程与设备任务的对应关系
+- [ascend_install_paths.md](../docs/guide/analyzers/cpu-host-performance/ascend_install_paths.md) — 昇腾软件包安装路径与版本文件
+- [binding_workflow.md](../docs/guide/analyzers/cpu-host-performance/binding_workflow.md) — CPU 绑核方案的现场审计流程
+- [collection_contract.md](../docs/guide/analyzers/cpu-host-performance/collection_contract.md) — 主机性能采集包的字段与文件约定
+- [hostbound_diagnosis_rules.md](../docs/guide/analyzers/cpu-host-performance/hostbound_diagnosis_rules.md) — 主机侧性能瓶颈的判读方法
+- [npu_numa_binding.md](../docs/guide/analyzers/cpu-host-performance/npu_numa_binding.md) — NPU 拓扑与 NUMA 绑核建议
+- [official_tool_integration.md](../docs/guide/analyzers/cpu-host-performance/official_tool_integration.md) — 主机性能分析引用的官方工具
+- [file_inventory.md](../docs/guide/analyzers/ibmc_analyzer/file_inventory.md) — iBMC 日志包的文件清单
+- [judgement.md](../docs/guide/analyzers/ibmc_analyzer/judgement.md) — iBMC 日志和传感器的判读规则
+- [versions.md](../docs/guide/analyzers/ibmc_analyzer/versions.md) — iBMC 日志中的组件版本读取方式
+- [analysis-strategy.md](../docs/guide/analyzers/issue-analyzer/analysis-strategy.md) — 故障日志的取证顺序
+- [fault-patterns.md](../docs/guide/analyzers/issue-analyzer/fault-patterns.md) — 故障日志中的常见错误特征
+- [log-structure.md](../docs/guide/analyzers/issue-analyzer/log-structure.md) — 昇腾故障日志中的文件和字段
+- [report-template.md](../docs/guide/analyzers/issue-analyzer/report-template.md) — 故障日志分析的报告样例
+- [report_template.md](../docs/guide/analyzers/cpu-host-performance/report_template.md) — 主机侧性能分析的报告样例
 
 **计划与就绪度（想知道"下一步做什么"时读）**
 *你要排下一步工作，或评估能不能推广给一个团队时*

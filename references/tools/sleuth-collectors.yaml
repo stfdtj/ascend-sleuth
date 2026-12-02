@@ -6,7 +6,7 @@ summary: '客户现场数据采集器的选择与交付：环境快照、ftrace�
 sources:
   - type: engineer-input
     engineer: "ascend-sleuth 维护者（采集器适配层作者）"
-    document: "scripts/collectors/cli.py、scripts/collectors/registry.py、scripts/collectors/README.md、skills/diagnose/references/collector-dispatch.md"
+    document: "scripts/collectors/cli.py、scripts/collectors/registry.py、docs/guide/collectors.md、skills/diagnose/references/collector-dispatch.md"
     url: "https://github.com/hu669293657/skills/tree/bf82e886ddda0a9955c2d5422f50b0b4caeb80b6"
     input_session: "session-b307be67-960e-48dd-a1ef-ee10a2d91d24"
     confirmed_at: 2026-11-27

@@ -34,4 +34,4 @@
 3. 汇总 `recipes_summary.md/json` 必须覆盖全部 24 项（23 正式 + 1 扩展）与五大类归类，供最终报告"进阶分析"分区集中展示。
 4. 单位纪律（db μs / text-CSV μs / text-JSON ms；CSV 列名带单位；报告层统一 ms）统一以 SKILL.md「执行规则」为准，本文件不再重复。
 
-通信等待的精确实例去重与下发归因、计算关键热点、Free 具体区间由 P6a Insight 定位器补充；聚合 recipe 不等同于已经找到根因，输出口径见 references/insight_localization.md。
+通信等待的精确实例去重与下发归因、计算关键热点、Free 具体区间由 P6a Insight 定位器补充；聚合 recipe 不等同于已经找到根因，输出字段见[卡级定位说明](insight_localization.md)。

@@ -7,7 +7,7 @@ TEXT 导出缺失时，本模块提供与 TEXT 等价的基础数据视图（ste
 cluster / compare / insight 共用，禁止各脚本自行实现 SQL。
 
 已验证 schema（真实样本 db/ddp_level1_20261012_033349、db/qwen3_8b_tp4_100，
-详见 references/db_support.md）：
+详见 docs/guide/analyzers/cluster-analysis/db_support.md）：
   analysis.db::StepTraceTime   列值单位 us；step 可为 NULL（NULL = 采集窗，
                                不是训练 step）；deviceId 列可有可无。
   analysis.db::CommAnalyzer{Time,Bandwidth,Matrix}  时间列单位 ms（经带宽
@@ -32,7 +32,7 @@ from lib.common import is_junk
 
 ANALYSIS_DB = 'analysis.db'
 # capture window 的派生 step 标签前缀（写入派生产物时必须可辨识、非数字，
-# 避免被误认为训练 step；契约见 references/db_support.md）
+# 避免被误认为训练 step；契约见 docs/guide/analyzers/cluster-analysis/db_support.md）
 WINDOW_PREFIX = 'w'
 
 _COMM_STEP_RE = re.compile(r'^step(\d+)$', re.IGNORECASE)
