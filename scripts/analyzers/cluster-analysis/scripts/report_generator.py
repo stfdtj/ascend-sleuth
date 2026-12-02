@@ -31,7 +31,7 @@ from urllib.parse import quote
 from lib.common import read_json
 from lib.config import DIR_REPORTS, PROF_COMPARE_REPORT
 from lib.communication_top import communication_tops
-from lib.rank_timing import rank_timing_panel
+from lib.rank_timing import rank_timing_panel, summarize_steps
 
 # ---------- 外置报告模板（scripts/report_assets/）----------
 # 模板/样式/图表脚本与代码解耦：改报告外观无需动 Python 逻辑。
@@ -595,47 +595,29 @@ def sec_overview(detect, advisor, cluster_summary, mode, num='1', locator=None):
 </section>'''
 
 
-def sec_cluster(cluster_summary, num='3'):
+def sec_cluster(cluster_summary, num='3', timing=None):
     ts = (cluster_summary or {}).get('time_summary', [])
     if not ts:
         return ''
-    steps, _ = steps_ranks(ts)
+    timing = timing if timing is not None else summarize_steps(ts, cluster_summary.get('analysis_scope'))
+    steps = timing['steps']
+    if not steps:
+        return ''
     rank_chart = rank_timing_panel(ts, cluster_summary.get('legacy_zero_fields'))
 
-    # per-step aggregation across ranks
-    by_step = {}
-    for t in ts:
-        by_step.setdefault(str(t['step']), []).append(t)
-    metric_keys = ('computing(us)', 'communication_not_overlapped(us)', 'free(us)')
-    parts_by_step = {s: [complete_average(by_step[s], key) for key in metric_keys] for s in steps}
-    comp_avg, comm_avg, free_avg = [
-        [round(value / 1000, 2) if value is not None else None for value in series]
-        for series in zip(*parts_by_step.values())]
-    step_rows = []
-    stage_avg_l, spread_l, slowest_l = [], [], []
-    for s in steps:
-        members = by_step.get(s, [])
-        n = max(len(members), 1)
-        stage_avg = sum(m['stage(us)'] for m in members) / n / 1000
-        worst = max(members, key=lambda m: m['stage(us)'])
-        spread = (max(m['stage(us)'] for m in members) -
-                  min(m['stage(us)'] for m in members)) / 1000 if len(members) > 1 else 0
-        step_rows.append([s, len(members), f'{stage_avg:.1f}',
-                          *(f'{v / 1000:.1f}' if v is not None else '—' for v in parts_by_step[s]),
-                          f"step{s}/rank{worst['rank']}", f'{spread:.1f}'])
-        stage_avg_l.append(round(stage_avg, 2))
-        spread_l.append(round(spread, 2))
-        slowest_l.append(f"最慢组合 step{s}/rank{worst['rank']}，参与 {len(members)} 卡")
+    def series(key):
+        return [round(row[key], 2) if row[key] is not None else None for row in steps]
 
-    # 合并图数据：三部分结构（堆积柱）+ Stage 总耗时/极差（折线），原两张图合为一张
+    comp_avg, comm_avg, free_avg = [series(key) for key in ('compute_ms', 'uncovered_comm_ms', 'free_ms')]
     chart_data = {
-        'steps': [str(s) for s in steps],
+        'steps': [row['step'] for row in steps],
         'comp': comp_avg,
         'comm': comm_avg,
         'free': free_avg,
-        'stage': stage_avg_l,
-        'spread': spread_l,
-        'slowest': slowest_l,
+        'stage': series('stage_mean_ms'),
+        'spread': series('rank_spread_ms'),
+        'slowest': [f"最慢组合 step{row['step']}/rank{row['slowest_rank']}，参与 {row['ranks_observed']} 卡"
+                    for row in steps],
     }
 
     slow = (cluster_summary or {}).get('slow_rank', [])
@@ -656,24 +638,25 @@ def sec_cluster(cluster_summary, num='3'):
                      f'这仅提供慢卡候选，需要结合各卡到达时间和下发/设备依赖验证'
                      f'（共 {s0["votes"]} 次投票）。</p>{slow_chart}</div>')
 
-    # 集群小结：自动汇总时间结构与最慢/波动最大的 step
-    stage_mean = complete_average(ts, 'stage(us)')
-    means = [complete_average(ts, key) for key in metric_keys]
-    c_share, m_share, f_share = [formatted_ratio(v / stage_mean if v is not None and stage_mean else None)
-                                 for v in means]
-    slow_row = max(step_rows, key=lambda r: _f(r[2]))
-    vola_row = max(step_rows, key=lambda r: _f(r[7]))
-    vola_pct = _f(vola_row[7]) / _f(vola_row[2]) * 100 if _f(vola_row[2]) else 0
-    cluster_note = f'''<div class="card p-5 mt-4"><h3>集群小结</h3>
+    shares = timing['shares']
+    c_share, m_share, f_share = [formatted_ratio(shares[key]) for key in ('compute', 'uncovered_comm', 'free')]
+    longest, widest = timing['longest_step'], timing['widest_step']
+    scope = timing.get('scope')
+    label = '采集范围' if scope in ('whole_prof', 'capture_window') else 'Step'
+    spread_note = '当前没有同组多 rank 的 Stage 极差。'
+    if widest is not None:
+        spread = widest['rank_spread_ms']
+        mean = widest['stage_mean_ms']
+        percent = f'，约为其平均 Stage 的 {spread / mean:.0%}' if mean else ''
+        spread_note = f"卡间差最大的是 {label} {esc(widest['step'])}（Stage 极差 {spread:.1f} ms{percent}）。"
+    longest_note = '存在不同计时口径，各组分别展示。'
+    if longest is not None:
+        longest_note = (f"平均 Stage 最大的{label}为 {esc(longest['step'])}"
+                        f"（{longest['stage_mean_ms']:.1f} ms，最慢 rank {esc(longest['slowest_rank'])}）。{spread_note}")
+    cluster_note = f"""<div class="card p-5 mt-4"><h3>集群小结</h3>
 <p>全部 rank-step 合计时间结构：计算 <b class="text-emerald-400">{c_share}</b> /
 未掩盖通信 <b class="text-orange-400">{m_share}</b> /
-空闲 <b class="text-amber-400">{f_share}</b>。最慢 step 为
-<b class="text-red-400">step {esc(str(slow_row[0]))}</b>（平均 Stage {slow_row[2]}ms，
-最慢组合 {esc(str(slow_row[6]))}）；step 间波动最大的是 step {esc(str(vola_row[0]))}
-（Stage 极差 {vola_row[7]}ms，约为其平均 Stage 的 {vola_pct:.0f}%）。</p>
-<p class="text-slate-400 text-sm mt-2">解读：未掩盖通信或空闲占比高，通常指向等待型通信、
-负载不均或 Host 下发不足，优先对照"进阶分析"的通信类 / Host 下发类条目与慢卡识别结果；
-若结构稳定且计算占主导，则重点看计算类条目与 Top 耗时算子。</p></div>'''
+空闲 <b class="text-amber-400">{f_share}</b>。{longest_note}</p></div>"""
 
     trend_js = CLUSTER_CHART_JS.replace(
         '{{STEP_TREND_DATA}}', json.dumps(chart_data, ensure_ascii=False).replace('<', '\\u003c'))
@@ -1267,6 +1250,7 @@ def main():
     workflow = read_json(os.path.join(mw_dir, 'workflow_status.json')) or {}
     detect = read_json(os.path.join(mw_dir, 'detect_result.json')) or {}
     cluster_summary = read_json(os.path.join(cluster_dir(mw_dir), 'recipes_summary.json'))
+    timing = read_json(os.path.join(mw_dir, 'step_timing.json'))
     compare = read_json(os.path.join(mw_dir, 'compare', 'compare_analysis_result.json'))
     advisor = load_advisor(mw_dir)
     locator = read_json(os.path.join(mw_dir, 'insight_bottlenecks.json'))
@@ -1285,7 +1269,7 @@ def main():
         sections = [
             sec_overview(detect, advisor, cluster_summary, 'cluster', '1', locator=locator),
             sec_conclusions(advisor, cluster_summary, compare, 'cluster', '2', locator=locator),
-            sec_cluster(cluster_summary, '3'),
+            sec_cluster(cluster_summary, '3', timing),
             sec_advisor(advisor, mw_dir, '4'),
             sec_recipes(cluster_summary, mw_dir, '5'),
             sec_compare(compare, '6'),

@@ -16,6 +16,7 @@ generate_bmc_report.py — 基于 parse_bmc_collect.py 生成的 JSON，生成�
 """
 
 import argparse
+from utilization_metrics import timestamp_to_unix, utilization_series
 import html
 import json
 import os
@@ -865,61 +866,23 @@ def _json_safe(obj):
     return html.escape(s, quote=True)
 
 
-def _parse_power_csv(sample):
-    """解析 power_statistics.csv 文本 → {labels:[时间], current:[], avg:[], peak:[]}"""
-    cur, avg, peak, labels = [], [], [], []
-    for line in (sample or "").splitlines()[1:]:
-        parts = [x.strip() for x in line.split(",")]
-        if len(parts) >= 4:
-            try:
-                labels.append(parts[0])
-                cur.append(float(parts[1]))
-                avg.append(float(parts[2]))
-                peak.append(float(parts[3]))
-            except ValueError:
-                continue
-    return labels, cur, avg, peak
-
-
-def _parse_tsval(sample):
-    """解析 '时间#数值' 文本 → (labels[], values[])"""
-    labels, vals = [], []
-    for line in (sample or "").splitlines():
-        line = line.strip()
-        if "#" in line:
-            t, _, v = line.partition("#")
-            t = t.strip()
-            if t and _is_number(v.strip()):
-                labels.append(t)
-                vals.append(float(v.strip()))
-    return labels, vals
-
-
-def _is_number(s):
-    try:
-        float(s)
-        return True
-    except (TypeError, ValueError):
-        return False
-
-
 def utilization_section(d):
-    ut = d.get("utilization", {})
-    pstat = d.get("power_stat", {})
+    utilization = d.get("utilization_series")
+    if utilization is None:
+        utilization = utilization_series(d)
     out = ""
 
     # ---- 功率曲线（power_statistics.csv）----
-    labels, cur, avg, peak = _parse_power_csv(pstat.get("sample", ""))
-    if cur:
-        series = []
-        series.append({"name": "当前功率(W)", "color": "#2DD4BF", "area": True,
-                       "points": [[float(i), cur[i]] for i in range(len(cur))]})
-        if avg:
-            series.append({"name": "平均功率(W)", "color": "#34D399",
-                           "points": [[float(i), avg[i]] for i in range(len(avg))]})
-        if peak:
-            series.append({"name": "峰值功率(W)", "color": "#FBBF24",
-                           "points": [[float(i), peak[i]] for i in range(len(peak))]})
+    power_stats = utilization["power_statistics_w"]
+    labels = [row["time"] for row in power_stats]
+    if power_stats:
+        series = [
+            {"name": label, "color": color, "area": field == "current",
+             "points": [[i, row[field]] for i, row in enumerate(power_stats) if row[field] is not None]}
+            for field, label, color in (("current", "当前功率(W)", "#2DD4BF"),
+                                        ("average", "平均功率(W)", "#34D399"),
+                                        ("peak", "峰值功率(W)", "#FBBF24"))
+        ]
         spec = {"series": series,
                 "opts": {"height": 240, "labels": labels[-400:]}}
         cid = "ch-power"
@@ -929,16 +892,10 @@ def utilization_section(d):
           <div id="{cid}" data-chart="{_json_safe(spec)}"></div></div></div>'''
 
     # ---- 环境温度曲线（env_web_view.dat）----
-    env = ut.get("env_temp", [])
+    env = utilization["inlet_c"]
     if env:
-        labels_t = [x["time"] for x in env]
-        vals_t = []
-        for x in env:
-            try:
-                vals_t.append(float(x["value"]))
-            except (TypeError, ValueError):
-                vals_t.append(None)
-        pts = [[float(i), v] for i, v in enumerate(vals_t) if v is not None]
+        labels_t = [stamp for stamp, _ in env]
+        pts = [[i, value] for i, (_, value) in enumerate(env) if value is not None]
         if pts:
             spec = {"series": [{"name": "环境温度(°C)", "color": "#2DD4BF", "area": True,
                                 "points": pts}],
@@ -951,48 +908,32 @@ def utilization_section(d):
               <div id="{cid}" data-chart="{_json_safe(spec)}"></div></div></div>'''
 
     # ---- NPU HBM 温度曲线（NPU-*_hbm_webview.dat）----
-    for h in ut.get("hbm_temp", []):
-        labels_h, vals_h = _parse_tsval(h.get("sample", ""))
-        pts = [[float(i), v] for i, v in enumerate(vals_h) if v is not None]
+    for filename, samples in utilization["hbm_c_by_file"].items():
+        labels_h = [stamp for stamp, _ in samples]
+        pts = [[i, value] for i, (_, value) in enumerate(samples) if value is not None]
         if pts:
-            cid = "ch-hbm-" + re.sub(r'\W+', '', h.get("file", "hbm"))[-20:]
+            cid = "ch-hbm-" + re.sub(r'\W+', '', filename)[-20:]
             spec = {"series": [{"name": "HBM温度(°C)", "color": "#FBBF24", "area": True, "points": pts}],
                     "opts": {"height": 200, "labels": labels_h,
                              "threshold": {"value": 95, "color": "#F87171", "label": "95°C HBM 上限"}}}
-            out += f'''<div class="card"><h3 style="margin-top:0">{esc(h["file"])}</h3>
+            out += f'''<div class="card"><h3 style="margin-top:0">{esc(filename)}</h3>
               <div class="chart-box"><div class="chart-title">NPU HBM 温度趋势（标准 &lt;95°C）</div>
               <div id="{cid}" data-chart="{_json_safe(spec)}"></div></div></div>'''
 
     # ---- 功率趋势（powerview.txt，纯数值序列）----
-    raw_power = ut.get("power", "")
-    if raw_power:
-        nums = []
-        for line in raw_power.splitlines():
-            line = line.strip()
-            if _is_number(line):
-                try:
-                    nums.append(float(line))
-                except ValueError:
-                    continue
-        if nums:
-            first_ts = nums[0] if len(str(nums[0]).split(".")[0]) > 9 else None  # 可能是 unix ts
-            vals = nums[1:] if first_ts and first_ts > 1000000000 else nums
-            vals = vals[:400]
-            spec = {"series": [{"name": "功率(W)", "color": "#FBBF24", "area": True,
-                                "points": [[float(i), v] for i, v in enumerate(vals) if v is not None]}],
-                    "opts": {"height": 200}}
-            out += f'''<div class="card"><h3 style="margin-top:0">功率趋势（powerview.txt）</h3>
-              <div class="chart-box"><div class="chart-title">功率值序列（{len(vals)} 点）</div>
-              <div id="ch-pv" data-chart="{_json_safe(spec)}"></div></div></div>'''
+    values = utilization["power_view"]["values_w"]
+    if values:
+        spec = {"series": [{"name": "功率(W)", "color": "#FBBF24", "area": True,
+                            "points": [[i, value] for i, value in enumerate(values)]}],
+                "opts": {"height": 200}}
+        out += f'''<div class="card"><h3 style="margin-top:0">功率趋势（powerview.txt）</h3>
+          <div class="chart-box"><div class="chart-title">功率值序列（{len(values)} 点）</div>
+          <div id="ch-pv" data-chart="{_json_safe(spec)}"></div></div></div>'''
 
     # ---- CPU/内存利用率（如存在数据点）----
-    cpts, mpts = None, None
-    cl, cv = _parse_tsval(ut.get("cpu_utilise", ""))
-    if len(cv) > 1:
-        cpts = [[float(i), v] for i, v in enumerate(cv)]
-    ml, mv = _parse_tsval(ut.get("mem_utilise", ""))
-    if len(mv) > 1:
-        mpts = [[float(i), v] for i, v in enumerate(mv)]
+    cpts, mpts = (
+        [[i, value] for i, (_, value) in enumerate(utilization[key]) if value is not None]
+        for key in ("cpu_percent", "memory_percent"))
     if cpts or mpts:
         series = []
         if cpts:
@@ -1514,21 +1455,6 @@ _MACHINE_COLORS = ["#2DD4BF", "#FBBF24", "#60A5FA", "#34D399",
                    "#4ADE80", "#FB7185", "#38BDF8", "#C084FC"]
 
 
-def _ts_to_unix(ts_str):
-    """'2026/08/13 16:10:04' → unix 秒。失败返回 None。
-
-    时间源为 iBMC 采样文件（env_web_view.dat / *_hbm_webview.dat）中的原始墙钟
-    字符串，按本地时区解析（naive strptime + timestamp()），与 parse_bmc_collect.py
-    侧 SEL 时间（同样按本地时区生成）口径一致，不涉及 UTC 换算。
-    """
-    try:
-        from datetime import datetime
-        dt = datetime.strptime(ts_str.strip(), "%Y/%m/%d %H:%M:%S")
-        return int(dt.timestamp())
-    except Exception:
-        return None
-
-
 def _machine_color(idx):
     return _MACHINE_COLORS[idx % len(_MACHINE_COLORS)]
 
@@ -1545,20 +1471,20 @@ def cluster_temp_comparison(machines):
     out = '<div class="section" id="cluster-temp"><h2 class="sec"><span class="no">03</span>多机温度对比<span class="src">Inlet / HBM 曲线叠加 · 每台一色</span></h2>'
 
     # ---------- 1. 环境温度曲线（每台机器一条，X=真实时间戳 unix 秒） ----------
-    env_series = []
-    for idx, m in enumerate(machines):
-        env = m.get("utilization", {}).get("env_temp", []) or []
-        pts = []
-        for e in env:
-            ux = _ts_to_unix(e.get("time", ""))
-            if ux is not None:
-                try:
-                    pts.append([ux, float(e.get("value"))])
-                except (TypeError, ValueError):
-                    continue
-        if pts:
-            env_series.append({"name": _machine_label(m), "color": _machine_color(idx),
-                               "points": pts})
+    telemetry = [m["utilization_series"] if "utilization_series" in m else utilization_series(m)
+                 for m in machines]
+
+    def temperature_series(field):
+        series = []
+        for idx, samples in enumerate(telemetry):
+            points = [[epoch, value] for stamp, value in samples[field]
+                      for epoch in [timestamp_to_unix(stamp)] if epoch is not None and value is not None]
+            if points:
+                series.append({"name": _machine_label(machines[idx]), "color": _machine_color(idx),
+                               "points": sorted(points)})
+        return series
+
+    env_series = temperature_series("inlet_c")
     if env_series:
         import json as _json
         spec = {"series": env_series,
@@ -1571,30 +1497,7 @@ def cluster_temp_comparison(machines):
           <div id="{cid}" data-chart="{_json_safe(spec)}"></div></div></div>'''
 
     # ---------- 2. NPU HBM 最高温度对比（每台取 8 个 HBM 的最高值序列） ----------
-    hbm_series = []
-    for idx, m in enumerate(machines):
-        hbm_files = m.get("utilization", {}).get("hbm_temp", []) or []
-        # 把所有 HBM 文件的 (ts, val) 合并，按时间取最大值 → 该机 HBM 最高温度曲线
-        aggr = {}
-        for hf in hbm_files:
-            for line in (hf.get("sample") or "").splitlines():
-                line = line.strip()
-                if "#" not in line:
-                    continue
-                t, _, v = line.partition("#")
-                ux = _ts_to_unix(t)
-                if ux is None:
-                    continue
-                try:
-                    val = float(v.strip())
-                except (TypeError, ValueError):
-                    continue
-                if ux not in aggr or val > aggr[ux]:
-                    aggr[ux] = val
-        if aggr:
-            pts = sorted([ux, v] for ux, v in aggr.items())
-            hbm_series.append({"name": _machine_label(m), "color": _machine_color(idx),
-                               "points": pts})
+    hbm_series = temperature_series("hbm_max_c_by_timestamp")
     if hbm_series:
         spec = {"series": hbm_series,
                 "opts": {"height": 300, "title": "NPU HBM 最高温度(°C) 对比", "yLabel": "°C",

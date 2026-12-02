@@ -255,13 +255,16 @@ def _sensor_observations(machine: dict, label: str, json_name: str) -> list:
 def analyze(inputs, out_dir: Path, args) -> dict:
     if not ENTRY.is_file():
         raise AnalyzerError("analyzer-not-installed", f"缺上游入口：{ENTRY}", status="failed")
+    comparison_path = out_dir / "all_machines_bmc.json"
     before_json = {
         path: file_signature(path) for path in glob.glob(str(out_dir / "*_bmc.json"))
     }
     before_html = {
-        path: file_signature(path) for path in glob.glob(str(out_dir / "*.html"))
-    }
+        path: file_signature(path) for path in glob.glob(str(out_dir / "BMC诊断报告_*.html"))
+    } if args.report else {}
     cmd = [sys.executable, str(ENTRY), *[item["path"] for item in inputs], "-o", str(out_dir)]
+    if not args.report:
+        cmd.append("--no-report")
     proc = run_process(cmd, cwd=TOOL_DIR, timeout=args.timeout, log_path=out_dir / "vendor.log")
     if proc.get("timed_out"):
         raise AnalyzerError("timeout", f"超过 {args.timeout}s，已终止；完成的部分在 {out_dir}", status="failed")
@@ -271,7 +274,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     jsons = sorted(glob.glob(str(out_dir / "*_bmc.json")))
     jsons = [item for item in jsons if "all_machines" not in os.path.basename(item)]
     jsons = [item for item in jsons if is_fresh(item, before_json.get(item))]
-    htmls = sorted(glob.glob(str(out_dir / "*.html")))
+    htmls = sorted(glob.glob(str(out_dir / "BMC诊断报告_*.html"))) if args.report else []
     htmls = [item for item in htmls if is_fresh(item, before_html.get(item))]
     if not jsons:
         raise AnalyzerError(
@@ -483,7 +486,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     summary = (
         f"解析 {len(machines)} 台机器；判定：{'；'.join(verdicts)}。"
         f"P0={counts['P0']}，P1={counts['P1']}，P2={counts['P2']}，P3={counts['P3']}。"
-        f"每台机器的结构化结果与 HTML 报告在 {out_dir}。"
+        "逐机数据与采样曲线见机器 JSON。"
     )
     if missing:
         summary += f" 缺数据 {len(missing)} 项（见 missing）。"
@@ -492,7 +495,13 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     if observations:
         summary += f" 低优先级观察 {len(observations)} 条（见 observations，未证实）。"
 
+    if args.report and not htmls:
+        missing.append("本次未生成请求的 HTML 报告，机器 JSON 已保留")
     artifacts = [*jsons, *htmls]
+    if len(machines) > 1 and is_fresh(comparison_path, before_json.get(str(comparison_path))):
+        artifacts.insert(0, str(comparison_path))
+    if missing and status == "ok":
+        status = "partial"
     payload = {
         "status": status,
         "summary": clip(summary, 500),
@@ -514,4 +523,4 @@ def analyze(inputs, out_dir: Path, args) -> dict:
 
 
 if __name__ == "__main__":
-    sys.exit(run_adapter(ANALYZER, VERSION, analyze, "iBMC 一键收集日志 → JSON + HTML 报告"))
+    sys.exit(run_adapter(ANALYZER, VERSION, analyze, "iBMC 一键收集日志 → 机器 JSON 与可选 HTML"))

@@ -211,6 +211,7 @@ def compare_gpu(npu, gpu, reference=None, host_aliases=None, identity=None):
         if row["gpu_name"]:
             row["gpu_self_ms"] = (derived_self[row["npu_name"]] if row["gpu_annotations"] else
                                   self_by_name[row["gpu_name"]] / 1e6)
+            row["delta_self_ms"] = row["npu_self_ms"] - row["gpu_self_ms"]
     result = dict(npu_path=str(folder), gpu_path=str(trace), notes=missing_details("NPU", groups, n_hosts),
                   reference=str(reference) if reference else None,
                   npu_steps=n_steps, gpu_steps=g_steps, gpu_kernel_calls=sum(b.time.calls for b in buckets.values()),
@@ -260,6 +261,8 @@ def compare_hosts(n_hosts, g_hosts, self_us, n_host_shapes, g_host_shapes, n_pat
             host[-1]["gpu_annotations"] = evidence
         elif g:
             host[-1]["base_self_ms"] = peer_self[gpu_name] / 1000
+        base_self = host[-1].get("base_self_ms", host[-1].get("gpu_self_ms"))
+        host[-1]["delta_self_ms"] = host[-1]["npu_self_ms"] - base_self if base_self is not None else None
     return host
 
 

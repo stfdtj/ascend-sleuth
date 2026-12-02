@@ -326,7 +326,8 @@ def responder(result: dict) -> str:
         lines.append("关键发现：")
         for index, item in enumerate(findings[:5], 1):
             claim = item.get("claim") if isinstance(item, dict) else str(item)
-            lines.append(f"{index}. {claim}")
+            prefix = "待核实：" if isinstance(item, dict) and item.get("kind") == "candidate" else ""
+            lines.append(f"{index}. {prefix}{claim}")
         if len(findings) > 5:
             lines.append(f"（另有 {len(findings) - 5} 条发现，见 result.json）")
     missing = result.get("missing") or []
@@ -334,7 +335,9 @@ def responder(result: dict) -> str:
         lines.append("缺数据：" + "；".join(str(item) for item in missing))
     artifacts = result.get("artifacts") or []
     if artifacts:
-        lines.append("报告与产物：" + "、".join(str(item) for item in artifacts))
+        lines.append("产物：" + "、".join(str(item) for item in artifacts[:5]))
+        if len(artifacts) > 5:
+            lines.append(f"（另有 {len(artifacts) - 5} 个产物，见 result.json）")
     if result.get("result_file"):
         lines.append(f"结构化结果：{result['result_file']}")
     return "\n".join(lines)
@@ -381,6 +384,7 @@ def run_adapter(analyzer: str, version: str, analyze, description: str = "") -> 
     parser.add_argument("--ab", default="", help="两组数据比对时标基准：A 或 B")
     parser.add_argument("--purpose", default="", help="这次要回答的问题，一句话")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help=f"超时秒数（默认 {DEFAULT_TIMEOUT}）")
+    parser.add_argument("--report", action="store_true", help="额外生成该分析器支持的 HTML 或 Markdown 报告")
     args = parser.parse_args()
 
     enabled, source = analyzer_state()
@@ -461,6 +465,7 @@ def run_adapter(analyzer: str, version: str, analyze, description: str = "") -> 
         "ab": args.ab,
         "purpose": args.purpose,
         "timeout_seconds": args.timeout,
+        "report_requested": args.report,
         "python": sys.executable,
         "enabled_by": source,
         "started_at": now_iso(),

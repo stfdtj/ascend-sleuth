@@ -6,11 +6,23 @@ def fmt(value, unit='', digits=2):
     return ('%.*f%s' % (digits,value,unit)) if isinstance(value,(int,float)) else '缺失 / 不可用'
 
 
+def cpu_observation_coverage(metrics):
+    cores = list(metrics.get('per_cpu', {}).values())
+    return {
+        'total_cores': len(cores),
+        'cores_with_utilization': sum(row.get('util') is not None for row in cores),
+        'cores_with_observation': sum(row.get('observed_sec', 0) > 0 for row in cores),
+        'observed_cpu_sec': sum(row.get('observed_sec', 0) for row in cores),
+        'scheduler_complete': metrics.get('scheduler_quality', {}).get('complete'),
+    }
+
+
 def explanations(m,diag):
     stats=diag.get('stats',{});sch=m.get('sched',{});quality=m.get('scheduler_quality',{})
-    pcs=list(m.get('per_cpu',{}).values());known=sum(p.get('util') is not None for p in pcs)
-    obs=sum(p.get('observed_sec',0) for p in pcs)
-    coverage='%d/%d CPU 有有效观测；总观测 %.3f CPU·秒；%s' % (known,len(pcs),obs,'事件完整性存在限制' if not quality.get('complete') else '连续事件已核验，窗口边界保守处理')
+    details = m.get('cpu_observation_coverage') or cpu_observation_coverage(m)
+    coverage='%d/%d CPU 有有效观测；总观测 %.3f CPU·秒；%s' % (
+        details['cores_with_utilization'], details['total_cores'], details['observed_cpu_sec'],
+        '事件完整性存在限制' if not details['scheduler_complete'] else '连续事件已核验，窗口边界保守处理')
     avg=stats.get('avg_util');mx=stats.get('max_util');cs=sch.get('cs_rate');lat=sch.get('lat_p99')
     def item(name,value,what,why,current,conclusion,trust):
         return {'name':name,'当前值':value,'指标是什么':what,'为什么需要关注':why,'当前值说明':current,'诊断结论':conclusion,'数据可信度':trust}
@@ -25,7 +37,7 @@ def explanations(m,diag):
         '关键串行线程即使只占一核，也可能限制整机性能；需要对照CPU Affinity、线程绑核和IRQ热点。',
         '无可用核心数据。' if mx is None else ('至少一个观测核心接近饱和（经验值≥90%），整机均值较低也不能忽略。' if mx>=90 else '观测窗口内单核未达到90%的经验关注线；更短突发仍需时间线验证。'),
         '热点是直接观测事实，是否拖慢Worker需查看该核关联线程和可运行等待。',coverage))
-    n=sum(p.get('observed_sec',0)>0 for p in pcs)
+    n = details['cores_with_observation']
     records.append(item('上下文切换率',fmt(cs,' 次/秒',0),
         'CPU从一个调度任务切换到另一个任务。为共享CPU、阻塞唤醒和优先级调度而切换；当前为全机每秒观测sched_switch次数 / 采集窗口秒数，不是单核每秒。',
         '过于频繁可能增加调度、缓存和TLB开销；并发线程多且等待升高时可能有竞争，I/O密集或正常并行也会频繁切换。',

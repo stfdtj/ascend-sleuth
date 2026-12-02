@@ -498,6 +498,12 @@ def main():
     with open(json_path, 'w', encoding='utf-8') as f:
         json.dump(middleware, f, ensure_ascii=False, indent=2, default=str)
 
+    detail_path = os.path.join(args.output, 'compare_details.json')
+    with open(detail_path, 'w', encoding='utf-8') as f:
+        json.dump({'base_card': middleware['base_card'], 'compare_card': middleware['compare_card'],
+                   'operator': op_rows, 'kernel': kernel_rows,
+                   'host_api': api_rows, 'communication': comm_rows}, f, ensure_ascii=False, default=str)
+
     print(f'middleware: {json_path}')
     if overall_insights:
         print('overall dimension diffs: ' + '; '.join(

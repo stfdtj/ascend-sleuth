@@ -17,6 +17,7 @@ parse_bmc_collect.py — 华为 iBMC 一键收集日志 → 结构化 JSON + 健
 """
 
 import argparse
+from utilization_metrics import utilization_series
 import csv
 import io
 import json
@@ -1671,6 +1672,7 @@ def parse_one(root):
     m = re.search(r"begin at\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", dl)
     if m:
         data["collected_at"] = m.group(1)
+    data["utilization_series"] = utilization_series(data)
     data["health"] = score_health(data)
     data["ranks"] = build_ranks(data)
     return data

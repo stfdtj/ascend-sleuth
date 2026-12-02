@@ -33,6 +33,8 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+from compare_metrics import finite_number
+
 try:
     import run_advanced_analysis as _adv
     _ADV_IMPORT_OK = True
@@ -56,20 +58,10 @@ def filter_total_ops(rows, name_key):
             if not str(r.get(name_key, "")).strip().lower().startswith("total")]
 
 
-def calc_effective_bw(avg_size, avg_time, sum_size=None, sum_time=None):
-    """计算有效吞吐 = 总传输量 / 总传输时间。
-
-    优先使用 SUM/SUM（真实聚合吞吐），缺失时退化为 avg_size/avg_time。
-    单位与输入一致（如 MB/ms ≈ GB/s）。
-    """
-    try:
-        if sum_size is not None and sum_time is not None and float(sum_time) > 1e-9:
-            return round(float(sum_size) / float(sum_time), 4)
-    except (TypeError, ValueError):
-        pass
-    if avg_time and float(avg_time) > 1e-9:
-        return round(float(avg_size) / float(avg_time), 4)
-    return 0
+def calc_effective_bw(avg_size, avg_time):
+    """Use the same size/time ratio for measured values; unknown stays null."""
+    size, time = finite_number(avg_size), finite_number(avg_time)
+    return round(size / time, 4) if size is not None and time is not None and time > 1e-9 else None
 
 
 # ==================== 格式检测 ====================
@@ -167,50 +159,32 @@ def query_to_dicts(conn, sql, params=None):
 
 
 def build_step_summary(rows, f_step, f_compute, f_comm, f_free, f_stage, f_overlap):
-    """从行数据构建 step_summary 和 rank_summary（复用逻辑）"""
-    step_summary = {}
-    rank_summary = {}
-    for r in rows:
-        sid = str(r.get(f_step, "?"))
-        rid = str(r.get("rank_id", r.get("index", r.get("Index", "?"))))
-        if sid not in step_summary:
-            step_summary[sid] = {"compute": [], "comm": [], "free": [], "stage": [], "overlap": []}
-        s = step_summary[sid]
-        s["compute"].append(float(r.get(f_compute, 0) or 0))
-        s["comm"].append(float(r.get(f_comm, 0) or 0))
-        s["free"].append(float(r.get(f_free, 0) or 0))
-        s["stage"].append(float(r.get(f_stage, 0) or 0))
-        s["overlap"].append(float(r.get(f_overlap, 0) or 0))
+    """Mean over the same rows as before; a missing member makes that metric unknown."""
+    step_groups, rank_groups, ranks_by_step = {}, {}, {}
+    fields = dict(compute=f_compute, comm=f_comm, free=f_free, stage=f_stage, overlap=f_overlap)
+    for row in rows:
+        step = str(row.get(f_step, "?"))
+        rank = str(row.get("rank_id", row.get("index", row.get("Index", "?"))))
+        values = {name: finite_number(row.get(column)) for name, column in fields.items()}
+        step_groups.setdefault(step, []).append(values)
+        ranks_by_step.setdefault(step, set()).add(rank)
+        rank_groups.setdefault(rank, []).append(values)
 
-        if rid not in rank_summary:
-            rank_summary[rid] = {"compute": [], "comm": [], "free": [], "stage": []}
-        rs = rank_summary[rid]
-        rs["compute"].append(float(r.get(f_compute, 0) or 0))
-        rs["comm"].append(float(r.get(f_comm, 0) or 0))
-        rs["free"].append(float(r.get(f_free, 0) or 0))
-        rs["stage"].append(float(r.get(f_stage, 0) or 0))
+    def summarize(groups, names):
+        result = {}
+        for label, members in groups.items():
+            result[label] = {}
+            for name in names:
+                values = [member[name] for member in members]
+                result[label][f"avg_{name}"] = (
+                    round(sum(values) / len(values), 2) if None not in values else None
+                )
+        return result
 
-    # 求均值
-    result_step = {}
-    for sid, s in step_summary.items():
-        n = len(s["compute"])
-        result_step[sid] = {
-            "avg_compute": round(sum(s["compute"]) / n, 2),
-            "avg_comm": round(sum(s["comm"]) / n, 2),
-            "avg_free": round(sum(s["free"]) / n, 2),
-            "avg_stage": round(sum(s["stage"]) / n, 2),
-            "avg_overlap": round(sum(s["overlap"]) / n, 2),
-        }
-    result_rank = {}
-    for rid, rs in rank_summary.items():
-        n = len(rs["compute"])
-        result_rank[rid] = {
-            "avg_compute": round(sum(rs["compute"]) / n, 2),
-            "avg_comm": round(sum(rs["comm"]) / n, 2),
-            "avg_free": round(sum(rs["free"]) / n, 2),
-            "avg_stage": round(sum(rs["stage"]) / n, 2),
-        }
-    return result_step, result_rank
+    steps = summarize(step_groups, fields)
+    for step, ranks in ranks_by_step.items():
+        steps[step]["observed_ranks"] = sorted(ranks)
+    return steps, summarize(rank_groups, ("compute", "comm", "free", "stage"))
 
 
 # ==================== DB 旧格式提取 (cluster.db) ====================
@@ -245,7 +219,7 @@ def extract_db_old(db_path):
     if "communication_time_info" in tables:
         name = hccl_base_name("op_name")
         rows = query_to_dicts(conn,
-            f"SELECT {name} AS op_name, COUNT(*) AS cnt, AVG(elapse_time) AS avg_elapsed, "
+            f"SELECT {name} AS op_name, COUNT(*) AS cnt, COUNT(elapse_time) AS measured_count, AVG(elapse_time) AS avg_elapsed, "
             "AVG(transit_time) AS avg_transit, AVG(wait_time) AS avg_wait, "
             "AVG(synchronization_time) AS avg_sync, SUM(elapse_time) AS sum_elapsed "
             f"FROM communication_time_info GROUP BY {name} ORDER BY avg_elapsed DESC, op_name")
@@ -267,8 +241,7 @@ def extract_db_old(db_path):
         if rows:
             for r in rows:
                 # 修复: 增加有效吞吐字段；SUM 失效时退化为 avg_size/avg_time
-                r["effective_bw"] = calc_effective_bw(r.get("avg_size", 0), r.get("avg_time", 0),
-                                                      r.get("effective_bw"))
+                r["effective_bw"] = calc_effective_bw(r.get("avg_size"), r.get("avg_time"))
             data["comm_bandwidth"] = rows
         else:
             data["tables_empty"].append("communication_bandwidth_info")
@@ -339,7 +312,7 @@ def extract_db_new(db_path):
     if "ClusterCommunicationTime" in tables:
         name = hccl_base_name("hccl_op_name")
         rows = query_to_dicts(conn,
-            f"SELECT {name} AS hccl_op_name, COUNT(*) AS cnt, AVG(elapsed_time) AS avg_elapsed, "
+            f"SELECT {name} AS hccl_op_name, COUNT(*) AS cnt, COUNT(elapsed_time) AS measured_count, AVG(elapsed_time) AS avg_elapsed, "
             "AVG(transit_time) AS avg_transit, AVG(wait_time) AS avg_wait, "
             "AVG(synchronization_time) AS avg_sync, AVG(idle_time) AS avg_idle, SUM(elapsed_time) AS sum_elapsed "
             f"FROM ClusterCommunicationTime GROUP BY {name} ORDER BY avg_elapsed DESC, hccl_op_name")
@@ -361,8 +334,7 @@ def extract_db_new(db_path):
         if rows:
             for r in rows:
                 # 修复: 增加有效吞吐字段；SUM 失效时退化为 avg_size/avg_time
-                r["effective_bw"] = calc_effective_bw(r.get("avg_size", 0), r.get("avg_time", 0),
-                                                      r.get("effective_bw"))
+                r["effective_bw"] = calc_effective_bw(r.get("avg_size"), r.get("avg_time"))
             data["comm_bandwidth"] = rows
         else:
             data["tables_empty"].append("ClusterCommunicationBandwidth")
@@ -407,50 +379,9 @@ def extract_text(text_dir):
         if rows:
             rank_rows = [r for r in rows if r.get("Type") == "rank"]
             data["step_statistic"] = rank_rows
-            # 构建 step_summary 和 rank_summary
-            step_summary = {}
-            rank_summary = {}
-            csv_ranks = set()  # 修复: 收集 CSV 中的 rank ID 用于 fallback
-            for r in rank_rows:
-                sid = str(r.get("Step", "?"))
-                rid = str(r.get("Index", "?"))
-                csv_ranks.add(rid)
-                if sid not in step_summary:
-                    step_summary[sid] = {"compute": [], "comm": [], "free": [], "stage": [], "overlap": []}
-                s = step_summary[sid]
-                s["compute"].append(float(r.get("Computing", 0) or 0))
-                s["comm"].append(float(r.get("Communication", 0) or 0))
-                s["free"].append(float(r.get("Free", 0) or 0))
-                s["stage"].append(float(r.get("Stage", 0) or 0))
-                s["overlap"].append(float(r.get("Overlapped", 0) or 0))
-                if rid not in rank_summary:
-                    rank_summary[rid] = {"compute": [], "comm": [], "free": [], "stage": []}
-                rs = rank_summary[rid]
-                rs["compute"].append(float(r.get("Computing", 0) or 0))
-                rs["comm"].append(float(r.get("Communication", 0) or 0))
-                rs["free"].append(float(r.get("Free", 0) or 0))
-                rs["stage"].append(float(r.get("Stage", 0) or 0))
-            data["step_summary"] = {}
-            for sid, s in step_summary.items():
-                n = len(s["compute"])
-                data["step_summary"][sid] = {
-                    "avg_compute": round(sum(s["compute"]) / n, 2),
-                    "avg_comm": round(sum(s["comm"]) / n, 2),
-                    "avg_free": round(sum(s["free"]) / n, 2),
-                    "avg_stage": round(sum(s["stage"]) / n, 2),
-                    "avg_overlap": round(sum(s["overlap"]) / n, 2),
-                }
-            data["rank_summary"] = {}
-            for rid, rs in rank_summary.items():
-                n = len(rs["compute"])
-                data["rank_summary"][rid] = {
-                    "avg_compute": round(sum(rs["compute"]) / n, 2),
-                    "avg_comm": round(sum(rs["comm"]) / n, 2),
-                    "avg_free": round(sum(rs["free"]) / n, 2),
-                    "avg_stage": round(sum(rs["stage"]) / n, 2),
-                }
-            # 修复: 保存 CSV rank 列表用于 fallback
-            data["_csv_ranks"] = sorted(csv_ranks, key=lambda x: int(x) if x.isdigit() else 999)
+            data["step_summary"], data["rank_summary"] = build_step_summary(
+                rank_rows, "Step", "Computing", "Communication", "Free", "Stage", "Overlapped")
+            data["_csv_ranks"] = sorted(data["rank_summary"], key=lambda x: int(x) if x.isdigit() else 999)
         else:
             data["tables_empty"].append("cluster_step_trace_time.csv")
     else:
@@ -518,7 +449,7 @@ def extract_text(text_dir):
                 comm_data = {}
         # 解析通信算子耗时统计
         # 结构: {rank_tuple: {step_id: {op_name@group: {rank_id, communication_time_info: {...}, communication_bandwidth_info: {...}}}}}
-        op_stats = {}  # 每个算子累计传输、等待、同步耗时和样本数
+        op_stats = {}  # 累计传输、等待、同步耗时及有效/缺项样本数
         for step_dict in comm_data.values():
             if not isinstance(step_dict, dict):
                 continue
@@ -532,23 +463,26 @@ def extract_text(text_dir):
                     if clean_name.lower().startswith("total"):
                         continue
                     time_info = rank_info.get("communication_time_info")
-                    if not isinstance(time_info, dict):
+                    stats = op_stats.setdefault(clean_name, [0.0, 0.0, 0.0, 0, 0])
+                    fields = ("transit_time_ms", "wait_time_ms", "synchronization_time_ms")
+                    values = [finite_number(time_info.get(field)) for field in fields] if isinstance(time_info, dict) else []
+                    if len(values) != len(fields) or None in values:
+                        stats[4] += 1
                         continue
-                    stats = op_stats.setdefault(clean_name, [0.0, 0.0, 0.0, 0])
-                    for i, field in enumerate(("transit_time_ms", "wait_time_ms", "synchronization_time_ms")):
-                        stats[i] += float(time_info.get(field, 0) or 0)
+                    for i, value in enumerate(values):
+                        stats[i] += value
                     stats[3] += 1
         # TEXT 的通信算子耗时已是 ms。保留全量算子均值供双集群按类型匹配。
         comm_time_ops = []
-        for op_name, (transit, wait, sync, count) in op_stats.items():
+        for op_name, (transit, wait, sync, measured, missing) in op_stats.items():
             comm_time_ops.append({
-                "op_name": op_name,
-                "avg_elapsed": (transit + wait + sync) / count,
-                "avg_transit": transit / count,
-                "avg_wait": wait / count,
-                "avg_sync": sync / count,
+                "op_name": op_name, "cnt": measured + missing, "measured_count": measured,
+                "avg_elapsed": (transit + wait + sync) / measured if measured and not missing else None,
+                "avg_transit": transit / measured if measured else None,
+                "avg_wait": wait / measured if measured else None,
+                "avg_sync": sync / measured if measured else None,
             })
-        comm_time_ops.sort(key=lambda op: (-op["avg_elapsed"], op["op_name"]))
+        comm_time_ops.sort(key=lambda op: (op["avg_elapsed"] is None, -(op["avg_elapsed"] or 0), op["op_name"]))
         if comm_time_ops:
             data["comm_time_ops"] = comm_time_ops
             data["comm_time_ops_complete"] = True
@@ -592,9 +526,9 @@ def extract_text(text_dir):
                         except (ValueError, AttributeError):
                             continue
                         transport_type = metrics.get("Transport Type", "UNKNOWN")
-                        transit_time = float(metrics.get("Transit Time(ms)", 0) or 0)
-                        transit_size = float(metrics.get("Transit Size(MB)", 0) or 0)
-                        bandwidth = float(metrics.get("Bandwidth(GB/s)", 0) or 0)
+                        transit_time = finite_number(metrics.get("Transit Time(ms)"))
+                        transit_size = finite_number(metrics.get("Transit Size(MB)"))
+                        bandwidth = finite_number(metrics.get("Bandwidth(GB/s)"))
                         matrix_records.append({
                             "src_rank": src_rank, "dst_rank": dst_rank,
                             "transport_type": transport_type,
@@ -613,21 +547,18 @@ def extract_text(text_dir):
         if bw_by_type:
             comm_bandwidth = []
             for t_type, stats in bw_by_type.items():
-                n = len(stats["bw"]) if stats["bw"] else 1
-                sum_size = sum(stats["size"])
-                sum_time = sum(stats["time"])
+                means = {key: round(sum(values) / len(values), 4) if None not in values else None
+                         for key, values in stats.items()}
+                sums = {key: sum(stats[key]) if None not in stats[key] else None for key in ("size", "time")}
                 comm_bandwidth.append({
                     "transport_type": t_type,
-                    "avg_bw": round(sum(stats["bw"]) / n, 4),
-                    "avg_size": round(sum(stats["size"]) / n, 4),
-                    "avg_time": round(sum(stats["time"]) / n, 4),
-                    # 修复: 有效吞吐 = 总传输量/总传输时间 (MB/ms ≈ GB/s)
-                    "effective_bw": round(sum_size / sum_time, 4) if sum_time > 1e-9 else 0,
+                    "avg_bw": means["bw"], "avg_size": means["size"], "avg_time": means["time"],
+                    "effective_bw": calc_effective_bw(sums["size"], sums["time"]),
                 })
             data["comm_bandwidth"] = comm_bandwidth
         # 生成通信矩阵汇总 (Top 50)
         if matrix_records:
-            matrix_records.sort(key=lambda x: x["bandwidth_gbs"], reverse=True)
+            matrix_records.sort(key=lambda row: (row["bandwidth_gbs"] is None, -(row["bandwidth_gbs"] or 0)))
             data["comm_matrix"] = matrix_records[:50]
             data["comm_matrix_count"] = len(matrix_records)
     else:

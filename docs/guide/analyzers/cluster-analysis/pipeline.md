@@ -4,6 +4,8 @@
 
 ## 1. 目录与产物契约
 
+Sleuth 的分析器适配器默认用 `--skip-report`，生成完整的结构化取证结果。工程师通过适配器传 `--report` 可输出可视化报告。直接运行下文的 `run_workflow.py` 时保留原有默认行为。
+
 所有阶段共用一个中间件根目录（run_workflow 创建，默认名 `cluster_analysis_mw`）。下表路径均相对该目录：
 
 | 路径 | 产出者 | 说明 |
@@ -11,17 +13,19 @@
 | `detect_result.json` | detect_prof.py | 输入类型判定（db/text、单卡/多卡/集群），后续阶段的分支依据 |
 | `analysis_scope_cache.json` | detect_prof.py | 本次运行的统一分步结果；源签名有效时后续阶段复用，避免重复扫描大 trace |
 | `workflow_status.json`、`workflow_cache.json` | run_workflow.py | 阶段状态、覆盖范围、退出码和输入/参数/代码指纹 |
-| `advisor/advisor.md`、`advisor/advisor.json` | advisor_fallback.py（原生 advisor all 产物仅留档） | Advisor 结论 |
+| `advisor/advisor.json` | advisor_fallback.py | 时间占比、算子和 Host API 统计 |
+| `step_timing.json` | run_workflow.py | 照原始 Rank × Step 汇总算平均 Stage、最慢 rank 和卡间极差 |
 | `cluster_analysis_output/cluster_analysis.db` | 原生 msprof-analyze 或 cluster_fallback.py | 集群分析主库（SQLite） |
 | `cluster_summary/recipes/<name>/*.csv` | recipe_fallback.py | 已有集群输出的派生明细，输入文件只读 |
 | `cluster_summary/recipes_summary.{md,json}` | recipe_fallback.py | 已有集群输出的全量 Rank × Step 与 recipe 状态。工作流自行生成的内置集群库沿用源旁的派生目录，并可写入其 RecipeSummary 表 |
 | `compare/compare_analysis_result.json` | compare_fallback.py | 卡间对比明细 |
-| `compare/performance_comparison_result_*.xlsx` | 原生 msprof-analyze（归一化复制）或 compare_fallback.py | 双卡差异工作簿 |
+| `compare/compare_details.json` | compare_fallback.py | 两卡算子、Kernel、Host API、通信详情 |
+| `compare/performance_comparison_result_*.xlsx` | 原生 msprof-analyze 或 compare_fallback.py | 按需生成的双卡差异工作簿 |
 | `swimlane/swimlane_rank{N}.{md,json}` | swimlane_analyzer.py | 每卡泳道分析 |
-| `swimlane/swimlane_compare.md` | swimlane_analyzer.py | 泳道跨卡对比 |
+| `swimlane/swimlane_compare.json` | swimlane_analyzer.py | 跨卡泳道与算子耗时差 |
 | `insight_bottlenecks.{json,md}` | insight_locator.py | 原总报告结论章节使用的卡级精确定位证据和摘要 |
 | `insight_bottlenecks.html` | report_generator.py | 附加定位摘要；不替代完整总报告 |
-| `performance_report.html` | report_generator.py | 最终总报告 |
+| `performance_report.html` | report_generator.py | 按需生成的分析器可视化 |
 
 ## 2. 阶段规范（P0–P7）
 
@@ -78,7 +82,7 @@ Sleuth 使用独立的 prof-compare 入口处理单卡 Prof 对比。集群流�
 ```bash
 python scripts/swimlane_analyzer.py --card <卡号> --rank <N> --output <mw>/swimlane [--compare-dir <mw>]
 ```
-- 多卡时每卡产出 swimlane_rank{N}.md/.json，随后产出 swimlane_compare.md。
+- 每张可分析的卡产出 `swimlane_rank{N}.json`，至少两张卡时产出 `swimlane_compare.json`。报告模式另出 Markdown。
 - Chrome Trace 流式解析，防大文件 OOM。
 - **能力门槛**：依赖 `trace_view.json` 或 `kernel_details.csv`；两者皆缺（DB-only 数据）时该卡记 unsupported 并注明原因，不算失败，P6a 仍可用 DB 原始事件定位。
 
@@ -96,7 +100,7 @@ python scripts/report_generator.py --middleware <mw> --mode {single|cluster|comp
 ```
 - mode 由 detect_result.json 判定（run_workflow 自动传递，`cluster_output_only` 使用 `cluster` 渲染）。所有输入共用 `scripts/report_assets/template.html`。
 - 图表 ECharts 懒初始化；`<details>` 区块默认展开；样式与模板规范见 html_template_spec.md。
-- `performance_report.html` 仍是默认主交付；其“结论与建议”章节读取 P6a 结果，按通信、计算、Free 展示关键点。同名定位摘要是配套产物。
+- `performance_report.html` 的定位章节读取 P6a 结果，按通信、计算、Free 展示记录。Sleuth 适配器按需渲染它和配套摘要。
 
 ## 3. run_workflow 一键编排
 
@@ -140,13 +144,13 @@ python scripts/run_workflow.py --input <Prof数据路径或集群输出目录> -
 ## 6. 端到端验收清单
 
 1. `detect_result.json` 存在且含类型判定字段。
-2. 有卡级摘要时，advisor.md 和 advisor.json 由内置实现归一化。
+2. 有卡级摘要时，内置实现写出 `advisor.json`。
 3. 集群输入的数据库或 CSV 中有有效 Rank × Step 时间数据，报告计数与源数据一致。
-4. `recipes_summary.json` 有基础集群时间汇总。执行进阶 recipe 后，`recipes_summary.md` 记录执行状态与缺失证据。
-5. 双卡比对完成时，`performance_comparison_result_*.xlsx` 与 `compare_analysis_result.json` 成对存在。
+4. `recipes_summary.json` 记录基础计时、各项执行状态和缺失证据。
+5. 双卡比对完成时，`compare_analysis_result.json` 与 `compare_details.json` 均可读取。
 6. 工作流中独立单卡子报告阶段标记为 skipped，单卡 Prof 对比通过独立入口执行。
-7. 泳道明细覆盖具备泳道数据的参加卡；有两张以上可用卡时另有 swimlane_compare.md。
-8. `performance_report.html` 可直接打开，并展示已分析的数据范围。
+7. 泳道统计覆盖具备泳道数据的卡，有两张以上可用卡时另有 `swimlane_compare.json`。
+8. 请求报告时，`performance_report.html` 展示已分析的数据范围。
 9. 有卡级数据时 P6a 结果存在并进入原总报告；通信实例跨卡仅一条，三部分各最多三条，缺失卡与证据不足有明确范围说明。P6a 成功不代替前八项验收。
 10. **DB-only 输入**：`detect_result.json` 逐卡含 `db_capabilities`/`db_step_scope`（原始 step 或 capture_window）和 `analysis_scope`（实际 step 或 whole_prof）；advisor/compare/insight 产物标注 DB 来源；整段口径有明确说明（`prof` 标签、每卡 1 step、无单次迭代吞吐结论）；泳道记 unsupported 而非失败；派生 `cluster_analysis_output` 的 ClusterBaseInfo 含来源键。
 

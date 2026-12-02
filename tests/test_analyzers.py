@@ -75,6 +75,11 @@ class AnalyzerTestBase(unittest.TestCase):
     def out(self, name: str) -> Path:
         return self.tmp / "out" / name
 
+    def assert_structured_only(self, out):
+        self.assertFalse([path for path in out.rglob("*") if path.suffix in (".md", ".html")])
+        result = read_result(out)
+        self.assertFalse([path for path in result["artifacts"] if Path(path).suffix in (".md", ".html")])
+
 
 class GateTests(AnalyzerTestBase):
     def test_status_reports_environment_override(self):
@@ -196,15 +201,30 @@ class IbmcTests(AnalyzerTestBase):
 
     def test_synthetic_dump_info(self):
         out = self.out("ibmc")
-        proc = run_cli(["run", "ibmc_analyzer", "--inputs", json.dumps([str(self._fixture())]), "--out-dir", str(out)])
+        root = self._fixture()
+        pram = root / "OptPme" / "pram"
+        write_text(pram / "env_web_view.dat", "2026/08/28 10:00:00#24\n2026/08/28 10:10:00#bad\n")
+        write_text(pram / "NPU-0_hbm_webview.dat", "2026/08/28 10:00:00#40\n")
+        write_text(pram / "NPU-1_hbm_webview.dat", "2026/08/28 10:00:00#42\n")
+        args = ["run", "ibmc_analyzer", "--inputs", str(root), "--out-dir", str(out)]
+        proc = run_cli(args)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         result = read_result(out)
         self.assertIn(result["status"], ("ok", "partial"))
-        self.assertTrue(result["data_needed"] or result["missing"])
-        self.assertTrue(any(path.endswith("_bmc.json") for path in result["artifacts"]))
-        self.assertTrue((out / "result.json").is_file())
-        self.assertTrue(list(out.glob("*.html")))
+        self.assertTrue(result["missing"])
         self.assertIn("RESULT_JSON=", proc.stdout)
+        self.assert_structured_only(out)
+        machine = Path(next(path for path in result["artifacts"] if path.endswith("_bmc.json")))
+        telemetry = json.loads(machine.read_text(encoding="utf-8"))["utilization_series"]
+        self.assertEqual(telemetry["inlet_c"], [["2026/08/28 10:00:00", 24.0], ["2026/08/28 10:10:00", None]])
+        self.assertEqual(telemetry["hbm_max_c_by_timestamp"], [["2026/08/28 10:00:00", 42.0]])
+        rendered = run_cli([*args, "--report"])
+        self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+        self.assertIn("进风/环境温度趋势", next(out.glob("*.html")).read_text(encoding="utf-8"))
+        self.assertEqual(telemetry, json.loads(machine.read_text(encoding="utf-8"))["utilization_series"])
+        rerun = run_cli(args)
+        self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
+        self.assertFalse([path for path in read_result(out)["artifacts"] if path.endswith(".html")])
 
     def test_partial_gap_stays_in_missing_not_data_needed(self):
         """可选缺口不能写进 data_needed：那会让 agent 去要本次不需要的材料。"""
@@ -553,13 +573,15 @@ class IbmcTests(AnalyzerTestBase):
             [
                 "run", "ibmc_analyzer",
                 "--inputs", json.dumps([str(archive_a), str(archive_b)]),
-                "--out-dir", str(out),
+                "--out-dir", str(out), "--report",
             ]
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         result = read_result(out)
         self.assertIn("解析 2 台机器", result["summary"])
-        jsons = [Path(item) for item in result["artifacts"] if item.endswith("_bmc.json")]
+        jsons = [Path(item) for item in result["artifacts"] if item.endswith("_bmc.json")
+                 and Path(item).name != "all_machines_bmc.json"]
+        self.assertIn(str(out / "all_machines_bmc.json"), result["artifacts"])
         self.assertEqual(len(jsons), 2, "两台机器必须各有一份 JSON，不能互相覆盖")
         serials = {
             json.loads(path.read_text(encoding="utf-8-sig"))["identity"]["product_sn"]
@@ -619,6 +641,17 @@ class IssueTests(AnalyzerTestBase):
         result = read_result(out)
         self.assertEqual(result["status"], "ok")
         self.assertTrue(result["findings"])
+        self.assert_structured_only(out)
+        stats_path = out / "logs" / "stats.json"
+        stats = json.loads(stats_path.read_text(encoding="utf-8"))
+        self.assertEqual(stats["files_per_pattern"]["error"], 2)
+        self.assertEqual(stats["top_patterns_per_file"]["plog/host-0.log"], [["error", 1], ["timeout", 1]])
+        report = run_cli(["run", "issue-analyzer", "--inputs", str(logs.parent), "--out-dir", str(out), "--report"])
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        self.assertEqual(len(list((out / "logs").glob("*.md"))), 3)
+        rendered_stats = json.loads(stats_path.read_text(encoding="utf-8"))
+        self.assertEqual({k: v for k, v in stats.items() if k != "generated_at"},
+                         {k: v for k, v in rendered_stats.items() if k != "generated_at"})
         hits = json.loads((out / "logs" / "hits.json").read_text(encoding="utf-8"))
         self.assertGreaterEqual(hits["total_hits"], 2)
 
@@ -658,6 +691,11 @@ class DumpTests(AnalyzerTestBase):
         diff = json.loads((out / "diff.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(diff["status"], "success")
         self.assertGreaterEqual(diff["summary"]["diff_count"], 2)
+        self.assert_structured_only(out)
+        report = run_cli(["run", "ascend-dump-analyzer", "--inputs", f"{a}\n{b}", "--out-dir", str(out), "--report"])
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        self.assertTrue((out / "diff.html").is_file())
+        self.assertEqual(diff, json.loads((out / "diff.json").read_text(encoding="utf-8-sig")))
 
     def test_single_snapshot_uses_compatibility_not_diff(self):
         a, _ = self._fixture()
@@ -867,7 +905,13 @@ class ProfCompareTests(AnalyzerTestBase):
         self.assertIn("慢", claims)
         self.assertIn("0.400", claims)
         self.assertTrue((out / "prof_compare.json").is_file())
+        self.assert_structured_only(out)
+        detail = json.loads((out / "prof_compare.json").read_text(encoding="utf-8"))
+        self.assertTrue(all("delta_self_ms" in row for row in detail["host"]))
+        report = run_cli(["run", "prof-compare", "--inputs", f"{a}\n{b}", "--out-dir", str(out), "--report"])
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
         self.assertTrue((out / "prof_compare.md").is_file())
+        self.assertEqual(detail, json.loads((out / "prof_compare.json").read_text(encoding="utf-8")))
 
     def test_failed_rerun_does_not_reuse_previous_result(self):
         """先成功、再以坏输入复用同一输出目录：不能读回上一次的耗时差。"""
@@ -962,9 +1006,70 @@ class ClusterCompareTests(AnalyzerTestBase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         result = read_result(out)
         self.assertIn(result["status"], ("ok", "partial"))
-        self.assertTrue((out / "cluster_compare_report.html").is_file())
-        self.assertTrue((out / "cluster_compare_report.md").is_file())
-        self.assertTrue(result["findings"])
+        self.assert_structured_only(out)
+        comparison_path = out / "comparison.json"
+        comparison = json.loads(comparison_path.read_text(encoding="utf-8"))
+        self.assertEqual(comparison["step_timing"]["stage_ms"], 60)
+        self.assertEqual(comparison["rank_stage"][0]["delta_ms"], 60)
+        self.assertIn(str(comparison_path), result["artifacts"])
+
+    def test_communication_ranking_and_unknown_timing_with_and_without_report(self):
+        a = self._cluster("comm-A", 155000)
+        b = self._cluster("comm-B", 215000)
+        for root, elapsed in ((a, 0.007), (b, 0.01)):
+            export = root / "cluster_analysis_output"
+            sample = {"transit_time_ms": elapsed, "wait_time_ms": 0, "synchronization_time_ms": 0}
+            incomplete = dict(sample)
+            if root == a:
+                incomplete.pop("transit_time_ms")
+            write_json(export / "cluster_communication.json", {"(0,1)": {"1": {
+                "AllReduce_0@group": {"communication_time_info": sample},
+                "AllReduce_missing@group": {"communication_time_info": incomplete},
+            }}})
+        csv_path = b / "cluster_analysis_output" / "cluster_step_trace_time.csv"
+        csv_text = csv_path.read_text(encoding="utf-8").replace("0,100000,", "0,,")
+        write_text(csv_path, csv_text)
+        out = self.out("communication-ranking")
+        args = ["run", "cluster-compare", "--inputs", f"{a}\n{b}", "--out-dir", str(out)]
+        proc = run_cli(args)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assert_structured_only(out)
+        comparison_path = out / "comparison.json"
+        facts = json.loads(comparison_path.read_text(encoding="utf-8"))
+        timing = facts["step_timing"]
+        self.assertEqual(timing["stage_ms"], 60)
+        self.assertIsNone(timing["compute_ms"])
+        self.assertEqual(timing["coverage"]["compute"], 0)
+        groups = facts["communication"]["groups"]
+        self.assertEqual(facts["communication"]["unit"], "μs")
+        self.assertEqual(groups["AllReduce"], [{"name": "AllReduce_0", "a": 7.0, "b": 10.0, "delta": 3.0}])
+        self.assertIn("AllReduce_0", proc.stdout)
+        self.assertNotIn("AllReduce_missing", proc.stdout)
+        self.assertTrue(any("缺失的耗时样本" in note for note in facts["communication"]["notes"]))
+        self.assertIn("计算 未采到", proc.stdout)
+        rendered = run_cli([*args, "--report"])
+        self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+        for suffix in (".html", ".md"):
+            report = (out / f"cluster_compare_report{suffix}").read_text(encoding="utf-8")
+            self.assertIn("AllReduce_0", report)
+            self.assertIn("未知", report)
+        self.assertEqual(facts, json.loads(comparison_path.read_text(encoding="utf-8")))
+
+    def test_rank_coverage_mismatch_is_descriptive(self):
+        a = self._cluster("coverage-A", 155000)
+        b = self._cluster("coverage-B", 255000)
+        csv_path = b / "cluster_analysis_output" / "cluster_step_trace_time.csv"
+        lines = csv_path.read_text(encoding="utf-8").splitlines()
+        write_text(csv_path, "\n".join([lines[0], lines[2]]))
+        out = self.out("rank-coverage")
+        proc = run_cli(["run", "cluster-compare", "--inputs", f"{a}\n{b}", "--out-dir", str(out)])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = read_result(out)
+        timing = json.loads((out / "comparison.json").read_text(encoding="utf-8"))["step_timing"]
+        self.assertEqual(timing["pairs"][0]["rank_coverage"], {"a": 2, "b": 1, "common": 1, "match": False})
+        self.assertEqual(timing["stage_ms"], 100.5)
+        self.assertEqual(result["findings"][0]["kind"], "candidate")
+        self.assertTrue(any("rank 集合不一致" in gap for gap in result["missing"]))
 
     def test_nonoverlapping_steps_keep_shape_comparison(self):
         a = self._cluster("shape-A", 155000)
@@ -980,7 +1085,7 @@ class ClusterCompareTests(AnalyzerTestBase):
         self.assertIn("按采集顺序配对", result["summary"])
         self.assertTrue(any("仅用于形态比较" in gap for gap in result["missing"]))
         self.assertEqual(result["findings"][0]["kind"], "candidate")
-        self.assertIn(str(out / "cluster_compare_report.html"), result["artifacts"])
+        self.assert_structured_only(out)
 
 
 class ClusterAnalysisTests(AnalyzerTestBase):
@@ -1000,7 +1105,30 @@ class ClusterAnalysisTests(AnalyzerTestBase):
         state = json.loads((out / "workflow_status.json").read_text(encoding="utf-8"))
         self.assertNotEqual(state["stages"]["compare_fallback"]["status"], "failed")
         self.assertTrue((out / "compare" / "compare_analysis_result.json").is_file())
-        self.assertTrue((out / "performance_report.html").is_file())
+        self.assert_structured_only(out)
+        timing = json.loads((out / "step_timing.json").read_text(encoding="utf-8"))
+        self.assertEqual(timing["longest_step"]["slowest_rank"], 1)
+        self.assertEqual(timing["widest_step"]["rank_spread_ms"], 10)
+        detail = json.loads((out / "compare" / "compare_details.json").read_text(encoding="utf-8"))
+        self.assertIn("communication", detail)
+
+    def test_mixed_prof_scope_does_not_rank_whole_prof_as_step(self):
+        root = self.tmp / "mixed-scope"
+        for rank, step, stage in ((0, "1", 155000), (1, "", 955000)):
+            card = root / f"rank{rank}_ascend_pt"
+            write_json(card / f"profiler_info_{rank}.json", {"rank_id": rank})
+            write_text(card / "ASCEND_PROFILER_OUTPUT" / "step_trace_time.csv",
+                       "Step,Computing,Communication(Not Overlapped),Free,Stage\n"
+                       f"{step},100000,20000,35000,{stage}\n")
+        out = self.out("mixed-scope")
+        proc = run_cli(["run", "cluster-analysis", "--inputs", str(root), "--out-dir", str(out)])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        timing = json.loads((out / "step_timing.json").read_text(encoding="utf-8"))
+        self.assertTrue(timing["mixed_scope"])
+        self.assertEqual({row["step"] for row in timing["steps"]}, {"1", "prof"})
+        self.assertIsNone(timing["longest_step"])
+        self.assertIsNone(timing["widest_step"])
+        self.assertNotIn("Stage 耗时最长", proc.stdout)
 
     def test_single_card(self):
         card = self.tmp / "ca" / "card0_ascend_pt" / "ASCEND_PROFILER_OUTPUT"
@@ -1019,7 +1147,16 @@ class ClusterAnalysisTests(AnalyzerTestBase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         result = read_result(out)
         self.assertIn(result["status"], ("ok", "partial"))
+        self.assert_structured_only(out)
+        timing_path = out / "step_timing.json"
+        timing = json.loads(timing_path.read_text(encoding="utf-8"))
+        self.assertEqual(timing["longest_step"]["step"], "2")
+        self.assertEqual(timing["longest_step"]["stage_mean_ms"], 167)
+        self.assertIsNone(timing["widest_step"])
+        report = run_cli(["run", "cluster-analysis", "--inputs", str(self.tmp / "ca"), "--out-dir", str(out), "--report"])
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
         self.assertTrue((out / "performance_report.html").is_file())
+        self.assertEqual(timing, json.loads(timing_path.read_text(encoding="utf-8")))
         self.assertFalse((self.tmp / "ca" / "cluster_analysis_output").exists(), "单卡分析不应写输入目录")
 
 
@@ -1044,7 +1181,17 @@ class CpuHostTests(AnalyzerTestBase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         result = read_result(out)
         self.assertEqual(result["status"], "ok")
+        self.assert_structured_only(out)
+        original = json.loads((out / "report_data.json").read_text(encoding="utf-8"))
+        self.assertIn("runtime_sec", original["metrics"]["ai_rankings"]["top"])
+        self.assertTrue(all(item["kind"] == "candidate" for item in result["findings"]
+                            if "diagnosis" in item["evidence"]))
+        report = run_cli(["run", "cpu-host-performance", "--inputs", str(trace), "--out-dir", str(out), "--report"])
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
         self.assertTrue((out / "hostbound_report.html").is_file())
+        new = json.loads((out / "report_data.json").read_text(encoding="utf-8"))
+        self.assertEqual(original["metrics"]["ai_rankings"], new["metrics"]["ai_rankings"])
+        self.assertEqual(original["diagnosis"], new["diagnosis"])
         self.assertTrue(any("cpu_binder_simple.py" in item for item in result["artifacts"]))
         self.assertTrue(any("bind_design.json" in item for item in result["artifacts"]))
 

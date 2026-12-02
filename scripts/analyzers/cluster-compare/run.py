@@ -25,6 +25,7 @@ from _lib import (  # noqa: E402
     run_adapter,
     run_process,
     tail,
+    write_json,
 )
 
 ANALYZER = "cluster-compare"
@@ -33,6 +34,8 @@ TOOL_DIR = HERE
 EXTRACT = TOOL_DIR / "scripts" / "cluster_data_extractor.py"
 REPORT = TOOL_DIR / "scripts" / "generate_cluster_report.py"
 REPORT_MD = TOOL_DIR / "scripts" / "generate_cluster_md.py"
+sys.path.insert(0, str(EXTRACT.parent))
+from compare_metrics import comparison_facts  # noqa: E402
 
 
 def _extract(path: str, output: Path, args) -> dict:
@@ -57,47 +60,13 @@ def _extract(path: str, output: Path, args) -> dict:
     return read_json(output)
 
 
-def _step_diff(data_a: dict, data_b: dict) -> dict:
-    steps_a = data_a.get("step_summary") or {}
-    steps_b = data_b.get("step_summary") or {}
-    common = [step for step in steps_a if step in steps_b]
-    pairs = [(step, step) for step in common]
-    shape_only = False
-    if not pairs:
-        sys.path.insert(0, str(TOOL_DIR / "scripts"))
-        from compare_metrics import ordinal_step_pairs
-
-        ordered, _ = ordinal_step_pairs(steps_a, steps_b)
-        pairs = [(a, b) for _, a, b in ordered if a is not None and b is not None]
-        shape_only = True
-    if not pairs:
-        return {}
-    def mean(key):
-        values = []
-        for step_a, step_b in pairs:
-            a = (steps_a.get(step_a) or {}).get(key)
-            b = (steps_b.get(step_b) or {}).get(key)
-            if a is not None and b is not None:
-                values.append((float(b) - float(a)) / 1000.0)
-        return sum(values) / len(values) if values else None
-    return {
-        "steps": len(pairs),
-        "shape_only": shape_only,
-        "stage_ms": mean("avg_stage"),
-        "compute_ms": mean("avg_compute"),
-        "comm_ms": mean("avg_comm"),
-        "free_ms": mean("avg_free"),
-    }
-
-
 def _delta(value) -> str:
     return "未采到" if value is None else f"{value:+.3f}"
 
 
 def analyze(inputs, out_dir: Path, args) -> dict:
-    for entry in (EXTRACT, REPORT, REPORT_MD):
-        if not entry.is_file():
-            raise AnalyzerError("analyzer-not-installed", f"缺上游入口：{entry}", status="failed")
+    if not EXTRACT.is_file():
+        raise AnalyzerError("analyzer-not-installed", f"缺上游入口：{EXTRACT}", status="failed")
     if len(inputs) != 2 or any(item["kind"] != "dir" for item in inputs):
         raise AnalyzerError(
             "bad-input",
@@ -109,57 +78,36 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     data_a = _extract(inputs[0]["path"], data_a_path, args)
     data_b = _extract(inputs[1]["path"], data_b_path, args)
 
-    html = out_dir / "cluster_compare_report.html"
-    md = out_dir / "cluster_compare_report.md"
-    html_before = file_signature(html)
-    proc = run_process(
-        [sys.executable, str(REPORT), "--data-a", str(data_a_path), "--data-b", str(data_b_path),
-         "--output", str(html)],
-        cwd=TOOL_DIR,
-        timeout=args.timeout,
-        log_path=out_dir / "report.log",
-    )
-    if proc.get("timed_out"):
-        raise AnalyzerError("timeout", f"报告生成超过 {args.timeout}s", status="failed")
-    if not is_fresh(html, html_before):
-        raise AnalyzerError(
-            "analyzer-failed",
-            "没有生成新的 HTML 报告（复用输出目录时不会沿用上一次结果）："
-            f"退出码 {proc.get('exit_code')}；{tail(proc.get('stderr'), 600)}",
-            status="failed",
-        )
-
-    md_before = file_signature(md)
-    proc_md = run_process(
-        [sys.executable, str(REPORT_MD), "--data-a", str(data_a_path), "--data-b", str(data_b_path),
-         "--output", str(md)],
-        cwd=TOOL_DIR,
-        timeout=args.timeout,
-        log_path=out_dir / "report_md.log",
-    )
-    if proc_md.get("timed_out"):
-        raise AnalyzerError("timeout", f"Markdown 报告生成超过 {args.timeout}s", status="failed")
-
-    diff = _step_diff(data_a, data_b)
+    facts = comparison_facts(data_a, data_b)
+    diff = facts["step_timing"]
     if not diff:
-        raise AnalyzerError("bad-input", "两份数据没有共同的 Step，无法比对；先确认两次采集的 step 范围。")
+        raise AnalyzerError("bad-input", "两份数据没有可配对的 Step，先确认两次采集的 step 范围。")
+    communication = facts["communication"]
+    comparison = out_dir / "comparison.json"
+    write_json(comparison, {
+        "sources": {"a": str(data_a_path), "b": str(data_b_path)},
+        **facts,
+    })
 
     pairing = "按采集顺序配对" if diff["shape_only"] else "共同"
+    label = "采集范围" if diff["scoped_labels"] else "Step"
+    rank_mismatch = diff["matching_rank_pairs"] < diff["steps"]
     findings = [
         {
             "claim": (
-                "{pairing} {steps} 个 Step：Stage 平均差 {stage} ms，计算 {compute} ms，"
+                "{pairing} {steps} 个{label}：Stage 平均差 {stage} ms，计算 {compute} ms，"
                 "通信 {comm} ms，空闲 {free} ms（B−A）"
             ).format(
                 steps=diff["steps"],
                 pairing=pairing,
+                label=label,
                 stage=_delta(diff.get("stage_ms")),
                 compute=_delta(diff.get("compute_ms")),
                 comm=_delta(diff.get("comm_ms")),
                 free=_delta(diff.get("free_ms")),
             ),
-            "evidence": "data_a.json / data_b.json step_summary",
-            "kind": "candidate" if diff["shape_only"] else "fact",
+            "evidence": "comparison.json step_timing",
+            "kind": "candidate" if diff["shape_only"] or rank_mismatch or diff["scoped_labels"] else "fact",
         }
     ]
     tables_empty = sorted(set(data_a.get("tables_empty") or []) | set(data_b.get("tables_empty") or []))
@@ -171,24 +119,42 @@ def analyze(inputs, out_dir: Path, args) -> dict:
                 "kind": "fact",
             }
         )
-    findings.append(
-        {
-            "claim": "差异、慢卡与通信算子排行见 HTML/Markdown 报告，摘要给出配对 Step 的均值差。",
-            "evidence": str(html),
+    operators = [row for rows in communication["groups"].values() for row in rows]
+    if operators:
+        top = max(operators, key=lambda row: row["delta"])
+        findings.insert(1, {
+            "claim": (f"同名通信算子中，{top['name']} 的平均耗时差 B−A 排第一："
+                      f"{top['delta']:+.3f} μs（A {top['a']:.3f} μs，B {top['b']:.3f} μs）"),
+            "evidence": "comparison.json communication.groups",
             "kind": "fact",
-        }
-    )
-
-    summary = (
-        f"集群比对（A 基准 → B 对比）：{pairing} {diff['steps']} 个 Step，"
-        f"Stage 平均差 {_delta(diff.get('stage_ms'))} ms（正值为 B 更慢）。"
-        f"报告：{html}"
-    )
-    artifacts = [str(item) for item in (html, md, data_a_path, data_b_path) if item.is_file()]
+        })
+    basis = "两侧各自观测的 Stage 均值差" if rank_mismatch else "Stage 平均差"
+    summary = (f"集群比对（A 基准 → B 对比）：{pairing} {diff['steps']} 个{label}，"
+               f"{basis} {_delta(diff['stage_ms'])} ms（B − A）。")
+    artifacts = [str(comparison), str(data_a_path), str(data_b_path)]
     missing = [f"缺可选表：{item}" for item in tables_empty]
-    if not is_fresh(md, md_before):
-        missing.append("Markdown 报告未生成，HTML 报告仍可用")
-        artifacts = [item for item in artifacts if item != str(md)]
+    missing.extend(
+        f"{name} 仅 {diff['coverage'][field]}/{diff['steps']} 个配对 Step 有完整读数"
+        for field, name in (("stage", "Stage"), ("compute", "计算"), ("comm", "通信"), ("free", "空闲"))
+        if diff["coverage"][field] < diff["steps"]
+    )
+    if args.report:
+        for entry, output in ((REPORT, out_dir / "cluster_compare_report.html"),
+                              (REPORT_MD, out_dir / "cluster_compare_report.md")):
+            before = file_signature(output)
+            proc = run_process(
+                [sys.executable, str(entry), "--data-a", str(data_a_path), "--data-b", str(data_b_path),
+                 "--comparison", str(comparison), "--output", str(output)],
+                cwd=TOOL_DIR, timeout=args.timeout, log_path=output.with_suffix(output.suffix + ".log"),
+            )
+            if proc.get("exit_code") == 0 and is_fresh(output, before):
+                artifacts.append(str(output))
+            else:
+                missing.append(f"未生成请求的 {output.name}，结构化结果已保留")
+    if rank_mismatch:
+        missing.append("部分配对的 rank 集合不一致或未知，差值仅比较两侧各自观测的平均值")
+    if diff["scoped_labels"]:
+        missing.append("含采集窗或整段 Prof 标签，需核对采集范围与负载")
     if diff["shape_only"]:
         missing.append("两侧 Step 编号不重叠，按采集顺序配对，仅用于形态比较。需要同一迭代的证据才能判断逐步性能。")
     return {

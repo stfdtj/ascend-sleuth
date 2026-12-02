@@ -29,7 +29,9 @@ try:
 except Exception:
     _insights = None
 
-from compare_metrics import COMM_DIFF_NOTE, COMM_DIFF_UNIT, communication_diff_display, inline_json, label_order, rank_chart_data
+from compare_metrics import (COMM_DIFF_NOTE, COMM_DIFF_UNIT, comm_diff_rows, comparison_facts,
+                             inline_json, label_order, rank_chart_data,
+                             report_timing_limits)
 
 US_TO_MS = 1000.0
 
@@ -99,19 +101,6 @@ def contrib_kpi(contrib, delta):
 
 # ==================== 带宽劣化智能解读 ====================
 
-def get_eff_bw(entry):
-    """读取带宽记录的有效吞吐字段（旧 JSON 无此字段时按 avg_size/avg_time 现算）"""
-    eff = entry.get("effective_bw")
-    if eff is not None:
-        try:
-            return float(eff)
-        except (TypeError, ValueError):
-            pass
-    size = float(entry.get("avg_size", 0) or 0)
-    t = float(entry.get("avg_time", 0) or 0)
-    return round(size / t, 4) if t > 1e-9 else 0
-
-
 def classify_bw_change(avg_drop_pct, eff_drop_pct):
     """带宽变化分级。
 
@@ -129,6 +118,28 @@ def classify_bw_change(avg_drop_pct, eff_drop_pct):
     if avg_drop_pct >= 10:
         return "statistical"
     return "none"
+
+def bandwidth_report_levels(bandwidth):
+    """Apply the existing presentation thresholds to complete readings only."""
+    levels = []
+    for row in bandwidth["rows"]:
+        avg_delta, eff_delta = row["avg_delta_pct"], row["effective_delta_pct"]
+        avg = abs(avg_delta) if avg_delta is not None else None
+        eff = abs(eff_delta) if eff_delta is not None else None
+        levels.append((row["type"], avg, eff, classify_bw_change(avg, eff)
+                       if avg is not None and eff is not None else "unknown"))
+    rank_order = {"real_severe": 0, "real_minor": 1, "statistical": 2, "none": 3}
+    evidence = [row[3] for row in levels if row[3] != "unknown"]
+    overall = bandwidth["overall"]
+    level = min(evidence, key=rank_order.get) if evidence and (
+        overall["avg_delta_pct"] is not None and overall["effective_delta_pct"] is not None
+    ) else "unknown"
+    return levels, level
+
+
+def optional_number(value, spec):
+    return format(value, spec) if value is not None else "未知"
+
 
 # ==================== 进阶分析合并 ====================
 
@@ -436,13 +447,14 @@ def render_advanced_html(advanced):
 
 # ==================== 比对报告 ====================
 
-def render_communication_differences(data_a, data_b):
+def render_communication_differences(data_a, data_b, communication=None):
     """按通信类型分组的算子耗时差（B − A）双向柱状图（前端 ECharts 渲染）。
 
     Python 侧只输出分组数据 JSON（#comm-diff-data）与折叠面板容器；图表在面板
     展开时惰性初始化，避免隐藏容器宽度为 0 导致绘制异常。
     """
-    groups, notes = communication_diff_display(data_a, data_b)
+    communication = communication if communication is not None else comm_diff_rows(data_a, data_b)
+    groups, notes = communication["groups"], communication["notes"]
     result = ['<p class="comm-diff-note">按同名算子的平均耗时差（B − A）降序排列：'
               '正值（红）表示 B 更慢，负值（绿）表示 B 更快；条长按该类型内最大差值缩放。'
               f'{COMM_DIFF_NOTE}</p>']
@@ -456,15 +468,48 @@ def render_communication_differences(data_a, data_b):
                       f'{" open" if index == 0 else ""}>'
                       f'<summary>{escape(kind)} <span>· {len(operators)} 个算子</span></summary>'
                       f'<div class="comm-chart" id="{chart_id}"></div></details>')
-        payload.append({"id": chart_id, "kind": kind, "unit": COMM_DIFF_UNIT, "rows": [
-            {"name": name, "a": a, "b": b, "delta": delta}
-            for name, a, b, delta in operators]})
+        payload.append({"id": chart_id, "kind": kind, "unit": COMM_DIFF_UNIT, "rows": operators})
     result.append(f'<script id="comm-diff-data" type="application/json">'
                   f'{inline_json(payload)}</script>')
     return "".join(result)
 
 
-def generate_compare_report(data_a, data_b, template_path, output_path, advanced_json=None):
+def _rank_charts(template_path, data_a, data_b):
+    assets = Path(template_path).parent
+    page = (assets / "rank_charts.html").read_text(encoding="utf-8")
+    script = (assets / "rank_charts.js").read_text(encoding="utf-8")
+    return page.replace("{{RANK_CHART_JS}}", script).replace(
+        "{{RANK_CHART_DATA}}", inline_json(rank_chart_data(data_a, data_b)))
+
+
+def generate_compare_report(data_a, data_b, template_path, output_path, advanced_json=None, comparison=None):
+    comparison = comparison if comparison is not None else comparison_facts(data_a, data_b)
+    limits = report_timing_limits(comparison)
+    if limits:
+        # The aggregate dashboard requires complete timings. The rank charts
+        # display measured values and leave missing fields empty.
+        labels = {"stage": "Stage", "compute": "Compute", "comm": "Communication", "free": "Free"}
+        overview = comparison["step_timing"]
+        rows = "".join(f"<tr><th>{title}</th><td>{value:+.3f}</td></tr>" if value is not None
+                       else f"<tr><th>{title}</th><td>未知</td></tr>"
+                       for key, title in labels.items() for value in [overview.get(f"{key}_ms")])
+        charts = _rank_charts(template_path, data_a, data_b)
+        communication = comparison["communication"]
+        comm_rows = "".join(
+            f"<tr><td>{escape(kind)}</td><td>{escape(row['name'])}</td><td>{row['delta']:+.3f}</td></tr>"
+            for kind, group in communication["groups"].items() for row in group
+        )
+        notes = " ".join(escape(note) for note in communication["notes"])
+        Path(output_path).write_text(
+            '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>集群比对</title>'
+            '<style>body{font:1rem system-ui;margin:2rem;background:#111827;color:#f1f5f9}'
+            'th,td{padding:.3rem 1rem;text-align:left}canvas{display:block;width:100%;height:360px}</style>'
+            f'<h1>集群比对</h1><p>{"；".join(limits)}。下列差值描述两侧已观测数据。</p>'
+            f'<h2>配对 Step 平均差（B − A，ms）</h2><table>{rows}</table>{charts}'
+            f'<h2>同名通信算子平均耗时差（B − A，μs）</h2><p>{notes}</p><table>{comm_rows}</table>',
+            encoding="utf-8",
+        )
+        return
     with open(template_path, "r", encoding="utf-8") as f:
         html = f.read()
 
@@ -474,35 +519,16 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
     ra = data_a.get("rank_summary", {})
     rb = data_b.get("rank_summary", {})
 
-    avg_a_stage = sum(s["avg_stage"] for s in sa.values()) / len(sa) if sa else 0
-    avg_b_stage = sum(s["avg_stage"] for s in sb.values()) / len(sb) if sb else 0
-    avg_a_compute = sum(s["avg_compute"] for s in sa.values()) / len(sa) if sa else 0
-    avg_b_compute = sum(s["avg_compute"] for s in sb.values()) / len(sb) if sb else 0
-    avg_a_comm = sum(s["avg_comm"] for s in sa.values()) / len(sa) if sa else 0
-    avg_b_comm = sum(s["avg_comm"] for s in sb.values()) / len(sb) if sb else 0
-    avg_a_free = sum(s["avg_free"] for s in sa.values()) / len(sa) if sa else 0
-    avg_b_free = sum(s["avg_free"] for s in sb.values()) / len(sb) if sb else 0
-    avg_a_overlap = sum(s["avg_overlap"] for s in sa.values()) / len(sa) if sa else 0
-    avg_b_overlap = sum(s["avg_overlap"] for s in sb.values()) / len(sb) if sb else 0
-
-    delta_stage = avg_b_stage - avg_a_stage
-    delta_compute = avg_b_compute - avg_a_compute
-    delta_comm = avg_b_comm - avg_a_comm
-    delta_free = avg_b_free - avg_a_free
+    timing = comparison["unpaired_time_overview"]
+    avg_a_stage, avg_a_compute, avg_a_comm, avg_a_free, avg_a_overlap = (timing["a"][k] for k in ("stage", "compute", "comm", "free", "overlap"))
+    avg_b_stage, avg_b_compute, avg_b_comm, avg_b_free, avg_b_overlap = (timing["b"][k] for k in ("stage", "compute", "comm", "free", "overlap"))
+    delta_stage, delta_compute, delta_comm, delta_free, _ = (timing["delta"][k] for k in ("stage", "compute", "comm", "free", "overlap"))
 
     stage_delta_pct, stage_significant, status_text, stage_delta_color = stage_status(delta_stage, avg_a_stage)
 
-    # 修复: 贡献度 = ΔX / ΔStage 仅在 Stage 差异显著（|增幅| >= 1%）时才有统计意义。
-    # ΔStage 趋近 0 时该比值会爆炸（如 368.5% / -123.4%），此时各分项变化互相抵消，
-    # 百分比贡献度不再可解释，降级为 None（报告中展示 "—" 并说明原因）。
-    if stage_significant:
-        compute_contrib = safe_div(delta_compute, delta_stage) * 100
-        comm_contrib = safe_div(delta_comm, delta_stage) * 100
-        free_contrib = safe_div(delta_free, delta_stage) * 100
-    else:
-        compute_contrib = None
-        comm_contrib = None
-        free_contrib = None
+    contributions = timing["contribution_pct"]
+    compute_contrib, comm_contrib, free_contrib = (
+        contributions[field] for field in ("compute", "comm", "free"))
 
     # 占比
     a_comp_pct, a_comm_pct, a_free_pct, a_pure_comm_pct = load_shares(
@@ -510,29 +536,12 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
     b_comp_pct, b_comm_pct, b_free_pct, b_pure_comm_pct = load_shares(
         avg_b_stage, avg_b_compute, avg_b_comm, avg_b_free, avg_b_overlap)
 
-    bwa = data_a.get("comm_bandwidth", [])
-    bwb = data_b.get("comm_bandwidth", [])
-    # 修复: KPI 用跨带宽类型的均值（原实现取任意第一条记录，代表性差）
-    bw_a_val = round(sum(float(b.get("avg_bw", b.get("bandwidth_size", 0)) or 0) for b in bwa) / len(bwa), 2) if bwa else 0
-    bw_b_val = round(sum(float(b.get("avg_bw", b.get("bandwidth_size", 0)) or 0) for b in bwb) / len(bwb), 2) if bwb else 0
-    bw_delta_pct = safe_div(bw_b_val - bw_a_val, bw_a_val) * 100 if bw_a_val else 0
-
-    # 修复: 有效吞吐（总传输量/总传输时间）对比与逐类型判定
-    eff_a_val = round(sum(get_eff_bw(b) for b in bwa) / len(bwa), 2) if bwa else 0
-    eff_b_val = round(sum(get_eff_bw(b) for b in bwb) / len(bwb), 2) if bwb else 0
-    eff_delta_pct = safe_div(eff_b_val - eff_a_val, eff_a_val) * 100 if eff_a_val else 0
-
-    rank_order = {"real_severe": 0, "real_minor": 1, "statistical": 2, "none": 3}
-    bw_type_verdicts = []  # [(type, avg_drop%, eff_drop%, verdict)]
-    for t in sorted(set([b.get("transport_type", b.get("band_type", "?")) for b in bwa + bwb])):
-        ea = next((b for b in bwa if b.get("transport_type", b.get("band_type", "?")) == t), None)
-        eb = next((b for b in bwb if b.get("transport_type", b.get("band_type", "?")) == t), None)
-        avg_drop = abs(safe_div(float(eb.get("avg_bw", 0) or 0) - float(ea.get("avg_bw", 0) or 0),
-                                float(ea.get("avg_bw", 0) or 0)) * 100) if (ea and eb) else 0
-        eff_drop = abs(safe_div(get_eff_bw(eb) - get_eff_bw(ea), get_eff_bw(ea)) * 100) if (ea and eb and get_eff_bw(ea)) else 0
-        verdict = classify_bw_change(avg_drop, eff_drop) if (ea and eb) else "none"
-        bw_type_verdicts.append((t, avg_drop, eff_drop, verdict))
-    bw_verdict = min((v[3] for v in bw_type_verdicts), key=lambda x: rank_order[x]) if bw_type_verdicts else "none"
+    bandwidth = comparison["bandwidth"]
+    totals = bandwidth["overall"]
+    bw_a_val, bw_b_val, bw_delta_pct, eff_a_val, eff_b_val, eff_delta_pct = (
+        totals[field] for field in ("a_avg", "b_avg", "avg_delta_pct",
+                                     "a_effective", "b_effective", "effective_delta_pct"))
+    bw_type_verdicts, bw_verdict = bandwidth_report_levels(bandwidth)
 
     # 判定文案与配色（供 KPI 卡与带宽图表区使用）
     bw_verdict_map = {
@@ -540,6 +549,7 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
         "real_minor": ("text-orange-400", "轻微吞吐劣化：有效吞吐小幅下降，建议关注"),
         "statistical": ("text-emerald-400", "均值带宽下降系流量构成差异，有效吞吐一致，非链路劣化"),
         "none": ("text-emerald-400", "带宽水平基本一致"),
+        "unknown": ("text-slate-400", "带宽对照缺少完整读数"),
     }
     bw_verdict_color, bw_verdict_text = bw_verdict_map.get(bw_verdict, bw_verdict_map["none"])
 
@@ -551,7 +561,7 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
     elif bw_verdict == "statistical":
         bw_delta_color = "text-emerald-400"
     else:
-        bw_delta_color = "text-emerald-400" if bw_delta_pct >= 0 else "text-orange-400"
+        bw_delta_color = "text-emerald-400" if bw_delta_pct is not None and bw_delta_pct >= 0 else "text-orange-400"
     load_type_text = f"计算 {a_comp_pct}% → {b_comp_pct}% | 通信（含重叠）{a_comm_pct}% → {b_comm_pct}%"
 
     # 诊断摘要
@@ -593,22 +603,22 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
         "{{COMM_CONTRIB}}": comm_text,
         "{{COMM_CONTRIB_COLOR}}": comm_contrib_color,
         "{{COMM_CONTRIB_NOTE}}": comm_contrib_note,
-        "{{BW_A}}": str(round(bw_a_val, 2)), "{{BW_B}}": str(round(bw_b_val, 2)),
-        "{{BW_DELTA_PERCENT}}": str(round(abs(bw_delta_pct), 1)),
-        "{{BW_DELTA_SIGN}}": "+" if bw_delta_pct >= 0 else "",
+        "{{BW_A}}": optional_number(bw_a_val, ".2f"), "{{BW_B}}": optional_number(bw_b_val, ".2f"),
+        "{{BW_DELTA_PERCENT}}": optional_number(abs(bw_delta_pct) if bw_delta_pct is not None else None, ".1f"),
+        "{{BW_DELTA_SIGN}}": "+" if bw_delta_pct is not None and bw_delta_pct >= 0 else "",
         "{{BW_DELTA_COLOR}}": bw_delta_color,
-        "{{BW_EFF_A}}": str(round(eff_a_val, 2)), "{{BW_EFF_B}}": str(round(eff_b_val, 2)),
-        "{{BW_EFF_DELTA}}": f"{eff_delta_pct:+.1f}",
+        "{{BW_EFF_A}}": optional_number(eff_a_val, ".2f"), "{{BW_EFF_B}}": optional_number(eff_b_val, ".2f"),
+        "{{BW_EFF_DELTA}}": optional_number(eff_delta_pct, "+.1f"),
         "{{BW_VERDICT_COLOR}}": bw_verdict_color,
         "{{BW_VERDICT_TEXT}}": bw_verdict_text,
         "{{BW_TYPE_VERDICTS_HTML}}": ("".join(
             f'<div class="flex items-center justify-between text-xs py-1 border-b border-slate-700/40">'
-            f'<span class="text-slate-300 font-mono">{t}</span>'
-            f'<span class="text-slate-400">均值差 {a:.1f}% · 吞吐差 {e:.1f}% · '
+            f'<span class="text-slate-300 font-mono">{escape(t)}</span>'
+            f'<span class="text-slate-400">均值差 {optional_number(a, ".1f")}% · 吞吐差 {optional_number(e, ".1f")}% · '
             + (f'<span class="text-red-400 font-semibold">真实劣化</span>' if v == "real_severe"
                else f'<span class="text-orange-400 font-semibold">轻微劣化</span>' if v == "real_minor"
                else f'<span class="text-emerald-400 font-semibold">口径差异</span>' if v == "statistical"
-               else f'<span class="text-slate-500">一致</span>')
+               else f'<span class="text-slate-500">{"一致" if v == "none" else "未知"}</span>')
             + '</span></div>'
             for t, a, e, v in bw_type_verdicts) if bw_type_verdicts
             else '<div class="text-xs text-slate-500">无逐类型带宽数据</div>'),
@@ -618,8 +628,8 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
         "{{LOAD_SHARE_A}}": additive_load_text(a_comp_pct, a_pure_comm_pct, a_free_pct),
         "{{LOAD_SHARE_B}}": additive_load_text(b_comp_pct, b_pure_comm_pct, b_free_pct),
         "{{STEP_LABELS}}": inline_json(steps),
-        "{{A_STAGE_BAR}}": json.dumps([us_to_ms(sa.get(s, {"avg_stage": 0})["avg_stage"]) for s in steps]),
-        "{{B_STAGE_BAR}}": json.dumps([us_to_ms(sb.get(s, {"avg_stage": 0})["avg_stage"]) for s in steps]),
+        "{{A_STAGE_BAR}}": json.dumps([us_to_ms(sa[s]["avg_stage"]) if s in sa else None for s in steps]),
+        "{{B_STAGE_BAR}}": json.dumps([us_to_ms(sb[s]["avg_stage"]) if s in sb else None for s in steps]),
         "{{A_PIE_COMPUTE_PCT}}": str(a_comp_pct), "{{A_PIE_COMM_PCT}}": str(a_pure_comm_pct), "{{A_PIE_FREE_PCT}}": str(a_free_pct),
         "{{B_PIE_COMPUTE_PCT}}": str(b_comp_pct), "{{B_PIE_COMM_PCT}}": str(b_pure_comm_pct), "{{B_PIE_FREE_PCT}}": str(b_free_pct),
     }
@@ -668,29 +678,17 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
     ]
     r["{{WATERFALL_DATA}}"] = json.dumps(wf, ensure_ascii=False)
 
-    r["{{COMM_DIFF_GROUPS}}"] = render_communication_differences(data_a, data_b)
+    r["{{COMM_DIFF_GROUPS}}"] = render_communication_differences(data_a, data_b, comparison["communication"])
 
-    # 带宽对比
-    if bwa or bwb:
-        bw_labels = list(set([b.get("transport_type", b.get("band_type", "?")) for b in bwa + bwb]))
-        a_bw_map = {b.get("transport_type", b.get("band_type", "?")): b.get("avg_bw", b.get("bandwidth_size", 0)) for b in bwa}
-        b_bw_map = {b.get("transport_type", b.get("band_type", "?")): b.get("avg_bw", b.get("bandwidth_size", 0)) for b in bwb}
-        r["{{BW_HAS_DATA}}"] = "true"
-        r["{{BW_LABELS}}"] = json.dumps(bw_labels)
-        r["{{A_BW_BAR}}"] = json.dumps([round(float(a_bw_map.get(l, 0)), 2) for l in bw_labels])
-        r["{{B_BW_BAR}}"] = json.dumps([round(float(b_bw_map.get(l, 0)), 2) for l in bw_labels])
-    else:
-        r["{{BW_HAS_DATA}}"] = "false"
-        r["{{BW_LABELS}}"] = "[]"
-        r["{{A_BW_BAR}}"] = "[]"
-        r["{{B_BW_BAR}}"] = "[]"
+    bandwidth_rows = bandwidth["rows"]
+    r["{{BW_HAS_DATA}}"] = json.dumps(any(row["a_avg"] is not None or row["b_avg"] is not None
+                                          for row in bandwidth_rows))
+    r["{{BW_LABELS}}"] = inline_json([row["type"] for row in bandwidth_rows])
+    r["{{A_BW_BAR}}"] = inline_json([row["a_avg"] for row in bandwidth_rows])
+    r["{{B_BW_BAR}}"] = inline_json([row["b_avg"] for row in bandwidth_rows])
 
     if "{{RANK_CHARTS}}" in html:
-        assets = Path(__file__).resolve().parent.parent / "templates"
-        rank_html = (assets / "rank_charts.html").read_text(encoding="utf-8")
-        rank_js = (assets / "rank_charts.js").read_text(encoding="utf-8")
-        r["{{RANK_CHARTS}}"] = (rank_html.replace("{{RANK_CHART_JS}}", rank_js)
-                               .replace("{{RANK_CHART_DATA}}", inline_json(rank_chart_data(data_a, data_b))))
+        r["{{RANK_CHARTS}}"] = _rank_charts(template_path, data_a, data_b)
 
     # 劣化根因列表
     deg_items = ""
@@ -758,6 +756,7 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
 
 def main():
     parser = argparse.ArgumentParser(description="集群比对报告生成器（仅支持双集群比对）")
+    parser.add_argument("--comparison", type=Path, help="已生成的 comparison.json")
     parser.add_argument("--data-a", required=True, help="比对: 集群A（基准/正常）JSON")
     parser.add_argument("--data-b", required=True, help="比对: 集群B（对比/异常）JSON")
     parser.add_argument("--template-dir", default=None)
@@ -777,7 +776,9 @@ def main():
     if args.advanced:
         with open(args.advanced, "r", encoding="utf-8") as f:
             advanced = json.load(f)
-    generate_compare_report(data_a, data_b, os.path.join(tpl_dir, "cluster_compare_report.html"), args.output, advanced)
+    comparison = json.loads(args.comparison.read_text(encoding="utf-8")) if args.comparison else None
+    generate_compare_report(data_a, data_b, os.path.join(tpl_dir, "cluster_compare_report.html"),
+                            args.output, advanced, comparison=comparison)
 
 if __name__ == "__main__":
     main()

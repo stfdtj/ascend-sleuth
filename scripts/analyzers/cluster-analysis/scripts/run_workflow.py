@@ -41,6 +41,7 @@ import signal
 
 from lib.common import read_json
 from lib.cluster_source import source_signature
+from lib.rank_timing import summarize_steps
 from lib.config import MW_NAME, PROF_COMPARE_REPORT, VENDOR_RC_SKIP
 from lib.workflow_state import WorkflowState, cache_key, write_json
 
@@ -255,7 +256,7 @@ def execute_workflow():
     if args.force:
         managed = ['advisor', 'swimlane', 'compare', 'reports', 'performance_report.html',
                    'detect_result.json', 'workflow_status.json', 'insight_bottlenecks.json',
-                   'insight_bottlenecks.md', 'insight_bottlenecks.html']
+                   'insight_bottlenecks.md', 'insight_bottlenecks.html', 'step_timing.json']
         old_paths = [os.path.join(mw, name) for name in managed if os.path.exists(os.path.join(mw, name))]
         if old_paths:
             history = os.path.join(mw, '_history', str(time.time_ns()))
@@ -263,6 +264,7 @@ def execute_workflow():
             for old in old_paths:
                 shutil.move(old, os.path.join(history, os.path.basename(old)))
             STATE.data['previous_outputs'] = history
+    markdown_args = ['--no-markdown'] if args.skip_report else []
     want_native = not args.no_native
     cli = detect_msprof_cli() if want_native else None
     if not want_native:
@@ -358,16 +360,17 @@ def execute_workflow():
         os.makedirs(os.path.join(mw, sub), exist_ok=True)
 
     # ---------- 2 advisor（单卡=单卡 advisor；多卡=对全部卡一次 advisor） ----------
+    adv_json = os.path.join(mw, 'advisor', 'advisor.json')
     adv_md = os.path.join(mw, 'advisor', 'advisor.md')
     if not advisor_available:
         STATE.record('advisor_fallback', 'unsupported', '缺少可用卡级时间摘要')
-    elif args.force or not os.path.isfile(adv_md) or not isinstance(read_json(os.path.join(mw, 'advisor', 'advisor.json')), dict):
+    elif args.force or not isinstance(read_json(adv_json), dict) or (not args.skip_report and not os.path.isfile(adv_md)):
         target = root if mode == 'cluster' else (cards[0]['dir'] if cards else root)
         if cli and capabilities.get('advisor'):  # 原生 CLI 产出 mstt_advisor_* 文件，仅供留档
             sh([cli, 'advisor', 'all', target, '-o', os.path.join(mw, 'advisor')])
         # 始终用内置实现归一化出 advisor.md + advisor.json（总报告契约）
         rc, _ = sh([sys.executable, script('advisor_fallback.py'),
-                    '--root', target, '--output', os.path.join(mw, 'advisor')])
+                    '--root', target, '--output', os.path.join(mw, 'advisor'), *markdown_args])
         if rc != 0:
             print('WARN: advisor 阶段失败，报告将以缺省内容继续')
     else:
@@ -436,7 +439,7 @@ def execute_workflow():
                 history.mkdir(parents=True)
                 shutil.move(report_data_dir, history / derived_path.name)
             recipe_cmd = [sys.executable, script('recipe_fallback.py'), '--root', root,
-                          '--top-num', str(args.top_num)]
+                          '--top-num', str(args.top_num), *markdown_args]
             if separate:
                 recipe_cmd += ['--output-dir', report_data_dir]
                 if db_path:
@@ -483,7 +486,8 @@ def execute_workflow():
         selected = select_compare_cards(root, args.base_rank, args.compare_rank)
         expected_pair = [selected[0]['rank'], selected[1]['rank']] if selected else None
         actual_pair = [cached_compare.get('base_card', {}).get('rank'), cached_compare.get('compare_card', {}).get('rank')]
-        if args.force or not cached_compare.get('overall_metrics') or actual_pair != expected_pair:
+        if (args.force or not cached_compare.get('overall_metrics') or actual_pair != expected_pair
+                or not os.path.isfile(os.path.join(mw, 'compare', 'compare_details.json'))):
             cmp_dir = os.path.join(mw, 'compare')
             rank_args = (['--base-rank', str(args.base_rank)]
                          if args.base_rank is not None else []) + \
@@ -507,7 +511,7 @@ def execute_workflow():
                       'JSON 由内置实现补产')
             else:
                 rc, _ = sh([sys.executable, script('compare_fallback.py'), '--root', root,
-                            '--output', cmp_dir] + rank_args)
+                            '--output', cmp_dir] + (['--json-only'] if args.skip_report else []) + rank_args)
             cmp_ok = rc == 0 and os.path.isfile(cmp_json)
         else:
             cmp_ok = True
@@ -537,28 +541,48 @@ def execute_workflow():
                 continue
             swimlane_cards.append(c)
         for c in swimlane_cards:
-            md = os.path.join(sw_dir, f"swimlane_rank{c['rank']}.md")
-            if args.force or not os.path.isfile(md):
+            artifact = os.path.join(sw_dir, f"swimlane_rank{c['rank']}."
+                                    + ('json' if args.skip_report else 'md'))
+            if args.force or not os.path.isfile(artifact):
                 rc, _ = sh([sys.executable, script('swimlane_analyzer.py'),
                             '--card', c['dir'], '--rank', str(c['rank']),
-                            '--output', sw_dir])
+                            '--output', sw_dir, *markdown_args])
                 if rc != 0:
                     print(f"WARN: rank {c['rank']} 泳道分析失败")
             else:
                 print(f"[skip] rank {c['rank']} 泳道已存在")
+                STATE.record(f'swimlane_analyzer_rank{c["rank"]}', 'reused')
         if mode == 'cluster' and len(swimlane_cards) > 1:
             sh([sys.executable, script('swimlane_analyzer.py'),
-                '--compare-dir', sw_dir])
+                '--compare-dir', sw_dir, *markdown_args])
 
     # Raw DB/trace evidence is required for concrete Insight locations.  This
     # stage is independent of aggregate recipes and works for single cards too.
     if cards:
         rc, _ = sh([sys.executable, script('insight_locator.py'),
-                    '--detect', detect_json, '--output', mw])
+                    '--detect', detect_json, '--output', mw, *markdown_args])
         if rc != 0:
             print('WARN: Insight 瓶颈定位失败，当前统计不足以代替精确定位')
     else:
         STATE.record('insight_locator', 'unsupported', '无卡级 Prof 的原始定位证据')
+
+    if mode == 'cluster':
+        timing_rows = summary_rows
+        timing_source = {'artifact': summary_file, 'field': 'time_summary',
+                         'input': db_path or step_csv,
+                         'window_field': 'analysis_step_sources' if summary.get('analysis_step_sources') else None}
+        timing_scope = summary.get('analysis_scope')
+    else:
+        advisor = (read_json(adv_json) or {}) if advisor_available else {}
+        timing_rows = advisor.get('step_rows') or []
+        timing_source = {'artifact': adv_json, 'field': 'step_rows',
+                         'input': root, 'per_rank': {rank: value.get('source')
+                                                     for rank, value in advisor.get('per_rank', {}).items()}}
+        timing_scope = advisor.get('step_scope')
+    if timing_rows:
+        timing = summarize_steps(timing_rows, scope=timing_scope)
+        timing['source'] = timing_source
+        write_json(os.path.join(mw, 'step_timing.json'), timing)
 
     failures = [name for name, entry in STATE.data['stages'].items() if entry['status'] == 'failed']
     if failures:
@@ -573,8 +597,8 @@ def execute_workflow():
         rc, _ = sh([sys.executable, script('report_generator.py'),
                     '--middleware', mw, '--mode', rmode, '--output', out_html])
         if rc != 0:
-            print('ERROR: 总报告生成失败')
-            return 1
+            print('WARN: 总报告生成失败，结构化分析结果已保留')
+            return 2
         print(f'\n{"部分完成" if failures else "完成"}：{out_html}')
     return 2 if failures else 0
 

@@ -7,7 +7,7 @@
   python3 scripts/analyzers/cli.py list
   python3 scripts/analyzers/cli.py enable
   python3 scripts/analyzers/cli.py disable
-  python3 scripts/analyzers/cli.py run <name> --inputs <路径...> [--out-dir <目录>] [--session-id <ID>]
+  python3 scripts/analyzers/cli.py run <name> --inputs <路径...> [--out-dir <目录>] [--session-id <ID>] [--report]
 
 分析器默认关闭。enable / disable 保存本机设置，环境变量 SLEUTH_ANALYZERS 可覆盖该设置。
 每个分析器也可以直接跑自己的适配器：python3 scripts/analyzers/<name>/run.py --help
@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="运行一个分析器（参数透传给适配器）")
     run.add_argument("name", help="分析器名")
-    run.add_argument("rest", nargs=argparse.REMAINDER, help="--inputs / --out-dir / --session-id / --ab / --purpose / --timeout")
+    run.add_argument("rest", nargs=argparse.REMAINDER, help="--inputs / --out-dir / --session-id / --ab / --purpose / --timeout / --report")
     run.set_defaults(func=cmd_run)
 
     args = parser.parse_args(argv)

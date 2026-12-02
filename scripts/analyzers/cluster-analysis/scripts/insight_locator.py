@@ -497,6 +497,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--detect',required=True,help='detect_result.json')
     parser.add_argument('--output',required=True,help='middleware output directory')
+    parser.add_argument('--no-markdown', action='store_true')
     args=parser.parse_args()
     detect=read_json(args.detect)
     if not isinstance(detect,dict):
@@ -504,7 +505,8 @@ def main():
     result=analyze(detect)
     output=Path(args.output);output.mkdir(parents=True,exist_ok=True)
     (output/'insight_bottlenecks.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
-    (output/'insight_bottlenecks.md').write_text(markdown(result),encoding='utf-8')
+    if not args.no_markdown:
+        (output/'insight_bottlenecks.md').write_text(markdown(result),encoding='utf-8')
     print(result['summary'])
 
 

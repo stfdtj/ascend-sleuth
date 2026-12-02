@@ -1,6 +1,11 @@
 """Aggregate observed AI task runtime and scheduler preemptions by name."""
 
 
+def top_ai_tasks(data, kind, metric):
+    return sorted((row for row in data[kind] if row[metric] > 0),
+                  key=lambda row: (-row[metric], row['name']))[:10]
+
+
 def summarize_ai_rankings(metrics):
     quality = metrics['scheduler_quality']
     workers = set(metrics['contention']['ai_workers'])
@@ -42,4 +47,6 @@ def summarize_ai_rankings(metrics):
             for key in ('tgids', 'tids', 'preempted_tgids'):
                 group[key] = sorted(group[key])
         result[kind] = sorted(groups.values(), key=lambda group: group['name'])
+    result['top'] = {metric: {kind: top_ai_tasks(result, kind, metric) for kind in rankings}
+                     for metric in ('runtime_sec', 'cross_process_preemptions')}
     return result

@@ -11,8 +11,7 @@ generate_cluster_md.py
 两者自动合并（复用 generate_cluster_report.merge_advanced），无进阶数据时输出引导说明。
 
 设计约束:
-- 核心指标计算复用 generate_cluster_report.py 的口径（us_to_ms / safe_div /
-  get_eff_bw / classify_bw_change），保证 HTML 与 MD 结论一致;
+- 核心指标从 compare_metrics.py 的结构化结果取值，沿用 HTML 报告的展示规则;
 - 进阶分析「分析与判断」「综合判断」复用 advanced_insights.py，
   与单集群 JSON 内嵌字段、HTML 报告三者同源同口径;
 - 全部分析、成因、推断原因、判断文字均为中文输出。
@@ -35,7 +34,7 @@ if _SCRIPT_DIR not in sys.path:
 
 # 复用 HTML 报告的指标计算与进阶分析合并逻辑（口径一致的关键）
 import generate_cluster_report as _rep
-from compare_metrics import COMM_DIFF_NOTE, COMM_DIFF_UNIT, communication_diff_display, ordinal_step_pairs
+from compare_metrics import COMM_DIFF_NOTE, COMM_DIFF_UNIT, ordinal_step_pairs
 
 try:
     import advanced_insights as _insights
@@ -51,13 +50,14 @@ STATUS_TXT = {
 }
 VERDICT_TXT = {
     "real_severe": "真实劣化", "real_minor": "轻微劣化",
-    "statistical": "口径差异", "none": "一致",
+    "statistical": "口径差异", "none": "一致", "unknown": "未知",
 }
 BW_VERDICT_TEXT = {
     "real_severe": "真实链路劣化：有效吞吐显著下降，需排查硬件",
     "real_minor": "轻微吞吐劣化：有效吞吐小幅下降，建议关注",
     "statistical": "均值带宽下降系流量构成差异，有效吞吐一致，非链路劣化",
     "none": "带宽水平基本一致",
+    "unknown": "带宽对照缺少完整读数",
 }
 
 
@@ -81,10 +81,6 @@ def md_table(headers, rows):
     sep = "| " + " | ".join(["---"] * len(headers)) + " |"
     body = "\n".join("| " + " | ".join(_md_cell(c) for c in row) + " |" for row in rows)
     return "\n".join([head, sep, body])
-
-
-def _avg(rows, key):
-    return sum(float(r[key]) for r in rows.values()) / len(rows) if rows else 0
 
 
 # ==================== 进阶分析 MD 渲染 ====================
@@ -235,65 +231,50 @@ def render_advanced_md(merged):
 
 # ==================== 比对主文档 ====================
 
-def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="cluster_compare_report.html"):
+def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="cluster_compare_report.html",
+                comparison=None):
+    comparison = comparison if comparison is not None else _rep.comparison_facts(data_a, data_b)
+    communication = comparison["communication"]
+    limits = _rep.report_timing_limits(comparison)
+    if limits:
+        overview = comparison["step_timing"]
+        rows = [(title, f"{value:+.3f}" if value is not None else "未知")
+                for key, title in (("stage", "Stage"), ("compute", "计算"), ("comm", "通信"), ("free", "空闲"))
+                for value in [overview.get(f"{key}_ms")]]
+        comm = [[kind, row["name"], row["a"], row["b"], row["delta"]]
+                for kind, group in communication["groups"].items() for row in group]
+        return "\n".join(["# 集群比对", "", "；".join(limits) + "。下列差值描述两侧已观测数据。", "",
+                          md_table(["配对 Step 指标", "平均差（B − A，ms）"], rows), "",
+                          md_table(["通信类型", "算子", "A（μs）", "B（μs）", "差值（μs）"], comm), "",
+                          *communication["notes"], "", f"[交互图表]({html_link})", ""])
+
     sa = data_a.get("step_summary", {})
     sb = data_b.get("step_summary", {})
     steps = sorted(sa.keys() | sb.keys(), key=_rep.label_order)
     ra = data_a.get("rank_summary", {})
     rb = data_b.get("rank_summary", {})
 
-    avg_a_stage = _avg(sa, "avg_stage")
-    avg_b_stage = _avg(sb, "avg_stage")
-    avg_a_compute = _avg(sa, "avg_compute")
-    avg_b_compute = _avg(sb, "avg_compute")
-    avg_a_comm = _avg(sa, "avg_comm")
-    avg_b_comm = _avg(sb, "avg_comm")
-    avg_a_free = _avg(sa, "avg_free")
-    avg_b_free = _avg(sb, "avg_free")
-    avg_a_overlap = _avg(sa, "avg_overlap")
-    avg_b_overlap = _avg(sb, "avg_overlap")
-
-    delta_stage = avg_b_stage - avg_a_stage
-    delta_compute = avg_b_compute - avg_a_compute
-    delta_comm = avg_b_comm - avg_a_comm
-    delta_free = avg_b_free - avg_a_free
+    timing = comparison["unpaired_time_overview"]
+    avg_a_stage, avg_a_compute, avg_a_comm, avg_a_free, avg_a_overlap = (timing["a"][k] for k in ("stage", "compute", "comm", "free", "overlap"))
+    avg_b_stage, avg_b_compute, avg_b_comm, avg_b_free, avg_b_overlap = (timing["b"][k] for k in ("stage", "compute", "comm", "free", "overlap"))
+    delta_stage, delta_compute, delta_comm, delta_free, _ = (timing["delta"][k] for k in ("stage", "compute", "comm", "free", "overlap"))
     stage_delta_pct, stage_significant, status_text, _ = _rep.stage_status(delta_stage, avg_a_stage)
 
-    # 贡献度: Stage 差异不显著（<1%）时降级为 None
-    if stage_significant:
-        compute_contrib = _rep.safe_div(delta_compute, delta_stage) * 100
-        comm_contrib = _rep.safe_div(delta_comm, delta_stage) * 100
-        free_contrib = _rep.safe_div(delta_free, delta_stage) * 100
-    else:
-        compute_contrib = comm_contrib = free_contrib = None
+    contributions = timing["contribution_pct"]
+    compute_contrib, comm_contrib, free_contrib = (
+        contributions[field] for field in ("compute", "comm", "free"))
 
     a_comp_pct, a_comm_pct, a_free_pct, a_pure_comm_pct = _rep.load_shares(
         avg_a_stage, avg_a_compute, avg_a_comm, avg_a_free, avg_a_overlap)
     b_comp_pct, b_comm_pct, b_free_pct, b_pure_comm_pct = _rep.load_shares(
         avg_b_stage, avg_b_compute, avg_b_comm, avg_b_free, avg_b_overlap)
 
-    # 带宽: 均值带宽（KPI）+ 有效吞吐（跨带宽类型均值）+ 逐类型判定
-    bwa = data_a.get("comm_bandwidth", [])
-    bwb = data_b.get("comm_bandwidth", [])
-    bw_a_val = round(sum(float(b.get("avg_bw", b.get("bandwidth_size", 0)) or 0) for b in bwa) / len(bwa), 2) if bwa else 0
-    bw_b_val = round(sum(float(b.get("avg_bw", b.get("bandwidth_size", 0)) or 0) for b in bwb) / len(bwb), 2) if bwb else 0
-    bw_delta_pct = _rep.safe_div(bw_b_val - bw_a_val, bw_a_val) * 100 if bw_a_val else 0
-    eff_a_val = round(sum(_rep.get_eff_bw(b) for b in bwa) / len(bwa), 2) if bwa else 0
-    eff_b_val = round(sum(_rep.get_eff_bw(b) for b in bwb) / len(bwb), 2) if bwb else 0
-    eff_delta_pct = _rep.safe_div(eff_b_val - eff_a_val, eff_a_val) * 100 if eff_a_val else 0
-
-    rank_order = {"real_severe": 0, "real_minor": 1, "statistical": 2, "none": 3}
-    bw_type_verdicts = []
-    for t in sorted(set([b.get("transport_type", b.get("band_type", "?")) for b in bwa + bwb])):
-        ea = next((b for b in bwa if b.get("transport_type", b.get("band_type", "?")) == t), None)
-        eb = next((b for b in bwb if b.get("transport_type", b.get("band_type", "?")) == t), None)
-        avg_drop = abs(_rep.safe_div(float(eb.get("avg_bw", 0) or 0) - float(ea.get("avg_bw", 0) or 0),
-                                     float(ea.get("avg_bw", 0) or 0)) * 100) if (ea and eb) else 0
-        eff_drop = abs(_rep.safe_div(_rep.get_eff_bw(eb) - _rep.get_eff_bw(ea),
-                                     _rep.get_eff_bw(ea)) * 100) if (ea and eb and _rep.get_eff_bw(ea)) else 0
-        verdict = _rep.classify_bw_change(avg_drop, eff_drop) if (ea and eb) else "none"
-        bw_type_verdicts.append((t, avg_drop, eff_drop, verdict))
-    bw_verdict = min((v[3] for v in bw_type_verdicts), key=lambda x: rank_order[x]) if bw_type_verdicts else "none"
+    bandwidth = comparison["bandwidth"]
+    totals = bandwidth["overall"]
+    bw_a_val, bw_b_val, bw_delta_pct, eff_a_val, eff_b_val, eff_delta_pct = (
+        totals[field] for field in ("a_avg", "b_avg", "avg_delta_pct",
+                                     "a_effective", "b_effective", "effective_delta_pct"))
+    bw_type_verdicts, bw_verdict = _rep.bandwidth_report_levels(bandwidth)
 
     # 诊断摘要
     diagnosis = (f"对比集群 B 的 Stage 总耗时{'增加' if delta_stage > 0 else '减少'} "
@@ -375,8 +356,8 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
          f"计算 {b_comp_pct}% · 通信 {b_comm_pct}% · 空闲 {b_free_pct}%", "—", "负载构成迁移"],
         ["可相加的负载占比", _rep.additive_load_text(a_comp_pct, a_pure_comm_pct, a_free_pct),
          _rep.additive_load_text(b_comp_pct, b_pure_comm_pct, b_free_pct), "—", "按未重叠通信计"],
-        ["均值带宽 (GB/s)", bw_a_val, bw_b_val, f"{bw_delta_pct:+.1f}%", "对流量构成敏感，仅参考"],
-        ["有效吞吐 (GB/s)", eff_a_val, eff_b_val, f"{eff_delta_pct:+.1f}%", BW_VERDICT_TEXT.get(bw_verdict, "")],
+        ["均值带宽 (GB/s)", _fmt(bw_a_val), _fmt(bw_b_val), _rep.optional_number(bw_delta_pct, "+.1f") + "%", "对流量构成敏感，仅参考"],
+        ["有效吞吐 (GB/s)", _fmt(eff_a_val), _fmt(eff_b_val), _rep.optional_number(eff_delta_pct, "+.1f") + "%", BW_VERDICT_TEXT.get(bw_verdict, "")],
     ]
     L.append(md_table(["指标", "集群A（基准）", "集群B（对比）", "变化", "备注"], kpi_rows))
     L.extend(["", _rep.LOAD_SHARE_NOTE])
@@ -385,7 +366,7 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
         L.append("带宽逐类型判定：")
         L.append("")
         L.append(md_table(["带宽类型", "均值差 %", "有效吞吐差 %", "判定"],
-                          [[t, f"{a:.1f}", f"{e:.1f}", VERDICT_TXT.get(v, v)]
+                          [[t, _rep.optional_number(a, ".1f"), _rep.optional_number(e, ".1f"), VERDICT_TXT.get(v, v)]
                            for t, a, e, v in bw_type_verdicts]))
     L.append("")
 
@@ -466,22 +447,14 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
     L.append(f"[两集群耗时走势]({html_link}#rank-timing) · [差异走势]({html_link}#rank-difference)（HTML）")
     L.append("")
     if top_ranks is not None:
-        all_ranks = sorted(ra.keys() | rb.keys(), key=_rep.label_order)
         rank_rows = []
-        for rid in all_ranks:
-            va = (ra.get(rid) or {}).get("avg_stage")
-            vb = (rb.get(rid) or {}).get("avg_stage")
-            ta = _rep.us_to_ms(va) if va is not None else "—"
-            tb = _rep.us_to_ms(vb) if vb is not None else "—"
-            if va is None or vb is None:
-                rank_rows.append([rid, ta, tb, "—", "—", "单侧数据"])
-                continue
-            diff = vb - va
-            pct = f"{(diff / va) * 100:+.1f}%" if va else "—"
-            trend = "劣化" if diff > 0 else "改善" if diff < 0 else "持平"
-            rank_rows.append([rid, ta, tb, _rep.fmt_signed(_rep.us_to_ms(diff)),
-                              pct, trend])
-        rank_rows.sort(key=lambda r: abs(float(r[3])) if r[3] not in ("—", "") else 0, reverse=True)
+        for row in comparison["rank_stage"]:
+            a, b, delta, pct = (row[key] for key in ("a_ms", "b_ms", "delta_ms", "delta_pct"))
+            rank_rows.append([row["rank"], round(a, 2) if a is not None else "—",
+                              round(b, 2) if b is not None else "—",
+                              _rep.fmt_signed(round(delta, 2)) if delta is not None else "—",
+                              f"{pct:+.1f}%" if pct is not None else "—",
+                              "未知" if delta is None else "劣化" if delta > 0 else "改善" if delta < 0 else "持平"])
         if top_ranks and top_ranks > 0:
             shown = rank_rows[:top_ranks]
             scope = f"按差值绝对值降序 Top {top_ranks}（共 {len(rank_rows)} 个 Rank，可用 --top-ranks 0 展开全部）"
@@ -494,7 +467,7 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
         L.append("")
 
     # 七、通信算子差异
-    groups, notes = communication_diff_display(data_a, data_b)
+    groups, notes = communication["groups"], communication["notes"]
     L.extend([f"## 七、各通信类型的算子耗时差异 Top 10（{COMM_DIFF_UNIT}）", "",
               f"按同名算子的平均耗时差（B − A）降序排列。{COMM_DIFF_NOTE}", ""])
     for note in notes:
@@ -503,7 +476,8 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
         L.extend([f"### {kind}", "",
                   md_table(["通信算子", f"集群A 均值 ({COMM_DIFF_UNIT})", f"集群B 均值 ({COMM_DIFF_UNIT})",
                             f"差值 ({COMM_DIFF_UNIT})"],
-                           [[name, f"{a:.3f}", f"{b:.3f}", f"{delta:+.3f}"] for name, a, b, delta in operators]), ""])
+                           [[row["name"], f"{row['a']:.3f}", f"{row['b']:.3f}", f"{row['delta']:+.3f}"]
+                            for row in operators]), ""])
     if not groups:
         L.extend(["暂无两侧均有耗时的通信算子。", ""])
 
@@ -524,6 +498,7 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
 
 def main():
     parser = argparse.ArgumentParser(description="集群比对 Markdown 报告生成器（仅支持双集群比对）")
+    parser.add_argument("--comparison", type=Path, help="已生成的 comparison.json")
     parser.add_argument("--data-a", required=True, help="比对: 集群A（基准/正常）JSON")
     parser.add_argument("--data-b", required=True, help="比对: 集群B（对比/异常）JSON")
     parser.add_argument("--output", required=True, help="输出 Markdown 文件路径")
@@ -549,7 +524,9 @@ def main():
         html_link = quote(Path(os.path.relpath(html, output.parent)).as_posix())
     except ValueError:  # Windows 盘符不同时没有相对路径
         html_link = html.as_uri()
-    md = generate_md(data_a, data_b, advanced, top_ranks=args.top_ranks, html_link=html_link)
+    comparison = json.loads(args.comparison.read_text(encoding="utf-8")) if args.comparison else None
+    md = generate_md(data_a, data_b, advanced, top_ranks=args.top_ranks,
+                     html_link=html_link, comparison=comparison)
     out_dir = os.path.dirname(os.path.abspath(args.output))
     os.makedirs(out_dir, exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:

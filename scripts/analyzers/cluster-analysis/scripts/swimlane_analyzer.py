@@ -325,131 +325,132 @@ def md_table(cols, rows, max_rows=None):
     return '\n'.join(lines)
 
 
-def write_card_md(result, out_dir):
+def write_card(result, out_dir, markdown=True):
     rank = result['rank']
     lanes = result['lanes']
     total_all = sum(l['total_us'] for l in lanes)
-    lines = [f'# 泳道算子统计 — Rank {rank}', '',
-             f'- 数据目录：`{result["dir"]}`',
-             f'- 数据源：{result["source"]}',
-             f'- 泳道总数：{len(lanes)}（Thread / Stream / 通信域，跳过 Plane 与总览泳道）',
-             f'- 全泳道总耗时：{us_ms(total_all)} ms', '',
-             '## 泳道总览', '',
-             '| 类型 | 泳道 | 算子种类 | 总次数 | 总持续时间(ms) | 占比 |',
-             '|---|---|---|---|---|---|']
-    for l in lanes:
-        share = l['total_us'] / total_all * 100 if total_all else 0
-        lines.append(f"| {l['type']} | {l['name']} | {l['op_kinds']} | {l['calls']} | "
-                     f"{us_ms(l['total_us'])} | {share:.1f}% |")
-
-    for ltype, title in LANE_TYPE_TITLES:
-        group = [l for l in lanes if l['type'] == ltype]
-        if not group:
-            continue
-        lines += ['', f'## {title}', '']
-        for l in group:
-            lines += [f'### {l["name"]}', '', '持续时间最长的算子：', '']
-            if l['longest']:
-                lines.append(md_table(COLS, [l['longest']]))
-            lines += ['', f'全部算子（共 {l["op_kinds"]} 种，按持续时间降序 Top 30）：', '']
-            lines.append(md_table(COLS, l['ops'], max_rows=30))
-            lines.append('')
-    lines.append('')
-
-    md_path = os.path.join(out_dir, f'swimlane_rank{rank}.md')
-    with open(md_path, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines))
-
     data = {'rank': rank, 'dir': result['dir'], 'source': result['source'],
             'total_us': round(total_all, 1), 'lanes': lanes}
     json_path = os.path.join(out_dir, f'swimlane_rank{rank}.json')
     with open(json_path, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
+    md_path = None
+    if markdown:
+        lines = [f'# 泳道算子统计 — Rank {rank}', '',
+                 f'- 数据目录：`{result["dir"]}`',
+                 f'- 数据源：{result["source"]}',
+                 f'- 泳道总数：{len(lanes)}（Thread / Stream / 通信域，跳过 Plane 与总览泳道）',
+                 f'- 全泳道总耗时：{us_ms(total_all)} ms', '',
+                 '## 泳道总览', '',
+                 '| 类型 | 泳道 | 算子种类 | 总次数 | 总持续时间(ms) | 占比 |',
+                 '|---|---|---|---|---|---|']
+        for l in lanes:
+            share = l['total_us'] / total_all * 100 if total_all else 0
+            lines.append(f"| {l['type']} | {l['name']} | {l['op_kinds']} | {l['calls']} | "
+                         f"{us_ms(l['total_us'])} | {share:.1f}% |")
+
+        for ltype, title in LANE_TYPE_TITLES:
+            group = [l for l in lanes if l['type'] == ltype]
+            if not group:
+                continue
+            lines += ['', f'## {title}', '']
+            for l in group:
+                lines += [f'### {l["name"]}', '', '持续时间最长的算子：', '']
+                if l['longest']:
+                    lines.append(md_table(COLS, [l['longest']]))
+                lines += ['', f'全部算子（共 {l["op_kinds"]} 种，按持续时间降序 Top 30）：', '']
+                lines.append(md_table(COLS, l['ops'], max_rows=30))
+                lines.append('')
+        lines.append('')
+
+        md_path = os.path.join(out_dir, f'swimlane_rank{rank}.md')
+        with open(md_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+
     return md_path, json_path
 
 
-def write_compare_md(swimlane_dir):
+def write_comparison(swimlane_dir, markdown=True):
     files = sorted(f for f in os.listdir(swimlane_dir)
                    if f.startswith('swimlane_rank') and f.endswith('.json'))
     if len(files) < 2:
         return None
     cards = []
-    for fn in files:
-        with open(os.path.join(swimlane_dir, fn), encoding='utf-8') as f:
-            cards.append(json.load(f))
-    ranks = [c['rank'] for c in cards]
-
-    lines = ['# 跨卡泳道算子比对（按泳道名对齐）', '',
-             f'- 参与比对：rank {", ".join(str(r) for r in ranks)}',
-             '- 泳道口径：Thread / Stream / 通信域（非 Plane），与单卡泳道统计一致', '']
-
-    # 1. lane-level overview aligned by name
+    for filename in files:
+        with open(os.path.join(swimlane_dir, filename), encoding='utf-8') as stream:
+            cards.append(json.load(stream))
+    ranks = [card['rank'] for card in cards]
     lane_map = {}
-    for c in cards:
-        for l in c.get('lanes', []):
-            lane_map.setdefault((l['type'], l['name']), {})[c['rank']] = l
-    lines += ['## 1. 泳道级总览比对', '',
-              '| 类型 | 泳道 | ' + ' | '.join(f'rank{r} 总时长(ms)' for r in ranks) +
-              ' | 差异 |', '|---|---|' + '---|' * (len(ranks) + 1)]
-    for (ltype, name), per_rank in sorted(lane_map.items()):
-        vals = [per_rank[r]['total_us'] / 1000 if r in per_rank else None for r in ranks]
-        present = [v for v in vals if v is not None]
-        cells = [f'{v:.1f}' if v is not None else '—' for v in vals]
-        if len(present) >= 2 and min(present) > 0:
-            diff = f'{(max(present) - min(present)) / min(present) * 100:+.1f}%'
-        else:
-            diff = '独有' if len(present) == 1 else 'N/A'
-        lines.append(f'| {ltype} | {name} | ' + ' | '.join(cells) + f' | {diff} |')
-    lines.append('')
+    for card in cards:
+        for lane in card.get('lanes', []):
+            lane_map.setdefault((lane['type'], lane['name']), {})[card['rank']] = lane
 
-    # 2. biggest per-op diffs across all lanes
-    merged = []
-    for (ltype, name), per_rank in lane_map.items():
-        ops = {}
-        for r in ranks:
-            for row in (per_rank.get(r) or {}).get('ops', []):
-                ops.setdefault(row['名称'], {})[r] = row
-        for op, per in ops.items():
-            totals = [per.get(r, {}).get('持续时间(ms)', 0) for r in ranks]
-            if max(totals) == 0:
-                continue
-            spread = max(totals) - min(totals)
+    lane_rows, differences = [], []
+    for (kind, name), per_rank in sorted(lane_map.items()):
+        totals = {rank: lane['total_us'] / 1000 for rank, lane in per_rank.items()}
+        low, high = min(totals.values()), max(totals.values())
+        lane_rows.append({
+            'type': kind, 'lane': name, 'total_ms_by_rank': totals,
+            'spread_pct': (high - low) / low * 100 if len(totals) > 1 and low > 0 else None,
+            'longest_op_by_rank': {rank: lane.get('longest') for rank, lane in per_rank.items()},
+        })
+        if len(per_rank) < 2:
+            continue
+        operators = {}
+        for rank, lane in per_rank.items():
+            for op in lane.get('ops', []):
+                operators.setdefault(op['名称'], {})[rank] = op
+        for op, present in operators.items():
+            elapsed = {rank: present.get(rank, {}).get('持续时间(ms)', 0) for rank in per_rank}
+            spread = max(elapsed.values()) - min(elapsed.values())
             if spread <= 0:
                 continue
-            merged.append({
-                '类型': ltype, '泳道': name, '名称': op,
-                **{f'rank{r} 持续时间(ms)': per.get(r, {}).get('持续时间(ms)', 0)
-                   for r in ranks},
-                **{f'rank{r} 次数': per.get(r, {}).get('发生次数', 0) for r in ranks},
-                '差异(ms)': round(spread, 3),
-                '差异率': (f'{spread / min(t for t in totals if t > 0) * 100:.1f}%'
-                          if any(t > 0 for t in totals) else 'N/A'),
+            minimum = min(value for value in elapsed.values() if value > 0)
+            differences.append({
+                'type': kind, 'lane': name, 'op': op,
+                'total_ms_by_rank': elapsed,
+                'calls_by_rank': {rank: present.get(rank, {}).get('发生次数', 0) for rank in per_rank},
+                'spread_ms': round(spread, 3), 'spread_pct_vs_min_positive': spread / minimum * 100,
             })
-    merged.sort(key=lambda x: x['差异(ms)'], reverse=True)
-    if merged:
-        cols = ['类型', '泳道', '名称'] + [f'rank{r} 持续时间(ms)' for r in ranks] + \
-               [f'rank{r} 次数' for r in ranks] + ['差异(ms)', '差异率']
-        lines += ['## 2. 差异最大的算子 Top 30（跨全部泳道）', '',
-                  md_table(cols, merged, max_rows=30), '']
-    else:
-        lines += ['## 2. 差异最大的算子', '', '各泳道算子完全一致，无差异。', '']
-
-    # 3. longest op side by side for common lanes
-    lines += ['## 3. 各泳道"持续时间最长算子"并排比对', '',
-              '| 类型 | 泳道 | ' + ' | '.join(f'rank{r} 最长算子' for r in ranks) + ' |',
-              '|---|---|' + '---|' * len(ranks)]
-    for (ltype, name), per_rank in sorted(lane_map.items()):
-        cells = []
-        for r in ranks:
-            lg = (per_rank.get(r) or {}).get('longest')
-            cells.append(f"{lg['名称']}（{lg['最大持续时间(ms)']}ms × {lg['发生次数']}）"
-                         if lg else '—')
-        lines.append(f'| {ltype} | {name} | ' + ' | '.join(cells) + ' |')
-    lines.append('')
-
-    path = os.path.join(swimlane_dir, 'swimlane_compare.md')
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines))
+    differences.sort(key=lambda item: -item['spread_ms'])
+    result = {'ranks': ranks, 'sources': files, 'lanes': lane_rows,
+              'top_op_differences': differences[:30],
+              'basis': 'Match lane type and name. A missing lane is unknown. Within an observed lane, '
+                       'an operator with no observed calls contributes 0 ms.'}
+    path = os.path.join(swimlane_dir, 'swimlane_compare.json')
+    with open(path, 'w', encoding='utf-8') as stream:
+        json.dump(result, stream, ensure_ascii=False, indent=1)
+    if markdown:
+        lines = ['# 跨卡泳道算子比对（按泳道名对齐）', '',
+                 '缺少整条泳道的 rank 留空。已观察到的泳道内，未观察到的算子计 0 次。', '',
+                 '## 泳道级总览', '',
+                 '| 类型 | 泳道 | ' + ' | '.join(f'rank{r} 总时长(ms)' for r in ranks) + ' | 差异 |',
+                 '|---|---|' + '---|' * (len(ranks) + 1)]
+        for row in lane_rows:
+            cells = [f'{row["total_ms_by_rank"][r]:.1f}' if r in row['total_ms_by_rank'] else '—'
+                     for r in ranks]
+            pct = row['spread_pct']
+            lines.append(f'| {row["type"]} | {row["lane"]} | ' + ' | '.join(cells)
+                         + (f' | {pct:+.1f}% |' if pct is not None else ' | — |'))
+        lines.extend(['', '## 算子耗时差 Top 30', '',
+                      '| 类型 | 泳道 | 算子 | ' + ' | '.join(f'rank{r} 耗时(ms) / 次数' for r in ranks)
+                      + ' | 极差(ms) | 差异率 |', '|---|---|---|' + '---|' * (len(ranks) + 2)])
+        for row in result['top_op_differences']:
+            cells = [f'{row["total_ms_by_rank"][r]} / {row["calls_by_rank"][r]}'
+                     if r in row['total_ms_by_rank'] else '—' for r in ranks]
+            lines.append(f'| {row["type"]} | {row["lane"]} | {row["op"]} | ' + ' | '.join(cells)
+                         + f' | {row["spread_ms"]} | {row["spread_pct_vs_min_positive"]:.1f}% |')
+        lines.extend(['', '## 各泳道最长算子', '',
+                      '| 类型 | 泳道 | ' + ' | '.join(f'rank{r} 最长算子' for r in ranks) + ' |',
+                      '|---|---|' + '---|' * len(ranks)])
+        for row in lane_rows:
+            cells = []
+            for rank in ranks:
+                op = row['longest_op_by_rank'].get(rank)
+                cells.append(f"{op['名称']}（{op['最大持续时间(ms)']}ms × {op['发生次数']}）" if op else '—')
+            lines.append(f'| {row["type"]} | {row["lane"]} | ' + ' | '.join(cells) + ' |')
+        with open(os.path.join(swimlane_dir, 'swimlane_compare.md'), 'w', encoding='utf-8') as stream:
+            stream.write('\n'.join(lines) + '\n')
     return path
 
 
@@ -460,11 +461,12 @@ def main():
     parser.add_argument('--output', help='output dir for per-card results')
     parser.add_argument('--compare-dir', help='dir containing swimlane_rank*.json; '
                                               'build swimlane_compare.md')
+    parser.add_argument('--no-markdown', action='store_true')
     args = parser.parse_args()
 
     if args.compare_dir:
-        path = write_compare_md(args.compare_dir)
-        print(f'compare md: {path}' if path else 'need >=2 swimlane json files')
+        path = write_comparison(args.compare_dir, markdown=not args.no_markdown)
+        print(f'compare json: {path}' if path else 'need >=2 swimlane json files')
         return
 
     if not (args.card and args.output and args.rank is not None):
@@ -493,8 +495,9 @@ def main():
 
     result = {'rank': args.rank, 'dir': card, 'source': source, 'lanes': lanes}
     os.makedirs(args.output, exist_ok=True)
-    md_path, json_path = write_card_md(result, args.output)
-    print(f'swimlane md: {md_path}')
+    md_path, json_path = write_card(result, args.output, markdown=not args.no_markdown)
+    if md_path:
+        print(f'swimlane md: {md_path}')
     print(f'swimlane json: {json_path}')
     print(f'source: {source}')
     for ltype, title in LANE_TYPE_TITLES:

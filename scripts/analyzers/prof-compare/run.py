@@ -83,11 +83,9 @@ def _host_rows(detail: dict) -> list[dict]:
         base_self = row.get("base_self_ms")
         if base_self is None:
             base_self = row.get("gpu_self_ms")
-        delta = (
-            float(compare_self) - float(base_self)
-            if compare_self is not None and base_self is not None
-            else None
-        )
+        delta = row.get("delta_self_ms")
+        if "delta_self_ms" not in row and compare_self is not None and base_self is not None:
+            delta = float(compare_self) - float(base_self)
         peer = row.get("base") or row.get("gpu") or {}
         rows.append(
             {
@@ -276,8 +274,16 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         f"单次执行 {len((execution.get('series') or {}))} 个序列；"
         f"劣化 {len(degraded)} 组，改善 {len(improved)} 组。"
     )
-    md = out_dir / "prof_compare.md"
-    md.write_text(_markdown(data, device, host), encoding="utf-8")
+    artifacts = [str(output)]
+    if args.report:
+        md = out_dir / "prof_compare.md"
+        try:
+            md.write_text(_markdown(data, device, host), encoding="utf-8")
+        except OSError:
+            status = "partial"
+            notes = [*notes, "Markdown 报告写入失败，结构化结果已保留"]
+        else:
+            artifacts.append(str(md))
 
     observations = [
         {
@@ -298,7 +304,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         "summary": clip(summary, 500),
         "findings": findings[:10],
         "missing": notes[:8],
-        "artifacts": [str(output), str(md)],
+        "artifacts": artifacts,
         "observations": observations,
     }
 

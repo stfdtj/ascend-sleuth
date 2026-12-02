@@ -12,7 +12,7 @@ ANALYZERS = [
         "adapter": "ibmc_analyzer/run.py",
         "entry": "scripts/run_bmc_report.py",
         "inputs": "一个或多个 dump_info 目录、机器目录，或 iBMC 一键收集压缩包（.zip/.tar.gz/.tgz/.tar）",
-        "purpose": "解析 iBMC 一键收集日志，判断服务器硬件健康，输出每机 JSON 与 HTML 报告",
+        "purpose": "提取 iBMC 日志和传感器读数，输出逐机 JSON",
     },
     {
         "name": "issue-analyzer",
@@ -33,14 +33,14 @@ ANALYZERS = [
         "adapter": "cluster-analysis/run.py",
         "entry": "scripts/run_workflow.py",
         "inputs": "一份 prof 目录（单卡目录或多卡根目录），或已生成的 cluster_analysis_output",
-        "purpose": "单份 prof 的端到端性能分析：advisor、泳道、瓶颈定位与 HTML 报告",
+        "purpose": "单份 Prof 的 Step 和 rank 耗时、泳道和定位证据",
     },
     {
         "name": "cluster-compare",
         "adapter": "cluster-compare/run.py",
-        "entry": "scripts/generate_cluster_report.py",
+        "entry": "scripts/cluster_data_extractor.py",
         "inputs": "两份集群数据目录（各含 cluster_analysis_output 的 DB 或 TEXT），A 基准、B 对比",
-        "purpose": "比对两个集群的 profiling 数据，输出劣化归因 HTML 与 Markdown 报告",
+        "purpose": "比对两份集群 Profiling 数据，输出耗时差与通信算子排行",
     },
     {
         "name": "prof-compare",
@@ -54,7 +54,7 @@ ANALYZERS = [
         "adapter": "cpu-host-performance/run.py",
         "entry": "analyzer/analyze_cpu_trace.py",
         "inputs": "一份 ftrace/Host 采集包（cpu_trace_*.tar.gz、zip、解包目录、trace 文本或 Chrome JSON）",
-        "purpose": "离线解析 Host/CPU trace，输出调度、中断、频率与绑核建议报告",
+        "purpose": "离线提取 Host/CPU 调度、中断、频率和绑核建议数据",
     },
 ]
 

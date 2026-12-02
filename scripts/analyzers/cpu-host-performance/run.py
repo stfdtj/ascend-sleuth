@@ -44,13 +44,18 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     optional_before = {
         path: file_signature(path)
         for path in (
-            out_dir / "hostbound_report.html",
             out_dir / "cpu_binder_simple.py",
             out_dir / "bind_design.json",
         )
     }
+    html = out_dir / "hostbound_report.html"
+    if args.report:
+        optional_before[html] = file_signature(html)
+    cmd = [sys.executable, str(ENTRY), target, "-o", str(out_dir), "-q"]
+    if not args.report:
+        cmd.append("--no-report")
     proc = run_process(
-        [sys.executable, str(ENTRY), target, "-o", str(out_dir), "-q"],
+        cmd,
         cwd=TOOL_DIR,
         timeout=args.timeout,
         log_path=out_dir / "vendor.log",
@@ -73,6 +78,24 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     findings_data = diag.get("findings") or []
     primary = diag.get("primary") or {}
     findings = []
+    metrics = data.get("metrics") or {}
+    scheduling = metrics.get("sched") or {}
+    if scheduling.get("lat_p99") is not None:
+        findings.append({
+            "claim": f"已配对的 {scheduling.get('lat_count', 0)} 个调度唤醒样本，延迟 P99 为 {scheduling['lat_p99']:.3f} ms",
+            "evidence": "report_data.json metrics.sched / metrics.scheduler_quality",
+            "kind": "fact",
+        })
+    rankings = metrics.get("ai_rankings") or {}
+    runtime = (rankings.get("top") or {}).get("runtime_sec") or {}
+    if runtime.get("processes"):
+        top = runtime["processes"][0]
+        findings.append({
+            "claim": (f"已归属的 AI 进程中，{top['name']} 累计运行 {top['runtime_sec']:.3f} CPU·秒"
+                      f"（采集窗 {rankings['duration_sec']:.3f} 秒）"),
+            "evidence": "report_data.json metrics.ai_rankings.top.runtime_sec.processes[0]",
+            "kind": "fact",
+        })
     if primary:
         evidence = primary.get("evidence") or []
         evidence_text = "；".join(
@@ -85,7 +108,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
                     f"置信度 {primary.get('confidence')}｜{clip(evidence_text, 180)}"
                 ),
                 "evidence": "report_data.json diagnosis.primary",
-                "kind": "fact",
+                "kind": "candidate",
             }
         )
         if primary.get("possible_root_cause"):
@@ -103,7 +126,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
             {
                 "claim": f"{item.get('title')}｜{item.get('severity')}｜{item.get('confidence')}",
                 "evidence": "report_data.json diagnosis.findings",
-                "kind": "fact",
+                "kind": "candidate",
             }
         )
     bind_design = out_dir / "bind_design.json"
@@ -123,14 +146,11 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         missing.append("Host 侧风险已观测，但 NPU 因果未证明；不能单独当作根因")
     if not is_fresh(bind_design, optional_before[bind_design]):
         missing.append("本次没有生成 bind_design.json，绑核建议不可用")
-    html = out_dir / "hostbound_report.html"
-    html_fresh = is_fresh(html, optional_before[html])
-    if not html_fresh:
-        missing.append("本次没有生成 hostbound_report.html，HTML 报告不可用")
+    if args.report and not is_fresh(html, optional_before[html]):
+        missing.append("本次未生成请求的 HTML 报告，结构化数据已保留")
     summary = (
-        f"Host 状态 {diag.get('host_status', 'UNKNOWN')}；"
-        f"核心问题：{primary.get('title') if primary else '未发现明显问题'}。"
-        + (f"报告：{html}" if html_fresh else "报告：本次未生成")
+        f"Host 分析规则状态 {diag.get('host_status', 'UNKNOWN')}；"
+        f"规则命中：{primary.get('title') if primary else '无'}。"
     )
 
     artifacts = [str(data_path)]

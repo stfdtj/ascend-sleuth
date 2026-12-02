@@ -436,7 +436,9 @@ def cmd_scan(args):
         r.pop('_first_dt', None)
         r.pop('_last_dt', None)
 
-    if args.out or args.md:
+    if args.out:
+        write_json_file(args.out, manifest)
+    if args.md:
         rows = ['# 日志清单（manifest）',
                 '',
                 '- 生成时间: %s' % manifest['generated_at'],
@@ -454,8 +456,7 @@ def cmd_scan(args):
                 r['first_ts'] or '-', r['last_ts'] or '-',
                 r['host'] or '-', r['device'] if r['device'] is not None else '-'))
         write_text(args.md, '\n'.join(rows) + '\n')
-        write_json_file(args.out, manifest)
-        announce_written(args.out, args.md)
+    announce_written(args.out, args.md)
 
 
 # ---------------------------------------------------------------- L1 extract
@@ -568,8 +569,9 @@ def cmd_extract(args):
     if per_hour:
         print_counter('按小时分布 TOP 20', per_hour)
 
-    if args.out or args.md:
+    if args.out:
         write_json_file(args.out, result)
+    if args.md:
         rows = ['# 错误提取结果（hits）',
                 '',
                 '- 生成时间: %s | 时间窗: %s ~ %s | 命中总数: %d'
@@ -591,7 +593,7 @@ def cmd_extract(args):
             rows.append('> 仅显示前 %d 条，全部 %d 条见 JSON 文件。'
                         % (args.md_rows, len(hits)))
         write_text(args.md, '\n'.join(rows) + '\n')
-        announce_written(args.out, args.md)
+    announce_written(args.out, args.md)
 
 
 # ---------------------------------------------------------------- L2 stats
@@ -635,6 +637,19 @@ def cmd_stats(args):
     print_counter('按文件', by_file, top=20)
     print_counter('按时间桶（%s）' % args.bucket, by_bucket, top=30)
 
+    files_per_pattern = {pattern: len(files) for pattern, files in pat_files.items()}
+    top_patterns_per_file = {name: counter.most_common(3) for name, counter in file_pats.items()}
+    if args.out:
+        write_json_file(args.out, {
+            'generated_at': now_str(),
+            'total': len(hits),
+            'by_pattern': dict(by_pattern),
+            'by_file': dict(by_file),
+            'files_per_pattern': files_per_pattern,
+            'top_patterns_per_file': top_patterns_per_file,
+            'by_bucket_%s' % args.bucket: dict(by_bucket),
+        })
+
     if args.md:
         rows = ['# 聚合分布（stats）',
                 '',
@@ -646,11 +661,11 @@ def cmd_stats(args):
                 '| 模式 | 命中数 | 涉及文件数 |',
                 '|---|---|---|']
         for name, cnt in by_pattern.most_common():
-            rows.append('| %s | %d | %d |' % (name, cnt, len(pat_files[name])))
+            rows.append('| %s | %d | %d |' % (name, cnt, files_per_pattern[name]))
         rows += ['', '## 按文件', '', '| 文件 | 命中数 | 主要模式 |', '|---|---|---|']
         for name, cnt in by_file.most_common():
             top_pats = ','.join('%s:%d' % pc
-                                for pc in file_pats[name].most_common(3))
+                                for pc in top_patterns_per_file[name])
             rows.append('| `%s` | %d | %s |' % (md_escape(name), cnt,
                                                  md_escape(top_pats, 60)))
         rows += ['', '## 按时间桶（%s）' % args.bucket, '',
@@ -659,14 +674,6 @@ def cmd_stats(args):
             rows.append('| %s | %d |' % (name, cnt))
         write_text(args.md, '\n'.join(rows) + '\n')
         print('\n已写入: %s' % args.md)
-    if args.out:
-        write_json_file(args.out, {
-            'generated_at': now_str(),
-            'total': len(hits),
-            'by_pattern': dict(by_pattern),
-            'by_file': dict(by_file),
-            'by_bucket_%s' % args.bucket: dict(by_bucket),
-        })
 
 
 # ---------------------------------------------------------------- L3 context

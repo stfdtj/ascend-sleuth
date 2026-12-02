@@ -773,6 +773,7 @@ def main():
     parser.add_argument('--step-csv', help='existing cluster_step_trace_time.csv')
     parser.add_argument('--output-dir', help='directory for derived recipe CSV and summaries')
     parser.add_argument('--summary-only', action='store_true', help='generate the core Rank × Step summary only')
+    parser.add_argument('--no-markdown', action='store_true')
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
@@ -808,6 +809,12 @@ def main():
     time_summary, _ = recipe_cluster_time_summary(ctx)
     base_summary = {'analysis_scope': quality.get('analysis_scope'), 'time_summary': time_summary,
                     'step_metrics_normalized': True, 'categories': []}
+    try:
+        window_evidence = json.loads(quality.get('analysis_step_sources') or '{}')
+    except (TypeError, ValueError):
+        window_evidence = {}
+    if isinstance(window_evidence, dict) and window_evidence:
+        base_summary['analysis_step_sources'] = window_evidence
     if supplied:
         base_summary['source_signature'] = signatures
     # Publish the core report input first so an optional recipe can time out independently.
@@ -855,10 +862,6 @@ def main():
     for name, func in EXTRA_RECIPES:
         execute(name, func)
 
-    md = build_summary_md(status, data)
-    md_path = output / 'recipes_summary.md'
-    md_path.write_text(md, encoding='utf-8')
-
     categories_json = []
     for cat_key, cat_title, recipes in CATEGORIES:
         categories_json.append({
@@ -897,7 +900,10 @@ def main():
     done = len(summary['recipes_done'])
     total = sum(len(rs) for _, _, rs in CATEGORIES) + len(EXTRA_RECIPES)
     print(f'recipes done: {done}/{total} -> {recipes_dir}')
-    print(f'summary: {md_path}')
+    if not args.no_markdown:
+        md_path = output / 'recipes_summary.md'
+        md_path.write_text(build_summary_md(status, data), encoding='utf-8')
+        print(f'summary: {md_path}')
     if data.get('slow_rank'):
         s = data['slow_rank'][0]
         print(f"slow rank: rank {s['rank']} (vote {s['vote_ratio']*100:.0f}%)")

@@ -166,6 +166,7 @@ def main():
     ap.add_argument("roots", nargs="+",
                     help="一个或多个日志根目录（也支持 .zip/.tar.gz/.tgz/.tar 压缩包，自动解压）")
     ap.add_argument("-o", "--output-dir", required=True)
+    ap.add_argument("--no-report", action="store_true", help="解包并生成机器 JSON，跳过 HTML")
     args = ap.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -199,11 +200,7 @@ def main():
     # 收集 per-machine JSON（排除 all_machines）
     jsons = sorted(glob.glob(os.path.join(args.output_dir, "*_bmc.json")))
     jsons = [j for j in jsons if "all_machines" not in j]
-    machines = []
-    for j in jsons:
-        with open(j, "r", encoding="utf-8") as f:
-            machines.append(json.load(f))
-    if not machines:
+    if not jsons:
         print("未生成任何机器 JSON：请确认传入的是 iBMC 一键收集日志根目录"
               "（内含 dump_info/ 等子目录），且压缩包能正常解压。")
         sys.exit(1)
@@ -212,15 +209,19 @@ def main():
         print(f"警告: 传入 {len(roots)} 个日志根目录，但只产出 {len(jsons)} 份机器 JSON，"
               "可能有输入未被解析，请核对每个输入是否包含有效的 dump_info/。")
 
-    if len(machines) == 1:
+    if args.no_report:
+        return
+    if len(jsons) == 1:
+        with open(jsons[0], encoding="utf-8") as stream:
+            machine = json.load(stream)
         out = os.path.join(args.output_dir,
-                           f"BMC诊断报告_{machine_name(machines[0], jsons, jsons[0])}.html")
+                           f"BMC诊断报告_{machine_name(machine, jsons, jsons[0])}.html")
         py([GEN, jsons[0], "-o", out])
         print("single report:", out)
     else:
         # 多机：只出一个集群对比报告（内嵌各机详情）
         out_multi = os.path.join(args.output_dir,
-                                 f"BMC诊断报告_集群对比_{len(machines)}台机器.html")
+                                 f"BMC诊断报告_集群对比_{len(jsons)}台机器.html")
         py([GEN, *jsons, "-o", out_multi])
         print("cluster report:", out_multi)
 

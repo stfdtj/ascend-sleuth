@@ -71,6 +71,7 @@ def load_step_trace(apo):
                                                  'step_ids': sorted({r['Step'] for r in rows}),
                                                  'scope': scope,
                                                  'null_metrics': null_metrics,
+                                                 'step_rows': rows,
                                                  'missing_required': missing_required}
 
 
@@ -338,7 +339,7 @@ def build_advice(res):
     return items
 
 
-def write_report(res, cards, out_dir, root):
+def write_report(res, cards, out_dir, root, markdown=True):
     ranks = sorted(res['per_rank'], key=lambda r: str(r))
     multi = len(cards) > 1
     items = build_advice(res)
@@ -349,136 +350,12 @@ def write_report(res, cards, out_dir, root):
     unique_steps = sorted({step for r in ranks for step in res['per_rank'][r]['step_ids']})
     missing_required = {key for r in ranks for key in res['per_rank'][r]['missing_required']}
 
-    lines = []
-    title = f"专家建议报告（整体 · {len(cards)} 卡）" if multi else '专家建议报告（单卡）'
-    lines.append(f'# {title}')
-    lines.append('')
-    lines.append(f'- 数据根目录：`{root}`')
-    lines.append(f'- 覆盖 Rank：{", ".join(str(r) for r in ranks)}')
-    lines.append(f'- Rank-step 样本数：{total_steps}；每 rank 的 step 数见下表，不代表独立训练 step 总数')
     scopes = {res['per_rank'][r].get('scope') for r in ranks}
     sources = {res['per_rank'][r].get('source') for r in ranks}
-    if 'whole_prof' in scopes:
-        lines.append('- 分步口径：**整个 prof 作为一个汇总 step（prof）**；'
-                     '每卡一次汇总，不代表一次训练迭代或一个推理请求。'
-                     '不同卡按各自提供的采集范围比较，时窗对齐与负载等价需另行核验。')
-    elif 'capture_window' in scopes:
-        lines.append('- 数据口径：**采集窗（capture window）**：摘要行来自 NULL-step 采集窗'
-                     '（analysis.db），不是训练 step；指标为采集窗口径，不能输出迭代吞吐或按 step 结论')
-    elif 'analysis.db:StepTraceTime' in sources:
-        lines.append('- 数据来源：analysis.db::StepTraceTime（TEXT 导出缺失时的 DB 适配；'
-                     '单位 us，与 step_trace_time.csv 同口径）')
-    if any(res['per_rank'][r].get('null_metrics') for r in ranks):
-        lines.append('- 警告：部分 DB 摘要行存在 NULL 指标，按 0 参与均值统计，不代表实测为 0')
-    lines.append(f'- 主导瓶颈：**{res["dominant"]}**')
-    lines.append('')
-
-    lines.append('## 1. 总体摘要')
-    lines.append('')
-    lines.append('| 指标 | 平均耗时(ms) | 平均占比 |')
-    lines.append('|---|---|---|')
-    for key, label in [('Stage', 'E2E Stage'), ('Computing', '计算'),
-                       ('Communication(Not Overlapped)', '未掩盖通信'), ('Free', '空闲'),
-                       ('Bubble', 'Bubble'), ('Preparing', 'Preparing')]:
-        if key in missing_required:
-            lines.append(f'| {label} | 未知 | 未知 |')
-            continue
-        pct = avg[key] / avg['Stage'] * 100 if avg['Stage'] else 0
-        lines.append(f'| {label} | {us_to_ms(avg[key])} | {pct:.1f}% |')
-    lines.append('')
-    lines.append(f'诊断：{res["reason"]}。')
-    lines.append('')
-
-    if multi:
-        lines.append('### 各 Rank 分解')
-        lines.append('')
-        lines.append('| Rank | Step数 | Stage(ms) | 计算(ms) | 未掩盖通信(ms) | 空闲(ms) | 通信占比 | 空闲占比 |')
-        lines.append('|---|---|---|---|---|---|---|---|')
-        for r in ranks:
-            st = res['per_rank'][r]
-            lines.append(f"| {r} | {st['steps']} | {us_to_ms(st['Stage'])} | "
-                         f"{us_to_ms(st['Computing'])} | "
-                         f"{us_to_ms(st['Communication(Not Overlapped)'])} | "
-                         f"{us_to_ms(st['Free'])} | "
-                         f"{st['Communication(Not Overlapped)']/st['Stage']*100 if st['Stage'] else 0:.1f}% | "
-                         f"{st['Free']/st['Stage']*100 if st['Stage'] else 0:.1f}% |")
-        lines.append('')
-
-    lines.append('## 2. 计算分析')
-    lines.append('')
-    aicore_total = sum(ctx['aicore_ops'] for ctx in res['card_ctx'].values())
-    lines.append(f'AI Core 计算核数任务总数（全部卡）：{aicore_total}')
-    lines.append('')
-    lines.append('### Top 10 耗时算子（全部卡聚合，op_statistic）')
-    lines.append('')
-    if multi:
-        lines.append('| 算子 | 总耗时(ms) | 次数 | 平均(ms) | 最大(ms) | 明细(per rank) |')
-        lines.append('|---|---|---|---|---|---|')
-        for name, e in res['top_ops']:
-            detail = ' / '.join(f"r{r}:{us_to_ms(v['total'])}" for r, v in
-                                sorted(e['per_rank'].items(), key=lambda kv: str(kv[0])))
-            avg_t = e['total'] / len(ranks)
-            lines.append(f'| {name} | {us_to_ms(avg_t)} | {e["count"]} | '
-                         f'{us_to_ms(avg_t/max(e["count"],1)*len(ranks))} | {us_to_ms(e["max"])} | {detail} |')
-    else:
-        lines.append('| 算子 | 总耗时(ms) | 次数 | 平均(ms) | 最大(ms) |')
-        lines.append('|---|---|---|---|---|')
-        for name, e in res['top_ops']:
-            lines.append(f'| {name} | {us_to_ms(e["total"])} | {e["count"]} | '
-                         f'{us_to_ms(e["total"]/max(e["count"],1))} | {us_to_ms(e["max"])} |')
-    if res['nb_top']:
-        lines.append('')
-        lines.append('### 无流水线瓶颈点算子（no-bound，建议优化）')
-        lines.append('')
-        lines.append('| 算子 | 耗时(ms) | mac_ratio | fixpipe_ratio | mte2_ratio | rank |')
-        lines.append('|---|---|---|---|---|---|')
-        for name, dur, mac, fix, mte2, rank in res['nb_top']:
-            lines.append(f'| {name} | {us_to_ms(dur)} | {mac:.2f} | {fix:.2f} | {mte2:.2f} | {rank} |')
-    if res['bb_top']:
-        lines.append('')
-        lines.append('### Block Dim 未对齐算子')
-        lines.append('')
-        lines.append('| 算子 | block_dim | rank |')
-        lines.append('|---|---|---|')
-        for name, bd, rank in res['bb_top']:
-            lines.append(f'| {name} | {bd} | {rank} |')
-    lines.append('')
-
-    lines.append('## 3. 通信分析')
-    lines.append('')
-    if res['top_comm_by_type']:
-        lines.append('按通信类型排列各自的 Top 10，以全部卡累计 Elapse 降序排列，单位 ms。')
-        for kind, ops in res['top_comm_by_type'].items():
-            lines.extend(['', f'### {kind}', '', '| 算子 | Elapse | Wait | Transit | Idle | 次数 |',
-                          '|---|---|---|---|---|---|'])
-            for e in ops:
-                lines.append(f'| {e["op_name"]} | {e["elapse"]:.3f} | {e["wait"]:.3f} | '
-                             f'{e["transit"]:.3f} | {e["idle"]:.3f} | {e["n"]} |')
-    else:
-        lines.append('未发现通信算子数据。')
-    lines.append('')
-
-    lines.append('## 4. 调度分析（Host）')
-    lines.append('')
-    lines.append('| API | 累计耗时(ms) | 次数 |')
-    lines.append('|---|---|---|')
-    for name, e in res['top_apis']:
-        lines.append(f'| {name} | {us_to_ms(e["total"])} | {e["count"]} |')
-    lines.append('')
-
-    lines.append('## 5. 建议清单')
-    lines.append('')
-    lines.append('| 优先级 | 建议 |')
-    lines.append('|---|---|')
-    for level, advice in items:
-        lines.append(f'| {level} | {advice} |')
-    lines.append('')
-
     os.makedirs(out_dir, exist_ok=True)
+    aicore_total = sum(ctx['aicore_ops'] for ctx in res['card_ctx'].values())
+    out_json = os.path.join(out_dir, 'advisor.json')
     out_md = os.path.join(out_dir, 'advisor.md')
-    with open(out_md, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines))
-
     summary = {
         'scope': 'all_cards' if multi else 'single_card',
         'step_scope': next(iter(scopes)) if len(scopes) == 1 else 'mixed',
@@ -509,9 +386,169 @@ def write_report(res, cards, out_dir, root):
         'advice_count': len(items),
         'advice': [{'level': lv, 'text': tx} for lv, tx in items[:10]],
     }
-    with open(out_md.replace('.md', '.json'), 'w', encoding='utf-8') as f:
+    summary['mean_ms'] = {key: None if key in missing_required else us_to_ms(value)
+                          for key, value in avg.items()}
+    summary['ai_core_task_count'] = aicore_total
+    summary['top_ops'] = [
+        {'name': name, 'total_us': entry['total'], 'count': entry['count'],
+         'max_us': entry['max'], 'per_rank': entry['per_rank']}
+        for name, entry in res['top_ops']
+    ]
+    summary['top_host_apis'] = [
+        {'name': name, 'total_us': entry['total'], 'count': entry['count']}
+        for name, entry in res['top_apis']
+    ]
+    summary['no_bound_kernels'] = [
+        dict(name=name, duration_us=dur, mac_ratio=mac, fixpipe_ratio=fix, mte2_ratio=mte2, rank=rank)
+        for name, dur, mac, fix, mte2, rank in res['nb_top']
+    ]
+    summary['block_dim_kernels'] = [
+        dict(name=name, block_dim=dim, rank=rank) for name, dim, rank in res['bb_top']
+    ]
+    summary['per_rank_missing_fields'] = {
+        str(rank): res['per_rank'][rank]['missing_required'] for rank in ranks
+        if res['per_rank'][rank]['missing_required']
+    }
+    if not multi:
+        rank = ranks[0]
+        summary['step_rows'] = [
+            {'step': row['Step'], 'rank': rank, 'scope': row.get('_scope'),
+             'window_start_ns': row.get('_start_ns'), 'window_end_ns': row.get('_end_ns'),
+             'stage(us)': analysis_scope.number(row.get('Stage')),
+             'computing(us)': analysis_scope.number(row.get('Computing')),
+             'communication_not_overlapped(us)': analysis_scope.number(row.get('Communication(Not Overlapped)')),
+             'free(us)': analysis_scope.number(row.get('Free'))}
+            for row in res['per_rank'][rank]['step_rows']
+        ]
+    with open(out_json, 'w', encoding='utf-8') as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
-    print(f'advisor fallback done ({len(cards)} cards): {out_md}')
+    if markdown:
+        lines = []
+        title = f"专家建议报告（整体 · {len(cards)} 卡）" if multi else '专家建议报告（单卡）'
+        lines.append(f'# {title}')
+        lines.append('')
+        lines.append(f'- 数据根目录：`{root}`')
+        lines.append(f'- 覆盖 Rank：{", ".join(str(r) for r in ranks)}')
+        lines.append(f'- Rank-step 样本数：{total_steps}；每 rank 的 step 数见下表，不代表独立训练 step 总数')
+        if 'whole_prof' in scopes:
+            lines.append('- 分步口径：**整个 prof 作为一个汇总 step（prof）**；'
+                         '每卡一次汇总，不代表一次训练迭代或一个推理请求。'
+                         '不同卡按各自提供的采集范围比较，时窗对齐与负载等价需另行核验。')
+        elif 'capture_window' in scopes:
+            lines.append('- 数据口径：**采集窗（capture window）**：摘要行来自 NULL-step 采集窗'
+                         '（analysis.db），不是训练 step；指标为采集窗口径，不能输出迭代吞吐或按 step 结论')
+        elif 'analysis.db:StepTraceTime' in sources:
+            lines.append('- 数据来源：analysis.db::StepTraceTime（TEXT 导出缺失时的 DB 适配；'
+                         '单位 us，与 step_trace_time.csv 同口径）')
+        if any(res['per_rank'][r].get('null_metrics') for r in ranks):
+            lines.append('- 警告：部分 DB 摘要行存在 NULL 指标，按 0 参与均值统计，不代表实测为 0')
+        lines.append(f'- 主导瓶颈：**{res["dominant"]}**')
+        lines.append('')
+
+        lines.append('## 1. 总体摘要')
+        lines.append('')
+        lines.append('| 指标 | 平均耗时(ms) | 平均占比 |')
+        lines.append('|---|---|---|')
+        for key, label in [('Stage', 'E2E Stage'), ('Computing', '计算'),
+                           ('Communication(Not Overlapped)', '未掩盖通信'), ('Free', '空闲'),
+                           ('Bubble', 'Bubble'), ('Preparing', 'Preparing')]:
+            if key in missing_required:
+                lines.append(f'| {label} | 未知 | 未知 |')
+                continue
+            pct = avg[key] / avg['Stage'] * 100 if avg['Stage'] else 0
+            lines.append(f'| {label} | {us_to_ms(avg[key])} | {pct:.1f}% |')
+        lines.append('')
+        lines.append(f'诊断：{res["reason"]}。')
+        lines.append('')
+
+        if multi:
+            lines.append('### 各 Rank 分解')
+            lines.append('')
+            lines.append('| Rank | Step数 | Stage(ms) | 计算(ms) | 未掩盖通信(ms) | 空闲(ms) | 通信占比 | 空闲占比 |')
+            lines.append('|---|---|---|---|---|---|---|---|')
+            for r in ranks:
+                st = res['per_rank'][r]
+                lines.append(f"| {r} | {st['steps']} | {us_to_ms(st['Stage'])} | "
+                             f"{us_to_ms(st['Computing'])} | "
+                             f"{us_to_ms(st['Communication(Not Overlapped)'])} | "
+                             f"{us_to_ms(st['Free'])} | "
+                             f"{st['Communication(Not Overlapped)']/st['Stage']*100 if st['Stage'] else 0:.1f}% | "
+                             f"{st['Free']/st['Stage']*100 if st['Stage'] else 0:.1f}% |")
+            lines.append('')
+
+        lines.append('## 2. 计算分析')
+        lines.append('')
+        lines.append(f'AI Core 计算核数任务总数（全部卡）：{aicore_total}')
+        lines.append('')
+        lines.append('### Top 10 耗时算子（全部卡聚合，op_statistic）')
+        lines.append('')
+        if multi:
+            lines.append('| 算子 | 总耗时(ms) | 次数 | 平均(ms) | 最大(ms) | 明细(per rank) |')
+            lines.append('|---|---|---|---|---|---|')
+            for name, e in res['top_ops']:
+                detail = ' / '.join(f"r{r}:{us_to_ms(v['total'])}" for r, v in
+                                    sorted(e['per_rank'].items(), key=lambda kv: str(kv[0])))
+                avg_t = e['total'] / len(ranks)
+                lines.append(f'| {name} | {us_to_ms(avg_t)} | {e["count"]} | '
+                             f'{us_to_ms(avg_t/max(e["count"],1)*len(ranks))} | {us_to_ms(e["max"])} | {detail} |')
+        else:
+            lines.append('| 算子 | 总耗时(ms) | 次数 | 平均(ms) | 最大(ms) |')
+            lines.append('|---|---|---|---|---|')
+            for name, e in res['top_ops']:
+                lines.append(f'| {name} | {us_to_ms(e["total"])} | {e["count"]} | '
+                             f'{us_to_ms(e["total"]/max(e["count"],1))} | {us_to_ms(e["max"])} |')
+        if res['nb_top']:
+            lines.append('')
+            lines.append('### 无流水线瓶颈点算子（no-bound，建议优化）')
+            lines.append('')
+            lines.append('| 算子 | 耗时(ms) | mac_ratio | fixpipe_ratio | mte2_ratio | rank |')
+            lines.append('|---|---|---|---|---|---|')
+            for name, dur, mac, fix, mte2, rank in res['nb_top']:
+                lines.append(f'| {name} | {us_to_ms(dur)} | {mac:.2f} | {fix:.2f} | {mte2:.2f} | {rank} |')
+        if res['bb_top']:
+            lines.append('')
+            lines.append('### Block Dim 未对齐算子')
+            lines.append('')
+            lines.append('| 算子 | block_dim | rank |')
+            lines.append('|---|---|---|')
+            for name, bd, rank in res['bb_top']:
+                lines.append(f'| {name} | {bd} | {rank} |')
+        lines.append('')
+
+        lines.append('## 3. 通信分析')
+        lines.append('')
+        if res['top_comm_by_type']:
+            lines.append('按通信类型排列各自的 Top 10，以全部卡累计 Elapse 降序排列，单位 ms。')
+            for kind, ops in res['top_comm_by_type'].items():
+                lines.extend(['', f'### {kind}', '', '| 算子 | Elapse | Wait | Transit | Idle | 次数 |',
+                              '|---|---|---|---|---|---|'])
+                for e in ops:
+                    lines.append(f'| {e["op_name"]} | {e["elapse"]:.3f} | {e["wait"]:.3f} | '
+                                 f'{e["transit"]:.3f} | {e["idle"]:.3f} | {e["n"]} |')
+        else:
+            lines.append('未发现通信算子数据。')
+        lines.append('')
+
+        lines.append('## 4. 调度分析（Host）')
+        lines.append('')
+        lines.append('| API | 累计耗时(ms) | 次数 |')
+        lines.append('|---|---|---|')
+        for name, e in res['top_apis']:
+            lines.append(f'| {name} | {us_to_ms(e["total"])} | {e["count"]} |')
+        lines.append('')
+
+        lines.append('## 5. 建议清单')
+        lines.append('')
+        lines.append('| 优先级 | 建议 |')
+        lines.append('|---|---|')
+        for level, advice in items:
+            lines.append(f'| {level} | {advice} |')
+        lines.append('')
+
+        with open(out_md, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+
+    print(f'advisor fallback done ({len(cards)} cards): {out_json}')
     print(f"dominant={res['dominant']} comm_ratio={res['ratio']['communication']:.3f} "
           f"free_ratio={res['ratio']['free']:.3f}")
 
@@ -521,6 +558,7 @@ def main():
     parser.add_argument('--root', required=True,
                         help='card dir (single) or multi-card root (advisor covers ALL cards)')
     parser.add_argument('--output', required=True)
+    parser.add_argument('--no-markdown', action='store_true')
     args = parser.parse_args()
 
     root = os.path.abspath(args.root)
@@ -535,7 +573,7 @@ def main():
         print('ERROR: 无可用 step/window 摘要：step_trace_time.csv 与 '
               'analysis.db StepTraceTime 均缺失或为空', file=sys.stderr)
         sys.exit(1)
-    write_report(res, card_list, args.output, root)
+    write_report(res, card_list, args.output, root, markdown=not args.no_markdown)
 
 
 if __name__ == '__main__':

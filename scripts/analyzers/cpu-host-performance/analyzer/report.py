@@ -5,8 +5,8 @@ HTML 渲染见 report_html.py
 import os
 import io
 import json
-from .report_html import render_html
 from hostbind.delivery import write_delivery
+from .report_explanation import cpu_observation_coverage
 
 SEV_COLOR = {"CRITICAL": "#d64545", "WARNING": "#d98f00", "INFO": "#6b7280", "OK": "#2e9e5b"}
 SEV_CN = {"CRITICAL": "严重", "WARNING": "警告", "INFO": "提示", "OK": "健康"}
@@ -93,13 +93,10 @@ def svg_line_chart(series, width=760, height=200, y_max=None, y_label="%"):
     parts.append("</svg>")
     return "".join(parts)
 
-def generate_reports(m, diag, out_dir):
-    """HTML and JSON are generated directly; Markdown is not an intermediate."""
+def generate_reports(m, diag, out_dir, render_report=True):
+    """Write the metric and delivery files before any optional HTML rendering."""
     os.makedirs(out_dir, exist_ok=True)
-    html = render_html(m, diag, svg_bar_chart, svg_line_chart, _esc, SEV_COLOR, SEV_CN, STATUS_CN)
-    html_path = os.path.join(out_dir, 'hostbound_report.html')
-    with io.open(html_path, 'w', encoding='utf-8') as stream:
-        stream.write(html)
+    m['cpu_observation_coverage'] = cpu_observation_coverage(m)
     with io.open(os.path.join(out_dir, 'report_data.json'), 'w', encoding='utf-8') as stream:
         json.dump({'schema_version':2,'units':{'time':'s','latency':'ms','frequency':'MHz','ratio':'percent','rate':'events/s'},'metrics':m,'diagnosis':diag},stream,ensure_ascii=False,indent=2,allow_nan=False,default=lambda x:sorted(x) if isinstance(x,set) else str(x))
     write_delivery(out_dir, m.get('binding_plan', {}).get('design', {'custom_bind': []}))
@@ -113,9 +110,17 @@ def generate_reports(m, diag, out_dir):
             os.remove(legacy)
     # Remove only a recognizable report from this generator when reusing an old output directory.
     old_md = os.path.join(out_dir, 'report.md')
-    if os.path.isfile(old_md):
+    if render_report and os.path.isfile(old_md):
         with io.open(old_md, encoding='utf-8', errors='replace') as stream:
             owned = stream.readline().strip() == '# HostBound 性能诊断报告'
         if owned:
             os.remove(old_md)
+    if not render_report:
+        return None
+    from .report_html import render_html
+
+    html = render_html(m, diag, svg_bar_chart, svg_line_chart, _esc, SEV_COLOR, SEV_CN, STATUS_CN)
+    html_path = os.path.join(out_dir, 'hostbound_report.html')
+    with io.open(html_path, 'w', encoding='utf-8') as stream:
+        stream.write(html)
     return html_path

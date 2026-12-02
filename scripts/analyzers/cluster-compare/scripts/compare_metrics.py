@@ -154,7 +154,8 @@ def communication_top_differences(data_a, data_b):
         for op in data.get("comm_time_ops", []):
             name = first(op, ("op_name", "hccl_op_name"))
             elapsed = finite_number(first(op, ("avg_elapsed", "avg_elapsed_time")))
-            if name and communication_type(name) and elapsed is not None:
+            complete = op.get("measured_count", op.get("cnt")) == op.get("cnt")
+            if name and communication_type(name) and elapsed is not None and complete:
                 entries[name] = elapsed / divisor
         return entries
 
@@ -170,6 +171,11 @@ def communication_top_differences(data_a, data_b):
         notes.append(f"{len(a.keys() ^ b.keys())} 个算子仅在一侧有耗时，未参与排名。")
     if partial:
         notes.append(f"集群 {'、'.join(partial)} 的旧提取结果可能只含全局 Top 20，重新提取后可获得完整排名。")
+    for side, data in (("A", data_a), ("B", data_b)):
+        missing = sum(op.get("measured_count", op.get("cnt")) != op.get("cnt")
+                      for op in data.get("comm_time_ops") or [])
+        if missing:
+            notes.append(f"{side} 侧 {missing} 个算子有缺失的耗时样本，未纳入排名。")
     return top, notes
 
 
@@ -185,3 +191,171 @@ def communication_diff_display(data_a, data_b):
 
 def inline_json(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
+
+
+TIMING_FIELDS = {
+    "stage": ("stage_time", "stage", "Stage"),
+    "compute": ("compute_time", "computing", "Computing"),
+    "comm": ("communication_time", "communication", "Communication"),
+    "free": ("free_time", "free", "Free"),
+    "overlap": ("overlap_communication_time", "overlapped", "Overlapped"),
+}
+
+
+def paired_step_differences(data_a, data_b):
+    steps_a, steps_b = (data.get("step_summary") or {} for data in (data_a, data_b))
+    pairs = [(step, step) for step in sorted(steps_a.keys() & steps_b.keys(), key=label_order)]
+    shape_only = not pairs
+    if shape_only:
+        ordered, _ = ordinal_step_pairs(steps_a, steps_b)
+        pairs = [(a, b) for _, a, b in ordered if a is not None and b is not None]
+    if not pairs:
+        return {}
+    result = {"steps": len(pairs), "shape_only": shape_only, "pairs": [], "coverage": {},
+              "unit": "ms", "basis": "B minus A means over each side's observed ranks, per paired label"}
+    for step_a, step_b in pairs:
+        ranks_a = set(steps_a[step_a].get("observed_ranks") or [])
+        ranks_b = set(steps_b[step_b].get("observed_ranks") or [])
+        row = {"step_a": step_a, "step_b": step_b, "a_ms": {}, "b_ms": {}, "delta_ms": {},
+               "rank_coverage": {"a": len(ranks_a), "b": len(ranks_b), "common": len(ranks_a & ranks_b),
+                                 "match": ranks_a == ranks_b if ranks_a and ranks_b else None}}
+        for field in TIMING_FIELDS:
+            a = finite_number(steps_a[step_a].get(f"avg_{field}"))
+            b = finite_number(steps_b[step_b].get(f"avg_{field}"))
+            row["a_ms"][field] = a / 1000 if a is not None else None
+            row["b_ms"][field] = b / 1000 if b is not None else None
+            row["delta_ms"][field] = (b - a) / 1000 if a is not None and b is not None else None
+        result["pairs"].append(row)
+    result["matching_rank_pairs"] = sum(row["rank_coverage"]["match"] is True for row in result["pairs"])
+    result["scoped_labels"] = any(
+        step == "prof" or re.fullmatch(r"w\d+", step) for pair in pairs for step in pair
+    )
+    for field in TIMING_FIELDS:
+        values = [row["delta_ms"][field] for row in result["pairs"] if row["delta_ms"][field] is not None]
+        result["coverage"][field] = len(values)
+        result[f"{field}_ms"] = sum(values) / len(values) if values else None
+    return result
+
+
+def rank_stage_differences(data_a, data_b):
+    a, b = (data.get("rank_summary") or {} for data in (data_a, data_b))
+    rows = []
+    for rank in sorted(a.keys() | b.keys(), key=label_order):
+        base = finite_number(a.get(rank, {}).get("avg_stage"))
+        compare = finite_number(b.get(rank, {}).get("avg_stage"))
+        rows.append({
+            "rank": rank, "a_ms": base / 1000 if base is not None else None,
+            "b_ms": compare / 1000 if compare is not None else None,
+            "delta_ms": (compare - base) / 1000 if base is not None and compare is not None else None,
+            "delta_pct": (compare - base) / base * 100 if base and compare is not None else None,
+        })
+    return sorted(rows, key=lambda row: -abs(row["delta_ms"] or 0))
+
+
+def comm_diff_rows(data_a, data_b):
+    groups, notes = communication_diff_display(data_a, data_b)
+    rows = {kind: [{"name": name, "a": a, "b": b, "delta": delta} for name, a, b, delta in ops]
+            for kind, ops in groups.items()}
+    return {"unit": COMM_DIFF_UNIT, "groups": rows, "notes": notes,
+            "basis": "same operator name, mean elapsed time, B minus A, top 10 per type"}
+
+
+def get_eff_bw(entry):
+    """读取带宽记录的有效吞吐字段（旧 JSON 无此字段时按 avg_size/avg_time 现算）"""
+    eff = entry.get("effective_bw")
+    if eff is not None:
+        try:
+            return float(eff)
+        except (TypeError, ValueError):
+            pass
+    size = float(entry.get("avg_size", 0) or 0)
+    t = float(entry.get("avg_time", 0) or 0)
+    return round(size / t, 4) if t > 1e-9 else 0
+
+
+
+
+def cluster_time_overview(data_a, data_b):
+    """Across each side's own steps, preserving the report's unpaired mean."""
+    result = {"unit": "μs", "basis": "mean over all exported step labels in each cluster independently"}
+    for label, data in (("a", data_a), ("b", data_b)):
+        steps = list((data.get("step_summary") or {}).values())
+        averages = {}
+        for field in TIMING_FIELDS:
+            values = [finite_number(row.get(f"avg_{field}")) for row in steps]
+            averages[field] = sum(values) / len(values) if values and None not in values else None
+        result[label] = averages
+    a, b = result["a"], result["b"]
+    result["delta"] = {
+        field: b[field] - a[field] if a[field] is not None and b[field] is not None else None
+        for field in TIMING_FIELDS
+    }
+    stage_delta, stage_base = result["delta"]["stage"], a["stage"]
+    pct = stage_delta / stage_base * 100 if stage_delta is not None and stage_base else None
+    result["stage_change_pct"] = pct
+    result["contribution_threshold_pct"] = 1.0
+    result["contribution_pct"] = {
+        field: round(delta / stage_delta, 4) * 100
+        if delta is not None and pct is not None and abs(pct) >= 1.0 else None
+        for field, delta in result["delta"].items() if field in ("compute", "comm", "free")
+    }
+    return result
+
+
+def bandwidth_differences(data_a, data_b):
+    def values(data):
+        result = {}
+        for entry in data.get("comm_bandwidth") or []:
+            kind = entry.get("transport_type", entry.get("band_type", "?"))
+            average = finite_number(entry.get("avg_bw", entry.get("bandwidth_size")))
+            effective = finite_number(entry.get("effective_bw"))
+            if effective is None:
+                size, time = (finite_number(entry.get(field)) for field in ("avg_size", "avg_time"))
+                if size is not None and time is not None and time > 1e-9:
+                    effective = get_eff_bw(entry)
+            result[kind] = (average, effective)
+        return result
+
+    def measures(av, ae, bv, be):
+        return {
+            "a_avg": av, "b_avg": bv, "a_effective": ae, "b_effective": be,
+            "avg_delta_pct": round((bv - av) / av, 4) * 100 if av and bv is not None else None,
+            "effective_delta_pct": round((be - ae) / ae, 4) * 100 if ae and be is not None else None,
+        }
+
+    def mean(values, column):
+        readings = [row[column] for row in values.values()]
+        return round(sum(readings) / len(readings), 2) if readings and None not in readings else None
+
+    a, b = values(data_a), values(data_b)
+    rows = []
+    for kind in sorted(a.keys() | b.keys()):
+        av, ae = a.get(kind, (None, None))
+        bv, be = b.get(kind, (None, None))
+        rows.append({"type": kind, **measures(av, ae, bv, be)})
+    return {"unit": "GB/s", "rows": rows,
+            "overall": measures(mean(a, 0), mean(a, 1), mean(b, 0), mean(b, 1))}
+
+
+def comparison_facts(data_a, data_b):
+    return {
+        "step_timing": paired_step_differences(data_a, data_b),
+        "rank_stage": rank_stage_differences(data_a, data_b),
+        "communication": comm_diff_rows(data_a, data_b),
+        "unpaired_time_overview": cluster_time_overview(data_a, data_b),
+        "bandwidth": bandwidth_differences(data_a, data_b),
+    }
+
+
+def report_timing_limits(comparison):
+    limits = []
+    if any(value is None for side in ("a", "b") for value in comparison["unpaired_time_overview"][side].values()):
+        limits.append("部分耗时字段未知")
+    step = comparison["step_timing"]
+    if step.get("shape_only"):
+        limits.append("Step 按采集顺序配对")
+    if step.get("scoped_labels"):
+        limits.append("含采集窗或整段 Prof 标签")
+    if step and step["matching_rank_pairs"] < step["steps"]:
+        limits.append("配对的 rank 集合不一致或未知")
+    return limits

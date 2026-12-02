@@ -46,6 +46,7 @@ python3 scripts/analyzers/cli.py run <name> --inputs "<绝对路径 1>
 - `--inputs` 只收本机绝对路径；多个用换行分隔，或传 JSON 数组字符串。
 - `--out-dir` 可省略；省略时落到主检出的 `traces/evidence/<session_id>/tool-runs/<call_id>/`。
 - 两组数据比对时按 **A（基准）、B（对比）** 顺序传。
+- 工程师需要原有可视化或可转交的表格时，在 `run` 命令追加 `--report`。默认不渲染 HTML 或 Markdown。
 - 单个分析器也可直接跑：`python3 scripts/analyzers/<name>/run.py --inputs ... --out-dir ...`。
 - 输出统一转 UTF-8：Windows 的非 UTF-8 控制台代码页（如 cp1252）下中文摘要不会抛 UnicodeEncodeError。
 
@@ -76,7 +77,21 @@ python3 scripts/analyzers/cli.py run <name> --inputs "<绝对路径 1>
 | `result.json` | `status` / `summary` / `findings` / `missing` / `artifacts` / `analyzer_version` / `duration_ms` 等；iBMC 另带 `suppressed` / `observations` / `reconciled` |
 | `invocation.json` | 分析器、版本、输入、开关、Python、开始时间 |
 | `vendor.log` | 上游命令的 stdout/stderr（图、大段日志不进入上下文） |
-| 上游报告 | HTML、Markdown、JSON 或兼容性结果，路径登记在 `result.json` 的 `artifacts` |
+| `artifacts` | 详细统计、证据路径和按需生成的报告。路径从 `result.json` 取 |
+
+默认调用完成与报告渲染相同的取证和统计。Agent 从 `findings` 选取本轮所需事实，用 `evidence` 和 `artifacts` 定位详细 JSON。诊断规则的候选解释仍需结合现场证据复核。
+
+| 分析器 | 结构化结果 | `--report` 增加的产物 |
+|---|---|---|
+| `cluster-analysis` | `step_timing.json` 提供平均 Stage 最长组、组内最慢 rank 和卡间极差最大组。另有基础汇总、配对卡详情、泳道和定位 JSON | 交互式 Step × Rank 趋势和定位 HTML，配套 Markdown 与双卡工作簿 |
+| `cluster-compare` | `comparison.json` 记录配对 Step 的差值和覆盖、rank Stage 差、同名通信算子均值差和带宽读数。A 是基准，差值为 B − A | Rank 趋势、分组差异 HTML 与 Markdown |
+| `ibmc_analyzer` | 逐机 JSON 的 `utilization_series` 记录保留的功率、温度和利用率采样；多机有字段对照 | 逐机或多机 HTML，用于查看温度和功率随时间的走势 |
+| `cpu-host-performance` | `report_data.json` 中的 `metrics.ai_rankings` 包含进程与线程的运行时长和跨进程切入 Top 10。绑核交付仍单独产出 | 调度、频率和运行时走势 HTML |
+| `issue-analyzer` | 命中原文位置、时间桶、各模式涉及文件数，以及每个文件的前三个命中模式 | 可转交的日志清单、命中和聚合 Markdown |
+| `ascend-dump-analyzer` | 单份快照提供版本配套 JSON，多份快照另有字段差异 `diff.json` | 多份快照的字段对照 HTML |
+| `prof-compare` | `prof_compare.json` 含 Device kernel、Host self 耗时差、匹配范围和单次执行序列 | 便于转交的 Host 和 Device 对照 Markdown |
+
+`step_timing.json` 只比较同一组内有读数的 rank。只有一张卡时极差留空。整段 Prof 或采集窗按实际采集范围解释。混合口径保留各组数据，整体排名留空。双集群按同名 Step 对齐。编号完全不重叠时按采集顺序对齐。两侧 rank 覆盖不同时，差值仅描述各自观测样本。
 
 `suppressed` 是适配层从发现里移出的判定，每条带 `reason` 与原因说明，原始数值仍留在上游 JSON 产物里。它不属于 `findings`：读到它说明「这条判定未被采纳」，原因看 `reason`（缺证据，或上游按固定 8 卡判出的数量结论被适配层按机型预期重算），不是「这里有问题」。当前只有 `ibmc_analyzer` 用它：`npu_info` 缺失、读取失败、内容无法识别、只有表头或采集报错时，上游会把 NPU 在位判成数量 0（疑似丢卡），适配层改为未知并抑制该条；解析成功时按机型登记的预期卡数重新核对，未登记机型只报数量、不做丢卡判定，上游按固定 8 卡判出的数量结论不直接采用。
 

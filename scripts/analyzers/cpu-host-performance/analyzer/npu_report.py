@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 from hostbind.delivery import DESIGN_NAME, SCRIPT_NAME, RUN_COMMAND, design_text
 from hostbind.placement import A3_POLICY, EXPLICIT
+from .ai_rankings import top_ai_tasks
 from .environment_analysis import ENV_CATEGORIES
 from .npu_affinity import STATE_CN
 from .report_explanation import collection_actions_html
@@ -92,8 +93,7 @@ def _ai_rankings_html(data, table):
         parts.append('<p>%s</p>' % escape(note))
         for kind, label in (('processes', '按进程名称'), ('threads', '按线程名称')):
             parts.append('<h5>%s</h5>' % label)
-            rows = sorted((row for row in data[kind] if row[metric] > 0),
-                          key=lambda row: (-row[metric], row['name']))[:10]
+            rows = data['top'][metric][kind] if 'top' in data else top_ai_tasks(data, kind, metric)
             if not rows:
                 empty = '本次缺少可归属的 AI 运行时长。'
                 if not is_runtime:

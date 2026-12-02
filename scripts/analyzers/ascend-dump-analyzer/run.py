@@ -385,9 +385,12 @@ def _compare(paths: list[str], out_dir: Path, args) -> dict:
     output = out_dir / "diff.json"
     html = out_dir / "diff.html"
     output_before = file_signature(output)
-    html_before = file_signature(html)
+    html_before = file_signature(html) if args.report else None
+    cmd = [sys.executable, str(COMPARE), *paths, "--json", str(output)]
+    if args.report:
+        cmd += ["--html", str(html)]
     proc = run_process(
-        [sys.executable, str(COMPARE), *paths, "--json", str(output), "--html", str(html)],
+        cmd,
         cwd=TOOL_DIR,
         timeout=args.timeout,
         log_path=out_dir / "vendor.log",
@@ -464,11 +467,13 @@ def _compare(paths: list[str], out_dir: Path, args) -> dict:
     if skipped:
         text += f" 跳过 {len(skipped)} 个文件（见 missing）。"
     artifacts = [str(output)]
-    if is_fresh(html, html_before):
+    html_fresh = args.report and is_fresh(html, html_before)
+    if html_fresh:
         artifacts.append(str(html))
     artifacts.extend(compat_artifacts)
     missing = [f"跳过：{item}" for item in skipped] + compat_missing
-    if not is_fresh(html, html_before):
+    if args.report and not html_fresh:
+        status = "partial"
         missing.append("HTML 报告未生成，JSON 差异结果仍可用")
     return {
         "status": status,

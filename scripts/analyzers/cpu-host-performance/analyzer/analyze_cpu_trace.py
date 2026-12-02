@@ -46,7 +46,7 @@ else:  # 以包模块运行 (python -m analyzer)
     from .report import generate_reports
 
 
-def run_analysis(input_path, out_dir=None, quiet=False):
+def run_analysis(input_path, out_dir=None, quiet=False, render_report=True):
     """执行完整分析流程，返回 (diag, out_dir)。"""
     input_path = os.path.abspath(input_path)
     if not os.path.exists(input_path):
@@ -83,14 +83,15 @@ def run_analysis(input_path, out_dir=None, quiet=False):
         diag = diagnose(m)
 
         say("[4/4] 生成报告 ...")
-        html_path = generate_reports(m, diag, out_dir)
+        html_path = generate_reports(m, diag, out_dir, render_report=render_report)
         say("")
         say("Host 状态：%s" % diag["host_status"])
         p = diag.get("primary")
         say("核心问题：%s" % (p["title"] if p else "未发现明显问题"))
         say("")
         say("报告已生成：")
-        say("  HTML    : %s" % html_path)
+        if html_path is not None:
+            say("  HTML    : %s" % html_path)
         say("  JSON    : %s" % os.path.join(out_dir,"report_data.json"))
         say("  绑核脚本: %s" % os.path.join(out_dir,"cpu_binder_simple.py"))
         say("  现场配置: %s" % os.path.join(out_dir,"bind_design.json"))
@@ -114,9 +115,10 @@ def main(argv=None):
     ap.add_argument("-o", "--output-dir", default=None,
                     help="报告输出目录（默认：输入同目录下 cpu_analysis_时间戳/）")
     ap.add_argument("-q", "--quiet", action="store_true", help="静默模式，仅输出错误")
+    ap.add_argument("--no-report", action="store_true", help="只输出结构化数据和绑核交付文件")
     args = ap.parse_args(argv)
     try:
-        run_analysis(args.trace, args.output_dir, args.quiet)
+        run_analysis(args.trace, args.output_dir, args.quiet, render_report=not args.no_report)
         return 0
     except FileNotFoundError as e:
         print("错误：%s" % e, file=sys.stderr)

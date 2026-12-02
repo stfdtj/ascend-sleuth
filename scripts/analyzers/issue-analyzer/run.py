@@ -63,10 +63,18 @@ def analyze(inputs, out_dir: Path, args) -> dict:
     stats_before = file_signature(stats_json)
 
     problems = []
+    md_before = (
+        {path.with_suffix(".md"): file_signature(path.with_suffix(".md"))
+         for path in (manifest_json, hits_json, stats_json)}
+        if args.report else {}
+    )
+
+    def report_args(path):
+        return ["--md", str(path.with_suffix(".md"))] if args.report else []
 
     if dirs and len(dirs) == 1 and not files:
         proc = _run(
-            ["scan", "--dir", dirs[0], "--out", str(manifest_json), "--md", str(logs / "manifest.md")],
+            ["scan", "--dir", dirs[0], "--out", str(manifest_json), *report_args(manifest_json)],
             out_dir,
             args.timeout,
             "scan",
@@ -83,12 +91,12 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         extract_args += ["--dir", dirs[0]]
     if files:
         extract_args += ["--files", *files]
-    extract_args += ["--out", str(hits_json), "--md", str(logs / "hits.md")]
+    extract_args += ["--out", str(hits_json), *report_args(hits_json)]
     proc = _run(extract_args, out_dir, args.timeout, "extract")
     if proc.get("timed_out"):
         raise AnalyzerError("timeout", f"错误提取超过 {args.timeout}s", status="failed")
     fresh = is_fresh(hits_json, hits_before)
-    if proc.get("exit_code") not in (0, None) or not fresh:
+    if not fresh or (proc.get("exit_code") not in (0, None) and not args.report):
         raise AnalyzerError(
             "analyzer-failed",
             ("没有生成新的 hits.json（复用输出目录时不会沿用上一次结果）。" if not fresh else "")
@@ -98,9 +106,12 @@ def analyze(inputs, out_dir: Path, args) -> dict:
             status="failed",
         )
 
+    if args.report and proc.get("exit_code") not in (0, None):
+        problems.append("hits Markdown 生成失败，错误命中 JSON 已保留")
+
     if hits_json.is_file():
         proc = _run(
-            ["stats", "--hits", str(hits_json), "--out", str(stats_json), "--md", str(logs / "stats.md")],
+            ["stats", "--hits", str(hits_json), "--out", str(stats_json), *report_args(stats_json)],
             out_dir,
             args.timeout,
             "stats",
@@ -160,18 +171,14 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         summary += f" 命中最多：{top_files}。"
 
     artifacts = []
-    if is_fresh(hits_json, hits_before):
-        artifacts.append(str(hits_json))
-        if (logs / "hits.md").is_file():
-            artifacts.append(str(logs / "hits.md"))
-    if stats_json.is_file() and is_fresh(stats_json, stats_before):
-        artifacts.append(str(stats_json))
-        if (logs / "stats.md").is_file():
-            artifacts.append(str(logs / "stats.md"))
-    if manifest_json.is_file() and is_fresh(manifest_json, manifest_before):
-        artifacts.append(str(manifest_json))
-        if (logs / "manifest.md").is_file():
-            artifacts.append(str(logs / "manifest.md"))
+    for path, before in ((hits_json, hits_before), (stats_json, stats_before),
+                         (manifest_json, manifest_before)):
+        if not is_fresh(path, before):
+            continue
+        artifacts.append(str(path))
+        markdown = path.with_suffix(".md")
+        if args.report and is_fresh(markdown, md_before[markdown]):
+            artifacts.append(str(markdown))
     return {
         "status": status,
         "summary": clip(summary, 500),
