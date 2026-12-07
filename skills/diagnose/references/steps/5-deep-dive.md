@@ -53,7 +53,7 @@
 - **先看开关**：`python3 scripts/analyzers/cli.py status`。默认关闭；本轮需要且已安装但关闭时，把 `status` 给出的 `enable` 命令告诉工程师，同时继续用现有证据排查。工程师明确要求时再代为执行。
 - **只在需要时看**：数据形态对不上就不调；`enabled` 为假时整节跳过，诊断行为与没有它时一致。
 - **失败不重试**：非零退出读 `result.json` 的 `reason` 与 `data_needed`；因缺输入失败只问缺的那一项，同一输入不重跑。工具失败不能写成「没发现异常」。
-- **结果只取事实**：`findings` 是带证据的事实，`kind: candidate` 标未验证，`observations` / `suppressed` 不是根因。证据不足时按 `../collector-dispatch.md` 推荐现场采集器（只推荐，不执行）。
+- **结果只取事实**：`findings` 是带证据的事实，`kind: candidate` 标未验证，`observations` / `suppressed` 不是根因。证据不足时先按 `../collector-dispatch.md` 的「先判断要不要采」判断必要性，再决定推荐、跳过或延迟；需要交付时生成 ZIP 采集包（只推荐、只打包，不执行）。
 
 trace 复用 `run_check`，记 `check: analyzer_run`、`analyzer`、`analyzer_version`、`verdict`、`evidence`、`reason`（字段见 `../analyzer-dispatch.md` 的「trace 记什么」）。
 

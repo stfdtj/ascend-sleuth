@@ -262,9 +262,13 @@ gates:
     branches:
       - when: gap
         action: >-
-          先读同目录的 collector-dispatch.md，按证据缺口选采集器。
-          用 list 与 show 核查实际文件和依赖，打开脚本或说明确认参数与输出位置。
-          多文件采集器先 bundle。给工程师已核验的绝对路径和验证目标，再附可转发的现场命令、
+          先读同目录的 collector-dispatch.md 的「先判断要不要采」：缺的具体证据、已有材料能否满足、
+          是否会改变候选判断、有没有更便宜的替代、耗时与权限与业务影响。
+          默认用已有证据和轻量采集；全量 Profiling、长时间 Trace、大规模集群采集等高成本操作，
+          说明必要性并经工程师审核后才推荐；高风险或高成本采集必须提示工程师审核。
+          再按证据缺口选采集器，用 list 与 show 核查实际文件和依赖，打开脚本或说明确认参数与输出位置。
+          一个或多个采集器都用 bundle --context <brief.json> --zip 生成单个 ZIP；needs_confirmation 的项
+          不给可执行命令。给工程师 ZIP、采集器状态与回传目标，再附可转发的现场命令、
           执行环境、权限与影响、产物位置和回传要求。数据回来后按 consumer 或 verification 接续验证
         refs:
           - sleuth-collectors

@@ -60,6 +60,8 @@ user 事件无 `action`，不参与词表检查。**新增 action 时同步改 `
 
 **`background` 与 `fix` 分开记**：前者不依赖候选（未命中单同样要记），后者依赖候选（无候选即不适用）——两条合记会让"未命中单有没有读背景"这件事在数据上消失，而它是这条流程改动要检验的量。
 
+**现场采集决策另带两个字段**（`purpose: collect` 时）：`collector` 写采集器名或 `null`，`decision` 取 `recommended` / `skipped` / `deferred` / `needs_confirmation`。`reason` 写清推荐、跳过或延迟的依据；`skipped` / `deferred` 的 `outcome` 记 `skipped`，推荐与 `needs_confirmation` 记 `hit`。完整写法见 `collector-dispatch.md` 的「trace 记什么」，不另设 action 词表。
+
 `outcome` 三态（词表与 `scripts/trace_metrics.py` 的 `KNOWN_OUTCOMES` 一致）：
 
 - `hit`：查到并用于本次推理（`output` 记"用了哪个事实"，不是"读了整页"）；

@@ -116,5 +116,5 @@ python3 scripts/analyzers/cli.py run <分析器名> \
 ## 不做什么
 
 - 不在诊断里 `pip install`、`apt install` 或下载第三方脚本。
-- 不自动执行采集脚本、`cpu_trace_collect.sh`、`bind_cpu.sh`、`taskset` 或任何会改客户机器状态的命令。需要现场证据时按 `collector-dispatch.md` 推荐采集器，由工程师转客户执行。
+- 不自动执行采集脚本、`cpu_trace_collect.sh`、`bind_cpu.sh`、`taskset` 或任何会改客户机器状态的命令。需要现场证据时先按 `collector-dispatch.md` 判断必要性，再生成 ZIP 采集包，由工程师转客户执行。
 - 不把分析器输出直接当根因；不把报告文件内容整份读进上下文。

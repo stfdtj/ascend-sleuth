@@ -47,7 +47,7 @@
 
 三条纪律（只问一次 / 区分改谁 / 命令以客户环境为准 + 先排除采集副作用）见 `../reference-gaps.md` 的「三条纪律」。**采集面被消费时记 trace**：`{action: reference_lookup, ref_id, purpose: collect, outcome: hit|miss}`——采集面此前无 purpose 可记，等于零观测。精度 / 性能单无论如何留一条：给了采集指引记 `hit`，探询后对方已有数据（不需要采集面）记 `miss`。interrupt 单不记（本触发点不在该路径上）。
 
-需要工程师转交脚本或操作说明时，按 `../collector-dispatch.md` 选工具、核验交付文件和命令。写清客户回传哪些文件，以及候选的哪项检查能据此继续。已有材料够用时使用现有证据。
+需要工程师转交脚本或操作说明时，先按 `../collector-dispatch.md` 的「先判断要不要采」判断必要性：已有材料够用时使用现有证据，轻量采集够用时不上全量。需要转交时按缺口选工具，用 `bundle --context <brief.json> --zip` 生成单个 ZIP，写清客户回传哪些文件，以及候选的哪项检查能据此继续。
 
 trace 记：
 ```yaml
