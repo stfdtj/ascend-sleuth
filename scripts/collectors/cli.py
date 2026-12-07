@@ -29,7 +29,9 @@ sys.path.insert(0, str(HERE))
 from registry import COLLECTORS, UPSTREAM_COMMIT_FULL, UPSTREAM_URL, find, names  # noqa: E402
 
 SCHEMA_VERSION = 1
-PACKAGE_SCHEMA_VERSION = 2
+PACKAGE_SCHEMA_VERSION = 3
+AUDIT_SCHEMA_VERSION = 1
+AUDIT_FILE = "collector-audit.json"
 
 CONTEXT_REQUIRED = {
     "purpose": "本次采集目的",
@@ -39,7 +41,7 @@ CONTEXT_REQUIRED = {
 }
 CONTEXT_OPTIONAL_TEXT = ("environment", "time_window")
 DECISIONS = {"recommended", "skipped", "deferred", "needs_confirmation"}
-RESERVED_PACKAGE_PATHS = {"README.md", "collector.json"}
+RESERVED_PACKAGE_PATHS = {"README.md", "collector.json", AUDIT_FILE}
 
 
 def force_utf8() -> None:
@@ -225,6 +227,8 @@ def _sha256(path: Path) -> str:
 def _readme(item: dict) -> str:
     lines = [
         f"# {item['title']}",
+        "",
+        "交付校验：`collector.json` 记录文件 SHA-256 与来源，不需要修改。",
         "",
         "## 用途",
         "",
@@ -594,7 +598,7 @@ def _package_readme(context: dict, included: list[dict], excluded: list[dict]) -
         item = entry["item"]
         lines += [f"### `{item['name']}`", ""]
         lines += [f"- {value}" for value in item["outputs"]]
-        lines += ["", f"回传后核对：{item['verification']}", ""]
+        lines += [""]
     lines += ["请把上述结果发给请求采集的工程师，并注明执行节点、采集时间和时区。", ""]
     lines += [
         "## 10. 采集失败时",
@@ -631,48 +635,70 @@ def _package_readme(context: dict, included: list[dict], excluded: list[dict]) -
     return "\n".join(lines)
 
 
-def _package_manifest(
+def _customer_collector(entry: dict) -> dict:
+    item = entry["item"]
+    return {
+        "name": item["name"],
+        "title": item["title"],
+        "kind": item["kind"],
+        "version": UPSTREAM_COMMIT_FULL[:7],
+        "purpose": item["purpose"],
+        "entry": entry["entry_path"],
+        "command": entry["command"],
+        "status": entry["status"],
+        "missing": entry["missing"],
+        "cost": item.get("cost", "low"),
+        "approval_required": bool(item.get("approval_required", False)),
+        "requires": item.get("requires") or [],
+        "environments": item["environments"],
+        "privilege": item["privilege"],
+        "impact": item["impact"],
+        "duration": item["duration"],
+        "disk": item.get("disk", ""),
+        "outputs": item["outputs"],
+        "steps": item.get("steps") or [],
+        "files": [
+            {
+                "path": file_entry["path"],
+                "target": file_entry["target"],
+                "sha256": file_entry["sha256"],
+                "bytes": file_entry["bytes"],
+                "source": file_entry["source"],
+            }
+            for file_entry in entry["files"]
+        ],
+    }
+
+
+def _audit_collector(entry: dict) -> dict:
+    item = entry["item"]
+    collector = _customer_collector(entry)
+    collector.update(
+        {
+            "consumer": item.get("consumer"),
+            "verification": item["verification"],
+            "notes": item.get("notes") or [],
+            "sensitive": item["sensitive"],
+            "justification": entry.get("justification"),
+            "approval": entry.get("approval"),
+            "files": [
+                {**file_entry, "source_absolute": str(REPO / file_entry["source"])}
+                for file_entry in entry["files"]
+            ],
+        }
+    )
+    return collector
+
+
+def _customer_manifest(
     package_name: str,
     context: dict,
     included: list[dict],
-    excluded: list[dict],
     multi: bool,
     zip_name: str | None,
-    warnings: list[str],
+    generated_at: str,
 ) -> dict:
-    collectors = []
-    for entry in included:
-        item = entry["item"]
-        collectors.append(
-            {
-                "name": item["name"],
-                "title": item["title"],
-                "kind": item["kind"],
-                "version": UPSTREAM_COMMIT_FULL[:7],
-                "purpose": item["purpose"],
-                "entry": entry["entry_path"],
-                "command": entry["command"],
-                "status": entry["status"],
-                "missing": entry["missing"],
-                "cost": item.get("cost", "low"),
-                "approval_required": bool(item.get("approval_required", False)),
-                "requires": item.get("requires") or [],
-                "environments": item["environments"],
-                "privilege": item["privilege"],
-                "impact": item["impact"],
-                "duration": item["duration"],
-                "disk": item.get("disk", ""),
-                "outputs": item["outputs"],
-                "sensitive": item["sensitive"],
-                "consumer": item.get("consumer"),
-                "verification": item["verification"],
-                "steps": item.get("steps") or [],
-                "notes": item.get("notes") or [],
-                "justification": entry.get("justification"),
-                "approval": entry.get("approval"),
-                "files": entry["files"],
-            }
-        )
+    collectors = [_customer_collector(entry) for entry in included]
     manifest = {
         "schema_version": PACKAGE_SCHEMA_VERSION,
         "name": package_name,
@@ -680,10 +706,8 @@ def _package_manifest(
             "name": package_name,
             "layout": "collectors/<name>" if multi else "flat",
             "collectors": [entry["item"]["name"] for entry in included],
-            "excluded": excluded,
-            "decisions": context.get("decisions") or [],
             "zip": zip_name,
-            "generated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            "generated_at": generated_at,
         },
         "context": _context_manifest(context),
         "collectors": collectors,
@@ -692,9 +716,7 @@ def _package_manifest(
             "repository": UPSTREAM_URL,
             "commit": UPSTREAM_COMMIT_FULL,
             "license": "none-declared",
-            "authorization": "作者口头授权迁入与再分发；尚无书面许可记录",
         },
-        "warnings": warnings,
     }
     manifest["upstream"] = manifest["provenance"]
     if len(collectors) == 1:
@@ -705,6 +727,9 @@ def _package_manifest(
             "kind",
             "purpose",
             "command",
+            "status",
+            "missing",
+            "entry",
             "environments",
             "privilege",
             "impact",
@@ -713,14 +738,53 @@ def _package_manifest(
             "cost",
             "approval_required",
             "outputs",
-            "sensitive",
-            "consumer",
-            "verification",
             "steps",
-            "notes",
             "files",
         ):
             manifest[key] = one.get(key)
+    return manifest
+
+
+def _audit_manifest(
+    package_name: str,
+    context: dict,
+    included: list[dict],
+    excluded: list[dict],
+    multi: bool,
+    zip_name: str | None,
+    warnings: list[str],
+    out_dir: Path,
+    zip_path: Path | None,
+    generated_at: str,
+) -> dict:
+    collectors = [_audit_collector(entry) for entry in included]
+    manifest = {
+        "schema_version": AUDIT_SCHEMA_VERSION,
+        "package": {
+            "name": package_name,
+            "layout": "collectors/<name>" if multi else "flat",
+            "collectors": [entry["item"]["name"] for entry in included],
+            "excluded": excluded,
+            "decisions": context.get("decisions") or [],
+            "warnings": warnings,
+            "zip": zip_name if zip_path else None,
+            "generated_at": generated_at,
+            "bundle_dir": str(out_dir),
+        },
+        "context": {key: value for key, value in context.items()},
+        "collectors": collectors,
+        "files": [file_entry for collector in collectors for file_entry in collector["files"]],
+        "provenance": {
+            "repository": UPSTREAM_URL,
+            "commit": UPSTREAM_COMMIT_FULL,
+            "license": "none-declared",
+            "authorization": "作者口头授权迁入与再分发；尚无书面许可记录",
+        },
+        "bundle_dir": str(out_dir),
+        "zip": str(zip_path) if zip_path else None,
+        "generated_at": generated_at,
+    }
+    manifest["upstream"] = manifest["provenance"]
     return manifest
 
 
@@ -830,11 +894,14 @@ def _build_package(
     for record in excluded:
         warnings.append(f"`{record['collector']}` 未打包：{record['reason']}")
 
+    generated_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     readme_path = out_dir / "README.md"
     _write_text(readme_path, _package_readme(context, included, excluded))
-    manifest = _package_manifest(package_name, context, included, excluded, multi, zip_name if zip_enabled else None, warnings)
+    customer_manifest = _customer_manifest(
+        package_name, context, included, multi, zip_name if zip_enabled else None, generated_at
+    )
     manifest_path = out_dir / "collector.json"
-    _write_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
+    _write_text(manifest_path, json.dumps(customer_manifest, ensure_ascii=False, indent=2))
 
     zip_path = None
     if zip_enabled:
@@ -843,6 +910,21 @@ def _build_package(
             path for path in out_dir.rglob("*") if path.is_file() and path != zip_path
         )
         _write_zip(zip_path, out_dir, files)
+
+    audit_manifest = _audit_manifest(
+        package_name,
+        context,
+        included,
+        excluded,
+        multi,
+        zip_name if zip_enabled else None,
+        warnings,
+        out_dir,
+        zip_path,
+        generated_at,
+    )
+    audit_path = out_dir / AUDIT_FILE
+    _write_text(audit_path, json.dumps(audit_manifest, ensure_ascii=False, indent=2))
 
     delivery_files = []
     if zip_path is not None:
@@ -857,6 +939,9 @@ def _build_package(
             for entry in included
             for file_entry in entry["files"]
         ]
+        delivery_files.append(
+            {"path": "collector.json", "absolute_path": str(manifest_path), "kind": "manifest"}
+        )
         delivery_files.append(
             {"path": "README.md", "absolute_path": str(readme_path), "kind": "readme"}
         )
@@ -875,7 +960,7 @@ def _build_package(
             for file_entry in entry["files"]
         ],
         "delivery_files": delivery_files,
-        "internal_manifest": str(manifest_path),
+        "internal_audit": str(audit_path),
         "collectors": [
             {
                 "name": entry["item"]["name"],
@@ -987,16 +1072,18 @@ def cmd_bundle(args: argparse.Namespace) -> int:
                     target.chmod(0o755)
                 except OSError:
                     pass
-            files.append(
-                {
-                    "path": target_rel,
-                    "sha256": _sha256(target),
-                    "source": file_entry["source"],
-                }
-            )
+            record = {
+                "path": target_rel,
+                "target": target_rel,
+                "sha256": _sha256(target),
+                "bytes": target.stat().st_size,
+                "source": file_entry["source"],
+            }
+            files.append(record)
+        generated_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         readme_path = out_dir / "README.md"
         readme_path.write_text(payload["customer_instructions"], encoding="utf-8")
-        manifest = {
+        customer_manifest = {
             "schema_version": SCHEMA_VERSION,
             "name": item["name"],
             "title": item["title"],
@@ -1011,37 +1098,80 @@ def cmd_bundle(args: argparse.Namespace) -> int:
             "cost": item.get("cost", "low"),
             "approval_required": bool(item.get("approval_required", False)),
             "outputs": item["outputs"],
-            "sensitive": item["sensitive"],
-            "consumer": item.get("consumer"),
-            "verification": item["verification"],
             "steps": item.get("steps") or [],
-            "notes": item.get("notes") or [],
             "files": files,
             "upstream": {
                 "repository": UPSTREAM_URL,
                 "commit": UPSTREAM_COMMIT_FULL,
                 "license": "none-declared",
-                "authorization": "作者口头授权迁入与再分发；尚无书面许可记录",
             },
-            "generated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            "generated_at": generated_at,
         }
         manifest_path = out_dir / "collector.json"
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        manifest_path.write_text(
+            json.dumps(customer_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        legacy_entry = {
+            "item": item,
+            "files": files,
+            "entry_path": item.get("entry"),
+            "command": _command(item, item["entry"]) if item.get("entry") else None,
+            "status": "ready",
+            "missing": [],
+            "justification": None,
+            "approval": None,
+        }
+        audit_collectors = [_audit_collector(legacy_entry)]
+        audit_manifest = {
+            "schema_version": AUDIT_SCHEMA_VERSION,
+            "package": {
+                "name": item["name"],
+                "layout": "flat",
+                "collectors": [item["name"]],
+                "excluded": [],
+                "decisions": [],
+                "warnings": [],
+                "zip": None,
+                "generated_at": generated_at,
+                "bundle_dir": str(out_dir),
+            },
+            "context": {},
+            "collectors": audit_collectors,
+            "files": audit_collectors[0]["files"],
+            "provenance": {
+                "repository": UPSTREAM_URL,
+                "commit": UPSTREAM_COMMIT_FULL,
+                "license": "none-declared",
+                "authorization": "作者口头授权迁入与再分发；尚无书面许可记录",
+            },
+            "bundle_dir": str(out_dir),
+            "zip": None,
+            "generated_at": generated_at,
+        }
+        audit_manifest["upstream"] = audit_manifest["provenance"]
+        audit_path = out_dir / AUDIT_FILE
+        audit_path.write_text(
+            json.dumps(audit_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         delivery_files = [
             {"path": name, "absolute_path": str(out_dir / name)}
-            for name in [*(file_entry["path"] for file_entry in files), readme_path.name]
+            for name in [
+                *(file_entry["path"] for file_entry in files),
+                manifest_path.name,
+                readme_path.name,
+            ]
         ]
         if args.json:
             print(json.dumps({
                 "bundle_dir": str(out_dir), "files": files, "delivery_files": delivery_files,
-                "internal_manifest": str(manifest_path),
+                "internal_audit": str(audit_path),
             }, ensure_ascii=False, indent=2))
         else:
             print(f"采集包：{out_dir}")
             print("发给客户（保留子目录）：")
             for file_entry in delivery_files:
                 print(f"  - {file_entry['path']} ← {file_entry['absolute_path']}")
-            print(f"内部校验清单：{manifest_path}")
+            print(f"内部审计：{audit_path}")
             print(f"BUNDLE_DIR={out_dir}")
         return 0
 
@@ -1066,7 +1196,7 @@ def cmd_bundle(args: argparse.Namespace) -> int:
         print("交付文件（保留子目录）：")
         for file_entry in result["delivery_files"]:
             print(f"  - {file_entry['path']} ← {file_entry['absolute_path']}")
-    print(f"内部校验清单：{result['internal_manifest']}")
+    print(f"内部审计：{result['internal_audit']}")
     if result["needs_confirmation"]:
         print("待确认，先不要执行：" + "、".join(result["needs_confirmation"]))
     return 0

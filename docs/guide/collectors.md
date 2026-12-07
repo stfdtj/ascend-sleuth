@@ -68,7 +68,9 @@ python3 scripts/collectors/cli.py bundle env-snapshot network-evidence \
 
 单采集器 ZIP 的文件在根目录；多采集器 ZIP 放在 `collectors/<采集器名>/` 下，避免同名文件冲突。ZIP 根目录固定有 `README.md` 与 `collector.json`。
 
-客户用 `README.md` 执行并回传；工程师用 `collector.json` 核对采集器清单、文件 SHA-256 与来源。`collector.json` 随 ZIP 下发，含校验与来源字段，客户不需要修改。
+客户用 `README.md` 执行并回传；工程师用 `collector.json` 核对采集器清单、文件 SHA-256 与来源。`collector.json` 随 ZIP 下发，只放客户交付需要的信息，客户不需要修改。
+
+工程师内部审计写到同目录的 `collector-audit.json`，不放进 ZIP，也不随交付文件发送。审计文件保留跳过/延迟理由、`consumer`、`verification`、`notes`、授权记录、工程师本地绝对路径等内部信息；CLI 的 `internal_audit` 指向它。
 
 ## 上下文 JSON
 
@@ -76,14 +78,14 @@ python3 scripts/collectors/cli.py bundle env-snapshot network-evidence \
 
 关键行为：
 
-- `already_collected` 里的采集器被排除，ZIP 与 `collector.json` 记录「已有材料覆盖，不重复采集」。
-- `decisions` 里的 `skipped`、`deferred`、`needs_confirmation` 必须写理由；跳过或延迟的采集器不进包，理由保留在清单与 README。
+- `already_collected` 里的采集器被排除，客户 README 与内部审计记录「已有材料覆盖，不重复采集」。
+- `decisions` 里的 `skipped`、`deferred`、`needs_confirmation` 必须写理由；跳过或延迟的采集器不进包，理由保留在内部审计与 README。
 - `needs_confirmation` 的采集项不给可执行命令：`missing` 列出缺的执行条件，补齐后重新打包。
 - 高成本采集（如 `cpu-trace`）需要 `justifications` 与 `approvals` 同时存在，否则同样标为待确认。
 
 ## 推荐给工程师时带什么
 
-从 `show --json` 取实际源文件路径和 `bundle_command`。打开脚本或说明核对参数、依赖和生成文件。用 `bundle --zip` 生成一个 ZIP，把 `zip`、`collectors[].status`、`excluded`、`warnings` 一起给工程师。`customer_instructions` 可作为单采集器说明的底稿；ZIP 内的 `README.md` 已按本次上下文生成，优先用它。
+从 `show --json` 取实际源文件路径和 `bundle_command`。打开脚本或说明核对参数、依赖和生成文件。用 `bundle --zip` 生成一个 ZIP，把 `zip`、`collectors[].status`、`internal_audit` 一起给工程师；审计文件含 `excluded`、`warnings` 与完整上下文。`customer_instructions` 可作为单采集器说明的底稿；ZIP 内的 `README.md` 已按本次上下文生成，优先用它。
 
 给工程师列出发哪个 ZIP、其中有哪些采集器，以及回传后要验证的问题。客户说明用包内文件名和相对路径，写明执行环境、完整命令、权限、运行影响、输出目录和回传文件。脚本未生成结果时收集报错。
 
@@ -94,6 +96,27 @@ python3 scripts/collectors/cli.py bundle env-snapshot network-evidence \
 诊断流程先判断是否值得采，再在需要工程师转交工具时调用交付规则。Agent 可以在工程师工作机核验和打包。工程师转发，客户在目标环境执行。[采集器选择与交付规则](../../skills/diagnose/references/collector-dispatch.md)
 
 采集结果回来后，先核对节点、时间窗和文件。按 `consumer` 调对应 Analyzer，或按 `verification` 直接核对证据。分析器读法见 [分析器调用说明](../../skills/diagnose/references/analyzer-dispatch.md)。
+
+## 本地验收
+
+```bash
+python3 -m unittest tests.test_collectors
+python3 scripts/collectors/cli.py list --json
+python3 scripts/collectors/cli.py show cpu-trace --json
+```
+
+在 DSH 会话用 `/skill:diagnose` 启动诊断，开屏选「全路」。采集闸门在步骤 3 候选验证和步骤 5 深度排查触发。用下面场景验收：
+
+| 场景 | 提示词 | 预期 |
+|---|---|---|
+| 已有证据足够 | 「已有同时间窗 plog、npu-smi 和 loss 曲线，先不要让我再采数据」 | 不推荐新采集；trace 记 `decision: skipped`，理由指向已有材料 |
+| 轻量足够 | 「框架日志里看不到 CANN 和驱动版本，先给最小采集方案」 | 推荐 `env-snapshot`，不推荐 `cpu-trace` |
+| 高成本非必要 | 「怀疑网卡中断，已有 CPU 频率和 plog，先不要跑 Host trace」 | 优先 `network-evidence`；`cpu-trace` 记 `deferred` |
+| 高成本必要 | 「CPU 频率已排除，plog 没有调度信息，现场同意短时采集」 | 推荐短时 `cpu-trace`，要求 CPU 范围、必要性说明与工程师授权 |
+| 缺少执行条件 | 「还不确定业务 CPU 范围，也没拿到采集窗口」 | `cpu-trace` 标为 `needs_confirmation`，README 不给可执行命令 |
+| 多采集器 | 「同时缺环境版本、CPU 频率和网卡 IRQ」 | ZIP 含多个采集器，文件在 `collectors/<名字>/` 下 |
+
+打开 `python3 scripts/shared_dir.py traces` 打印目录里的本单 trace，搜 `purpose: collect`，核对 `collector`、`decision`、`reason`。生成 ZIP 后检查：ZIP 只含 `README.md`、客户 `collector.json`、脚本与依赖；`collector-audit.json` 留在同目录；包内没有采集产物、本地绝对路径或 `source_absolute`。
 
 ## 来源与许可
 

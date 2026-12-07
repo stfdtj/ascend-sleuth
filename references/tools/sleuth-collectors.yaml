@@ -44,7 +44,7 @@ content:
     - "`outputs` 列出回传文件。`consumer` 给出后续分析器，`verification` 给出拿到证据后要核对什么。"
     - "`customer_instructions` 可作单采集器客户说明底稿；ZIP 内的 `README.md` 已按本次上下文生成，优先用它。"
     - "`sensitive`：分享前要复核的敏感信息；脚本的脱敏不是分享许可"
-    - "`zip` 是发给客户的单个文件；`collectors[].status` 为 `needs_confirmation` 时不给可执行命令。`excluded` 记录跳过或延迟的采集器与理由。`internal_manifest` 给工程师核对来源与哈希。"
+    - "`zip` 是发给客户的单个文件；`collectors[].status` 为 `needs_confirmation` 时不给可执行命令。`excluded` 记录跳过或延迟的采集器与理由。`internal_audit` 是工程师内部审计（含 `consumer`、`verification`、`notes`、授权记录与本地绝对路径），不进 ZIP；客户包内 `collector.json` 只留清单、版本、命令、SHA-256 与来源。"
   pitfalls:
     - "**先判断要不要采**：缺哪项证据、已有材料能否满足、会不会改变候选判断、有没有更便宜的替代、耗时与权限与业务影响；答不出就不推荐"
     - "**轻量优先**：只要版本用 `env-snapshot`，不跑 `cpu-trace`；只判 Host 调度用短时 `--minimal --duration 5` 并指定 CPU，不上全量跟踪"
@@ -53,6 +53,6 @@ content:
     - "**不重复采集**：已有日志/采集包能回答的问题不要重复采集；先按 `sleuth-analyzers` 分析已有数据。上下文里的 `already_collected` 会被 `bundle` 直接排除"
     - "**影响面要写明**：`cpu-trace` 需要 root 且会短时开启 ftrace，必须写明现场授权与窗口；`network-evidence`、`cpu-power-audit`、`env-snapshot` 默认只读"
     - "**不上传、不联网**：`env-snapshot` 应保留 `--no-probes`；任何采集器都不访问公网、不自动回传。`bundle` 只复制文件与压缩，不执行采集"
-    - "**ZIP 只带需要的文件**：按采集器清单复制脚本与依赖，不把无关脚本、内部日志、工程师本地绝对路径或敏感信息打进包"
+    - "**客户包与内部审计分开**：ZIP 内只放 `README.md`、客户 `collector.json` 与脚本依赖；`collector-audit.json` 留在工程师侧，不随 ZIP 发送，也不放内部日志、本地绝对路径或敏感信息"
     - "**没有对应采集器时如实说缺什么**：不要临时手写采集脚本，也不要用其他时间窗的数据顶替"
     - "**采集成功不等于诊断成立**：结果仍交给 Analyzer 提取事实，根因、fix、severity 由诊断 agent 判"

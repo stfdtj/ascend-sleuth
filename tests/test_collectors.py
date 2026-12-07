@@ -211,25 +211,40 @@ class BundleTests(CollectorTestBase):
         self.assertEqual(customer, show["customer_instructions"])
         self.assertIn("snapshot-<host>.json", customer)
         self.assertNotIn("ascend-dump-analyzer", customer)
-        self.assertEqual(manifest["consumer"], "ascend-dump-analyzer")
+        audit = json.loads((out / "collector-audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["collectors"][0]["consumer"], "ascend-dump-analyzer")
+        self.assertNotIn("consumer", manifest)
+        self.assertIn("authorization", audit["provenance"])
+        self.assertNotIn("authorization", manifest["upstream"])
+        self.assertEqual(audit["context"], {})
+        self.assertEqual(audit["package"]["excluded"], [])
+        self.assertEqual(audit["package"]["decisions"], [])
+        self.assertEqual(audit["package"]["warnings"], [])
 
     def test_network_bundle_keeps_import_layout(self):
         out = self.tmp / "bundles" / "network with spaces"
         proc = run_cli(["bundle", "network-evidence", "--out-dir", str(out), "--json"])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         bundle = json.loads(proc.stdout)
-        expected = {"scripts/collect_network_evidence.py", "hostbind/__init__.py", "hostbind/network.py", "README.md"}
+        expected = {
+            "scripts/collect_network_evidence.py",
+            "hostbind/__init__.py",
+            "hostbind/network.py",
+            "collector.json",
+            "README.md",
+        }
         self.assertEqual({item["path"] for item in bundle["delivery_files"]}, expected)
         for item in bundle["delivery_files"]:
             path = Path(item["absolute_path"])
             self.assertEqual(path, out / item["path"])
             self.assertTrue(path.is_file())
-        self.assertEqual(Path(bundle["internal_manifest"]), out / "collector.json")
+        self.assertEqual(Path(bundle["internal_audit"]), out / "collector-audit.json")
         customer = (out / "README.md").read_text(encoding="utf-8")
         self.assertIn("sudo python3 scripts/collect_network_evidence.py --interval 10 --output network-window.json", customer)
         self.assertIn("hostbind/network.py", customer)
         self.assertNotIn(str(out), customer)
-        self.assertNotIn("collector.json", customer)
+        self.assertIn("collector.json", customer)
+        self.assertNotIn("collector-audit.json", customer)
         self.assertTrue((out / "scripts" / "collect_network_evidence.py").is_file())
         self.assertTrue((out / "hostbind" / "network.py").is_file())
         code = "import sys; sys.path.insert(0, 'scripts'); import hostbind.network; print('ok')"
@@ -317,11 +332,16 @@ class PackageTests(CollectorTestBase):
         root = self.extract_package("multi", zip_path)
         self.assertTrue((root / "README.md").is_file())
         manifest = self.read_manifest(root)
-        self.assertEqual(manifest["schema_version"], 2)
+        self.assertEqual(manifest["schema_version"], 3)
         self.assertEqual(
             [collector["name"] for collector in manifest["collectors"]],
             ["env-snapshot", "network-evidence", "cpu-power-audit"],
         )
+        audit = json.loads((out / "collector-audit.json").read_text(encoding="utf-8"))
+        with zipfile.ZipFile(zip_path) as archive:
+            self.assertNotIn("collector-audit.json", archive.namelist())
+        self.assertEqual(Path(payload["internal_audit"]), out / "collector-audit.json")
+        self.assertTrue(audit["collectors"][0]["files"][0]["source_absolute"])
         for collector in manifest["collectors"]:
             for file_entry in collector["files"]:
                 path = root / file_entry["path"]
@@ -415,6 +435,86 @@ class PackageTests(CollectorTestBase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("没有可打包的采集器", proc.stderr)
+
+    def test_customer_manifest_and_audit_are_separated(self):
+        context = self.base_context(
+            params={"cpu-trace": {"cpu_list": "0-7,16"}},
+            justifications={"cpu-trace": "只有 Host 调度证据能区分抢占与算子耗时"},
+            approvals={"cpu-trace": "工程师已确认采集窗口与 root 权限"},
+            decisions=[{"collector": "ascend-logs", "decision": "skipped", "reason": "已有同时间窗日志"}],
+        )
+        _, payload = self.package_zip(
+            "separated", ["env-snapshot", "cpu-trace", "ascend-logs"], context
+        )
+        out = Path(payload["bundle_dir"])
+        root = self.extract_package("separated", Path(payload["zip"]))
+        customer = self.read_manifest(root)
+        audit = json.loads((out / "collector-audit.json").read_text(encoding="utf-8"))
+        with zipfile.ZipFile(Path(payload["zip"])) as archive:
+            self.assertNotIn("collector-audit.json", archive.namelist())
+        self.assertEqual(Path(payload["internal_audit"]), out / "collector-audit.json")
+        self.assertNotIn("warnings", customer)
+        self.assertNotIn("excluded", customer["package"])
+        self.assertNotIn("decisions", customer["package"])
+        self.assertNotIn("authorization", customer["provenance"])
+        for collector in customer["collectors"]:
+            for key in ("consumer", "verification", "notes", "sensitive", "justification", "approval"):
+                self.assertNotIn(key, collector)
+            for file_entry in collector["files"]:
+                self.assertNotIn("source_absolute", file_entry)
+        self.assertEqual(
+            [decision["collector"] for decision in audit["package"]["decisions"]], ["ascend-logs"]
+        )
+        self.assertIn("已有同时间窗日志", audit["package"]["warnings"][-1])
+        self.assertEqual(
+            audit["context"]["justifications"]["cpu-trace"],
+            "只有 Host 调度证据能区分抢占与算子耗时",
+        )
+        self.assertTrue(audit["collectors"][0]["files"][0]["source_absolute"])
+        self.assertIn("authorization", audit["provenance"])
+        self.assertEqual(audit["collectors"][0]["consumer"], "ascend-dump-analyzer")
+        by_name = {collector["name"]: collector for collector in audit["collectors"]}
+        self.assertTrue(by_name["env-snapshot"]["verification"])
+        self.assertTrue(by_name["env-snapshot"]["notes"])
+        self.assertTrue(by_name["env-snapshot"]["sensitive"])
+        self.assertEqual(
+            by_name["cpu-trace"]["justification"], "只有 Host 调度证据能区分抢占与算子耗时"
+        )
+        self.assertEqual(by_name["cpu-trace"]["approval"], "工程师已确认采集窗口与 root 权限")
+        self.assertEqual(
+            [item["collector"] for item in audit["package"]["excluded"]], ["ascend-logs"]
+        )
+        self.assertNotIn("回传后核对", (root / "README.md").read_text(encoding="utf-8"))
+
+    def test_context_without_zip_separates_delivery_and_audit(self):
+        context = self.base_context()
+        out = self.tmp / "packages" / "no-zip"
+        ctx = self.write_context("no-zip", context)
+        proc = run_cli(
+            [
+                "bundle",
+                "env-snapshot",
+                "network-evidence",
+                "--out-dir",
+                str(out),
+                "--context",
+                str(ctx),
+                "--json",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertIsNone(payload["zip"])
+        delivery = {item["path"] for item in payload["delivery_files"]}
+        self.assertIn("collector.json", delivery)
+        self.assertIn("README.md", delivery)
+        self.assertNotIn("collector-audit.json", delivery)
+        customer = json.loads((out / "collector.json").read_text(encoding="utf-8"))
+        audit = json.loads((out / "collector-audit.json").read_text(encoding="utf-8"))
+        self.assertNotIn("consumer", customer["collectors"][0])
+        self.assertEqual(audit["collectors"][0]["consumer"], "ascend-dump-analyzer")
+        self.assertEqual(Path(payload["internal_audit"]), out / "collector-audit.json")
+        self.assertTrue((out / "collector-audit.json").is_file())
 
     def test_decisions_skip_and_defer_are_recorded(self):
         context = self.base_context(
