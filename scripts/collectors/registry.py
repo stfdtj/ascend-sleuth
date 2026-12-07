@@ -21,6 +21,25 @@ COLLECTORS = [
             "环境变量、指定进程启动环境、rank table、hccn_tool 链路/VNIC/TLS/光模块读数"
             "与权重哈希，输出一份 JSON 快照。"
         ),
+        "customer_summary": "采集服务器的系统、驱动、CANN 版本、NPU 设备与环境变量，生成一份 JSON 快照。",
+        "customer_command": (
+            "python3 {script} --filter --no-probes "
+            "-o {output_dir}/snapshot-$(hostname).json"
+        ),
+        "param_help": {
+            "--filter": "只保留与昇腾、框架、分布式、路径和绑核相关的环境变量，减少无关内容。",
+            "--no-probes": "跳过 ping 等主动网络探测；本指南默认保留，避免影响业务。",
+            "-o": "输出 JSON 文件路径；按本指南给出的路径执行即可，不需要修改。",
+        },
+        "result_globs": ["snapshot-*.json"],
+        "required_result_globs": ["snapshot-*.json"],
+        "env_checks": [
+            {"command": "uname -s", "expect": "Linux", "on_fail": "本采集器只支持 Linux；停止并联系工程师。"},
+            {"command": "python3 --version", "expect": "Python 3.8 或更高", "on_fail": "安装 Python 3.8 或更高版本，或联系工程师。"},
+            {"command": "command -v npu-smi || echo '未找到 npu-smi（NPU 项可能为空，请在回传说明中注明）'", "expect": "能找到 npu-smi，或按提示记录缺失", "on_fail": "记录缺失原因，继续采集系统与 CANN 版本；不要伪造 NPU 数据。"},
+            {"command": "df -h .", "expect": "当前目录至少剩余 100 MB", "on_fail": "清理空间或换到有空间的可写目录，再重新开始。"},
+        ],
+        "terms": ["宿主机"],
         "entry": "msprechecker_dump.py",
         "files": [
             {
@@ -43,7 +62,9 @@ COLLECTORS = [
             "跳过 ICMP / TCP / NPU ping 等主动探测；不带该参数时脚本会做网络连通性探测。"
         ),
         "duration": "通常 5–60 秒；加 --weight-dir 计算权重 SHA-256 时随权重体积增长。",
+        "customer_duration": "通常 5–60 秒。",
         "disk": "输出 JSON 通常几 MB；带 --weight-dir 时按权重体积另计。",
+        "customer_disk": "输出 JSON 通常几 MB。",
         "cost": "low",
         "approval_required": False,
         "outputs": ["snapshot-<host>.json"],
@@ -70,6 +91,33 @@ COLLECTORS = [
             "采集 Host 侧 ftrace（调度、中断、软中断、频率等）、系统快照、NUMA/NPU 拓扑、"
             "进程与线程快照，可选附带内嵌的环境 dump；用于判断 Host/CPU 是否拖慢 NPU。"
         ),
+        "customer_summary": "采集指定 CPU 上的调度切换、频率和系统快照，输出 Host 侧 CPU 运行数据。",
+        "customer_command": (
+            "if [ \"$(id -u)\" -eq 0 ]; then "
+            "bash {script} --minimal --no-hostbound --no-ascend-dump "
+            "--duration 5 --buffer-size 1024 --cpu-list '<业务CPU列表>' -o {output_dir}; "
+            "else sudo bash {script} --minimal --no-hostbound --no-ascend-dump "
+            "--duration 5 --buffer-size 1024 --cpu-list '<业务CPU列表>' -o {output_dir}; fi"
+        ),
+        "param_help": {
+            "--minimal": "只保留本轮需要的调度与频率事件，降低开销。",
+            "--no-hostbound": "关闭 Host 侧绑定与进程明细采集，降低开销；本指南使用。",
+            "--no-ascend-dump": "不附带环境快照，避免与单独的环境采集器重复；本指南使用。",
+            "--duration": "采样秒数；本指南为 5 秒，按获批窗口执行。",
+            "--buffer-size": "每个 CPU 的内核缓冲区大小，单位 KB；本指南为 1024。",
+            "--cpu-list": "业务逻辑 CPU 编号或范围，例如 0-7,16；必须按工程师确认的范围填写。",
+            "-o": "输出目录；本指南写到 collector-results/cpu-trace/。",
+        },
+        "result_globs": ["cpu_trace_*.tar.gz"],
+        "required_result_globs": ["cpu_trace_*.tar.gz"],
+        "env_checks": [
+            {"command": "uname -s", "expect": "Linux", "on_fail": "本采集器只支持 Linux 宿主机；停止并联系工程师。"},
+            {"command": "if [ \"$(id -u)\" -eq 0 ] || command -v sudo >/dev/null; then echo root-or-sudo; else echo '需要 root 或 sudo'; false; fi", "expect": "输出 root-or-sudo", "on_fail": "需要 root 或可用的 sudo；按现场审批流程补权限，不要绕过。"},
+            {"command": "test -d /sys/kernel/tracing || test -d /sys/kernel/debug/tracing", "expect": "返回 0", "on_fail": "宿主机没有可用的 ftrace；停止并联系工程师。"},
+            {"command": "command -v bash awk tar gzip", "expect": "四个命令都能找到", "on_fail": "缺少依赖；停止并联系工程师。"},
+            {"command": "df -h .", "expect": "至少剩余 1 GB（192 CPU 时缓冲区约 192 MiB）", "on_fail": "清理空间或换到有空间的可写目录，再重新开始。"},
+        ],
+        "terms": ["宿主机", "root 权限", "逻辑 CPU 编号", "ftrace"],
         "entry": "cpu_trace_collect.sh",
         "files": [
             {
@@ -121,6 +169,26 @@ COLLECTORS = [
             "在同一个时间窗内读取两次 /proc 与 /sys 计数器，采集网卡到 PCI/NUMA 的归属、"
             "MSI 中断、requested/effective affinity、队列与 RPS/XPS、ethtool 与 irqbalance 状态。"
         ),
+        "customer_summary": "读取网卡、中断和队列状态，输出网络中断分布数据。",
+        "customer_command": (
+            "if [ \"$(id -u)\" -eq 0 ]; then "
+            "python3 {script} --interval 10 --output {output_dir}/network-window.json; "
+            "else sudo python3 {script} --interval 10 --output {output_dir}/network-window.json; fi"
+        ),
+        "param_help": {
+            "--interval": "两次计数器快照之间的等待秒数；本指南为 10 秒。",
+            "--output": "输出 JSON 文件路径；按本指南给出的路径执行即可。",
+        },
+        "result_globs": ["network-window.json"],
+        "required_result_globs": ["network-window.json"],
+        "env_checks": [
+            {"command": "uname -s", "expect": "Linux", "on_fail": "本采集器只支持 Linux 宿主机；停止并联系工程师。"},
+            {"command": "if [ \"$(id -u)\" -eq 0 ] || command -v sudo >/dev/null; then echo root-or-sudo; else echo '需要 root 或 sudo'; false; fi", "expect": "输出 root-or-sudo", "on_fail": "读取中断信息通常需要 root 或 sudo；按现场审批流程补权限，不要绕过。"},
+            {"command": "test -r /proc/interrupts", "expect": "返回 0", "on_fail": "当前环境读不到 /proc/interrupts；停止并联系工程师。"},
+            {"command": "command -v ethtool python3", "expect": "两个命令都能找到", "on_fail": "缺少依赖；停止并联系工程师。"},
+            {"command": "df -h .", "expect": "当前目录至少剩余 100 MB", "on_fail": "清理空间或换到有空间的可写目录，再重新开始。"},
+        ],
+        "terms": ["宿主机", "root 权限", "IRQ affinity", "NUMA"],
         "entry": "scripts/collect_network_evidence.py",
         "files": [
             {
@@ -168,6 +236,23 @@ COLLECTORS = [
             "读取 CPUFreq 策略域、governor、EPP、策略/硬件频率上限，并在多个采样点读取"
             "实际频率，回答「高性能模式开了吗、业务核有没有到上限」。"
         ),
+        "customer_summary": "读取 CPU 调频策略、频率上限和实际频率，输出 CPU 频率数据。",
+        "customer_command": (
+            "python3 {script} --samples 10 --interval 1 > {output_dir}/cpu-power-audit.json"
+        ),
+        "param_help": {
+            "--samples": "采样次数；本指南为 10 次。",
+            "--interval": "相邻采样间隔秒数；本指南为 1 秒。",
+        },
+        "result_globs": ["cpu-power-audit.json"],
+        "required_result_globs": ["cpu-power-audit.json"],
+        "env_checks": [
+            {"command": "uname -s", "expect": "Linux", "on_fail": "本采集器只支持 Linux；停止并联系工程师。"},
+            {"command": "test -d /sys/devices/system/cpu", "expect": "返回 0", "on_fail": "当前环境看不到 CPUFreq；停止并联系工程师。"},
+            {"command": "python3 --version", "expect": "Python 3.7 或更高", "on_fail": "安装 Python 3.7 或更高版本，或联系工程师。"},
+            {"command": "df -h .", "expect": "当前目录至少剩余 50 MB", "on_fail": "清理空间或换到有空间的可写目录，再重新开始。"},
+        ],
+        "terms": ["governor"],
         "entry": "cpu_power_audit.py",
         "files": [
             {
@@ -202,6 +287,15 @@ COLLECTORS = [
         "title": "iBMC 一键收集（带外日志）",
         "kind": "manual",
         "purpose": "从目标服务器的 iBMC 导出日志包，核对硬件状态、当前告警和历史事件。",
+        "customer_summary": "从服务器 iBMC 管理界面导出带外日志包，包含硬件告警和传感器记录。",
+        "param_help": {},
+        "result_globs": ["*.zip", "*.tar.gz", "*.tgz", "*.tar"],
+        "env_checks": [
+            {"command": None, "instruction": "用浏览器能打开目标服务器的 iBMC 管理地址", "on_fail": "网络或地址不对；停止并联系工程师。"},
+            {"command": None, "instruction": "登录账号具备一键收集或日志导出权限", "on_fail": "权限不足；按客户审批流程申请，不要借用他人账号。"},
+            {"command": None, "instruction": "浏览器下载目录有足够空间（通常几十到几百 MB）", "on_fail": "清理空间或换下载目录，再重新开始。"},
+        ],
+        "terms": ["iBMC", "带外管理"],
         "files": [
             {
                 "source": "docs/guide/collectors/instructions/ibmc-dump.md",
@@ -219,7 +313,7 @@ COLLECTORS = [
         "disk": "压缩包大小取决于 BMC 日志量，通常几十到几百 MB。",
         "cost": "low",
         "approval_required": False,
-        "outputs": ["保存到浏览器下载目录的压缩包（应包含 dump_info/）"],
+        "outputs": ["iBMC 导出的压缩包（应包含 dump_info/），保存到 collector-results/ibmc-dump/"],
         "sensitive": "含序列号、IP、账号登录记录、硬件与传感器读数；按客户要求脱敏后再流转。",
         "consumer": "ibmc_analyzer",
         "verification": "对照故障节点与时间核对当前告警、电源和传感器读数，再与历史硬件事件比较。",
@@ -238,6 +332,24 @@ COLLECTORS = [
         "title": "plog / slog / device / 框架 / dmesg 日志",
         "kind": "manual",
         "purpose": "收集故障时间窗内的 CANN、Device、Host 内核和训练或推理日志，保留报错前后的记录。",
+        "customer_summary": "收集故障时间窗内的 CANN、设备、内核和框架日志。",
+        "param_help": {},
+        "result_globs": [
+            "plog_*.tar.gz",
+            "dmesg_*.log",
+            "journal_*.log",
+            "npu_smi_info_*.txt",
+            "framework_*.tar.gz",
+        ],
+        "required_result_globs": ["plog_*.tar.gz"],
+        "env_checks": [
+            {"command": "uname -s", "expect": "Linux", "on_fail": "本采集器只支持 Linux；停止并联系工程师。"},
+            {"command": "command -v tar", "expect": "能找到 tar", "on_fail": "安装 tar，或联系工程师。"},
+            {"command": "command -v dmesg || echo 'dmesg 不可用（仍可收集 plog/framework，请在回传说明中注明）'", "expect": "能找到 dmesg，或按提示记录缺失", "on_fail": "记录缺失原因；不要用其他时间窗日志顶替。"},
+            {"command": "test -r \"$HOME/ascend/log\" || sudo test -r /var/log", "expect": "至少一处日志目录可读", "on_fail": "当前用户读不到日志；按现场审批流程补权限，不要绕过。"},
+            {"command": "df -h .", "expect": "按时间窗裁剪后仍至少剩余 1 GB", "on_fail": "清理空间或换到有空间的可写目录，再重新开始。"},
+        ],
+        "terms": ["宿主机", "root 权限"],
         "files": [
             {
                 "source": "docs/guide/collectors/instructions/ascend-logs.md",
@@ -269,9 +381,9 @@ COLLECTORS = [
         "verification": "核对日志的时间窗、节点和 rank，定位第一个相关报错并对照设备及框架日志。",
         "steps": [
             "先确定问题发生的时间窗与受影响 rank。",
-            "按随包的 ascend-logs.md 收集 plog、dmesg、npu-smi 与框架日志。",
+            "按随包的 ascend-logs.md 设置故障时间窗、业务用户 plog 目录和框架日志实际路径，再收集 plog、dmesg、npu-smi 与框架日志；不要照抄示例路径。",
             "核对覆盖问题窗口的活动日志和轮转文件，保留前后上下文。",
-            "回传工作目录内的采集文件，并注明故障时间窗与受影响 rank。",
+            "回传结果目录内的采集文件，并注明故障时间窗与受影响 rank。",
         ],
         "notes": [
             "npu-smi 状态在问题复现时采最准；事后补采仍有参考价值。",

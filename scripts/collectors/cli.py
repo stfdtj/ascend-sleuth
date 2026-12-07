@@ -43,6 +43,22 @@ CONTEXT_OPTIONAL_TEXT = ("environment", "time_window")
 DECISIONS = {"recommended", "skipped", "deferred", "needs_confirmation"}
 RESERVED_PACKAGE_PATHS = {"README.md", "collector.json", AUDIT_FILE}
 
+TERM_HELP = {
+    "宿主机": "运行业务的物理服务器，不是容器。",
+    "root 权限": "Linux 管理员权限；命令前有 sudo 时使用。",
+    "逻辑 CPU 编号": "操作系统看到的 CPU 编号；可用 `lscpu -e` 查看全部 CPU，业务核范围再用 `taskset -pc <PID>` 或容器 cpuset 核对。",
+    "IRQ affinity": "中断由哪些 CPU 处理；用于判断网卡中断是否集中在少数 CPU。",
+    "NUMA": "CPU 与内存的分组；跨组访问通常更慢。",
+    "ftrace": "Linux 内核跟踪工具，用于记录调度和中断事件。",
+    "governor": "CPU 调频策略，决定 CPU 按性能还是省电模式运行。",
+    "iBMC": "服务器的带外管理界面，操作系统未启动时也能查看硬件状态。",
+    "带外管理": "通过独立管理网口查看硬件，不经过业务操作系统。",
+}
+
+
+def _output_dir(name: str) -> str:
+    return f"collector-results/{name}"
+
 
 def force_utf8() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -98,6 +114,12 @@ def _payload(item: dict) -> dict:
         source_command = _command(item, _rel(entry_source))
         bundle_command = _command(item, entry_target)
     installed = all(file_entry["exists"] for file_entry in files)
+    needs_context = item.get("cost") == "high" or bool(item.get("approval_required", False))
+    customer_command = None
+    if installed and entry_target:
+        customer_command, _ = _command_for(
+            item, entry_target, {}, item["name"], _output_dir(item["name"])
+        )
     return {
         "name": item["name"],
         "title": item["title"],
@@ -107,6 +129,7 @@ def _payload(item: dict) -> dict:
         "entry_source": _rel(entry_source) if entry_source else None,
         "source_command": source_command,
         "bundle_command": bundle_command,
+        "customer_command": customer_command,
         "environments": item["environments"],
         "privilege": item["privilege"],
         "impact": item["impact"],
@@ -114,7 +137,7 @@ def _payload(item: dict) -> dict:
         "disk": item.get("disk", ""),
         "cost": item.get("cost", "low"),
         "approval_required": bool(item.get("approval_required", False)),
-        "needs_context": item.get("cost") == "high" or bool(item.get("approval_required", False)),
+        "needs_context": needs_context,
         "requires": item.get("requires") or [],
         "outputs": item["outputs"],
         "sensitive": item["sensitive"],
@@ -124,7 +147,7 @@ def _payload(item: dict) -> dict:
         "notes": item.get("notes") or [],
         "files": files,
         "installed": installed,
-        "customer_instructions": _readme(item) if installed else None,
+        "customer_instructions": _readme(item) if installed and not needs_context else None,
     }
 
 
@@ -186,11 +209,10 @@ def cmd_show(args: argparse.Namespace) -> int:
     if payload["installed"] and payload["bundle_command"] and payload["needs_context"]:
         print(
             "高成本采集：清单里不直接给可执行命令；用 bundle --context <brief.json> --zip "
-            "生成交付包，并完成工程师审核。命令模板："
+            "生成交付包，并完成工程师审核。包内 README 会按 root/sudo 身份分支生成命令，不要转发这里的 sudo 模板。"
         )
-        print(f"  {payload['bundle_command']}")
-    elif payload["installed"] and payload["bundle_command"]:
-        print(f"客户执行命令（在收到的文件目录内）：{payload['bundle_command']}")
+    elif payload["installed"] and payload["customer_command"]:
+        print(f"客户执行命令（在收到的文件目录内）：{payload['customer_command']}")
     if payload["installed"] and payload["steps"]:
         print("执行步骤：")
         for index, step in enumerate(payload["steps"], 1):
@@ -225,65 +247,16 @@ def _sha256(path: Path) -> str:
 
 
 def _readme(item: dict) -> str:
-    lines = [
-        f"# {item['title']}",
-        "",
-        "交付校验：`collector.json` 记录文件 SHA-256 与来源，不需要修改。",
-        "",
-        "## 用途",
-        "",
-        item["purpose"],
-        "",
-        "## 适用环境",
-        "",
-    ]
-    lines += [f"- {value}" for value in item["environments"]]
-    lines += [
-        "",
-        "## 权限",
-        "",
-        item["privilege"],
-        "",
-        "## 运行影响",
-        "",
-        item["impact"],
-        "",
-        f"预计耗时：{item['duration']}",
-        "",
-    ]
-    if item.get("disk"):
-        lines += [f"磁盘开销：{item['disk']}", ""]
-    lines += ["## 附件", ""]
-    lines += [f"- `{entry['target']}`" for entry in item["files"]]
-    lines += [""]
-    if item["kind"] == "script":
-        lines += [
-            "## 执行命令", "",
-            "把附件放在一个新的可写目录，保留上面列出的子目录。进入该目录后运行命令。",
-            "", "```bash", _command(item, item["entry"]), "```", "",
-            "命令生成的文件保存在当前目录。", "",
-        ]
-    else:
-        lines += ["## 执行步骤", ""]
-        lines += [f"{index}. {step}" for index, step in enumerate(item.get("steps") or [], 1)]
-        lines += [""]
-    lines += ["## 客户需要返回", ""]
-    lines += [f"- {value}" for value in item["outputs"]]
-    lines += [
-        "",
-        "请把上述结果发给请求采集的工程师，并注明执行节点、采集时间和时区。"
-        "有文件未生成时，请一并发回报错或终端输出。",
-        "",
-        "## 敏感信息",
-        "",
-        item["sensitive"],
-        "",
-    ]
-    if item.get("notes"):
-        lines += ["## 注意", ""]
-        lines += [f"- {value}" for value in item["notes"]]
-        lines += [""]
-    return "\n".join(lines)
+    """兼容旧的无上下文单采集器目录：只生成客户操作指南。"""
+    entry = {
+        "item": item,
+        "files": [{"path": file_entry["target"]} for file_entry in item["files"]],
+        "command": _command(item, item["entry"]) if item.get("entry") else None,
+        "status": "ready",
+        "missing": [],
+        "output_dir": "",
+    }
+    return _customer_readme([entry], {}, None)
 
 
 # ---------------------------------------------------------------------------
@@ -433,11 +406,17 @@ def _missing_conditions(item: dict, context: dict, name: str, decision: dict | N
     return missing
 
 
-def _command_for(item: dict, entry_path: str | None, context: dict, name: str) -> tuple[str | None, list[str]]:
-    template = item.get("command")
+def _command_for(
+    item: dict,
+    entry_path: str | None,
+    context: dict,
+    name: str,
+    output_dir: str = "",
+) -> tuple[str | None, list[str]]:
+    template = item.get("customer_command") if output_dir else item.get("command")
     if not template or not entry_path:
         return None, []
-    command = template.format(script=entry_path)
+    command = template.format(script=entry_path, output_dir=output_dir)
     labels = item.get("require_labels") or {}
     missing: list[str] = []
     for placeholder, key in (item.get("placeholders") or {}).items():
@@ -446,7 +425,8 @@ def _command_for(item: dict, entry_path: str | None, context: dict, name: str) -
             missing.append(labels.get(key, f"命令参数 {placeholder}"))
         else:
             command = command.replace(placeholder, str(value))
-    leftover = re.findall(r"<[^<>\s]+>", command)
+    mapped = set((item.get("placeholders") or {}).keys())
+    leftover = [value for value in re.findall(r"<[^<>\s]+>", command) if value not in mapped]
     for value in leftover:
         missing.append(f"命令参数 {value}")
     if leftover:
@@ -461,6 +441,16 @@ def _exclusion_reason(context: dict, name: str, decision: dict | None) -> str | 
         label = "跳过" if decision["decision"] == "skipped" else "延迟"
         return f"{label}：{decision.get('reason')}"
     return None
+
+
+def _customer_execution(context: dict) -> dict:
+    """客户清单只保留执行位置，不写诊断目的、假设或证据缺口。"""
+    kept = {}
+    for key in ("target", "environment", "time_window"):
+        value = context.get(key)
+        if value not in (None, ""):
+            kept[key] = value
+    return kept
 
 
 def _context_manifest(context: dict) -> dict:
@@ -487,152 +477,421 @@ def _package_entry_path(item: dict, multi: bool) -> str | None:
     return f"collectors/{item['name']}/{entry}" if multi else entry
 
 
-def _package_readme(context: dict, included: list[dict], excluded: list[dict]) -> str:
+def _customer_summary(item: dict) -> str:
+    return str(item.get("customer_summary") or item.get("purpose") or "").strip()
+
+
+def _result_paths(entry: dict, field: str = "result_globs") -> list[str]:
+    item = entry["item"]
+    prefix = entry.get("output_dir") or ""
+    base = f"{prefix}/" if prefix else ""
+    return [base + value for value in (item.get(field) or [])]
+
+
+def _archive_glob(value: str) -> bool:
+    lower = value.lower()
+    return lower.endswith((".tar.gz", ".tgz", ".zip", ".tar"))
+
+
+def _command_flags(item: dict, command: str | None) -> list[str]:
+    if not command:
+        return []
+    return [flag for flag in (item.get("param_help") or {}) if flag in command]
+
+
+def _customer_checks(item: dict) -> list[dict]:
+    return list(item.get("env_checks") or [])
+
+
+def _customer_missing(missing: list[str]) -> list[str]:
+    """把内部待确认项翻成客户可理解的条件；必要性论证不发给客户。"""
+    mapped = []
+    for value in missing:
+        text = str(value)
+        if text.startswith("必要性说明"):
+            continue
+        if text.startswith("待确认："):
+            text = "待确认执行条件（由请求采集的工程师确认）"
+        elif text.startswith("工程师授权"):
+            text = "现场授权（采集窗口与权限）"
+        elif text.startswith("命令参数"):
+            text = "业务参数（见第 4 节）"
+        if text not in mapped:
+            mapped.append(text)
+    return mapped or ["等待请求采集的工程师确认执行条件"]
+
+
+def _customer_readme(entries: list[dict], execution: dict, zip_name: str | None) -> str:
+    """生成客户侧操作指南；不写诊断假设、证据缺口、必要性或内部决策。"""
     lines = [
-        "# 客户现场采集包",
+        "# 客户现场采集操作指南",
         "",
-        "本包用于在客户现场补齐诊断缺少的证据。采集由客户执行，文件由请求采集的工程师转交。",
-        "本包不执行采集、不联网、不上传数据。`collector.json` 是交付校验清单，供工程师核对，不需要客户修改。",
+        "本指南只说明如何执行采集和回传结果。开始前请确认第 2 节的前置条件。",
         "",
-        "包含的采集器："
-        + "、".join(f"`{entry['item']['name']}`" for entry in included)
-        + "。",
-        "",
-        "## 1. 本次采集目的",
-        "",
-        context["purpose"].strip(),
-        "",
-        "## 2. 待验证的诊断假设",
-        "",
-        context["hypothesis"].strip(),
-        "",
-        "## 3. 当前缺失的证据",
-        "",
-        context["evidence_gap"].strip(),
-        "",
-        "## 4. 已有材料与不重复采集",
+        "## 1. 采集内容",
         "",
     ]
-    existing = context.get("existing_evidence") or []
-    if existing:
-        lines += [f"- {value}" for value in existing]
-    else:
-        lines.append("- 未提供已有材料清单。")
-    if excluded:
-        lines += ["", "已排除的采集项："]
-        lines += [f"- `{entry['collector']}`：{entry['reason']}" for entry in excluded]
-    included_names = {entry["item"]["name"] for entry in included}
-    excluded_names = {entry["collector"] for entry in excluded}
-    other_decisions = [
-        decision
-        for decision in (context.get("decisions") or [])
-        if decision.get("collector") not in included_names
-        and decision.get("collector") not in excluded_names
-        and decision.get("decision") in {"skipped", "deferred", "needs_confirmation"}
+    for entry in entries:
+        lines += [f"- `{entry['item']['name']}`：{_customer_summary(entry['item'])}"]
+    lines += ["", "## 2. 前置条件", ""]
+    target = str(execution.get("target") or "").strip() or "按请求采集的工程师确认的目标机器"
+    environment = str(execution.get("environment") or "").strip()
+    window = str(execution.get("time_window") or "").strip()
+    lines += [f"- 目标机器：{target}"]
+    lines += [f"- 环境：{environment or '见下方各采集器的适用环境'}"]
+    lines += [f"- 业务窗口：{window or '按请求采集的工程师确认的时间窗'}"]
+    lines += [
+        "- 如果当前时间已超过上面写的业务窗口：实时采集器不要按旧窗口执行，先联系请求采集的工程师确认新的窗口；日志类采集按故障时间窗收集历史日志，不需要等到窗口内。",
     ]
-    if other_decisions:
-        lines += ["", "本轮未采集的项："]
-        for decision in other_decisions:
-            label = {"skipped": "跳过", "deferred": "延迟", "needs_confirmation": "待确认"}.get(
-                decision.get("decision"), decision.get("decision")
-            )
-            lines += [f"- `{decision['collector']}`：{label}，{decision.get('reason')}"]
-    lines += ["", "## 5. 执行位置", ""]
-    lines += [f"- 目标机器：{context['target'].strip()}"]
-    environment = context.get("environment")
-    lines.append(
-        f"- 环境：{environment.strip() if isinstance(environment, str) and environment.strip() else '见各采集器的适用环境'}"
-    )
-    window = context.get("time_window")
-    lines.append(
-        f"- 时间窗：{window.strip() if isinstance(window, str) and window.strip() else '未限定，按各采集器说明确定'}"
-    )
-    lines += ["", "## 6. 采集项与命令", ""]
-    for index, entry in enumerate(included, 1):
+    for entry in entries:
         item = entry["item"]
-        lines += [f"### 6.{index} `{item['name']}`：{item['title']}", ""]
-        lines += [f"状态：{'可执行' if entry['status'] == 'ready' else '待确认'}", ""]
-        lines += [f"用途：{item['purpose']}", ""]
-        lines += ["包内文件：", ""]
-        for file_entry in entry["files"]:
-            role = "入口" if file_entry["path"] == entry["entry_path"] else "依赖"
-            if item["kind"] == "manual":
-                role = "说明"
-            lines += [f"- `{file_entry['path']}`（{role}）"]
-        lines += [""]
-        if entry["status"] == "needs_confirmation":
-            lines += ["当前不要执行。待补齐以下条件：", ""]
-            lines += [f"- {value}" for value in entry["missing"]]
-            lines += ["", "补齐后由请求采集的工程师重新生成采集包，再按新包执行。", ""]
-        elif item["kind"] == "script":
-            lines += ["在解压后的包根目录执行：", "", "```bash", entry["command"], "```", ""]
-            lines += ["命令生成的文件保存在当前目录。", ""]
-        else:
+        lines += ["", f"### `{item['name']}`", ""]
+        lines += [f"- 适用环境：{'；'.join(item['environments'])}"]
+        lines += [f"- 权限：{item['privilege']}"]
+        lines += [f"- 磁盘空间：{item.get('customer_disk') or item.get('disk') or '按实际输出预留空间'}"]
+        if item.get("approval_required"):
+            lines += ["- 现场授权：执行前须由现场负责人确认采集窗口和 root 权限。"]
+    lines += [
+        "",
+        "## 3. 环境检查",
+        "",
+        "在目标机器或客户侧执行以下检查；任一项不通过时先停下，把输出发给请求采集的工程师。",
+    ]
+    if zip_name:
+        lines += [
+            "",
+            "先确认解压工具可用：",
+            "",
+            "```bash",
+            "command -v unzip",
+            "```",
+            "期望：能找到 `unzip`；不满足：安装 unzip，或联系工程师换一种交付方式。",
+        ]
+    for entry in entries:
+        item = entry["item"]
+        lines += ["", f"### `{item['name']}`", ""]
+        checks = _customer_checks(item)
+        if not checks:
+            lines += ["- 没有额外的自动检查；按第 2 节确认条件。"]
+        for check in checks:
+            command = check.get("command")
+            on_fail = check.get("on_fail") or "停止并联系工程师。"
+            if command:
+                lines += ["", "```bash", str(command), "```"]
+                lines += [f"期望：{check.get('expect') or '返回 0'}；不满足：{on_fail}"]
+            else:
+                lines += [f"- {check.get('instruction') or '确认现场条件'}；不满足：{on_fail}"]
+    lines += ["", "## 4. 执行步骤", "", "### 4.1 上传与解压", ""]
+    if zip_name:
+        lines += [
+            f"把收到的 `{zip_name}` 上传到目标机器上的可写目录，执行：",
+            "",
+            "```bash",
+            f'unzip "{zip_name}" -d collector-package',
+            "cd collector-package",
+            "```",
+        ]
+    else:
+        lines += [
+            "把收到的全部文件放到同一个包根目录，保留原有的相对路径和子目录（例如 `collectors/<采集器名>/`），不要打平目录。"
+        ]
+    lines += [
+        "",
+        "如果当前目录已经有上次的 `collector-results`，先把它改名保留；本次使用新的 `collector-results`，避免旧文件混进回传包。",
+    ]
+    for index, entry in enumerate(entries, 1):
+        item = entry["item"]
+        lines += ["", f"### 4.{index + 1} `{item['name']}`", ""]
+        if entry["status"] != "ready":
+            lines += ["状态：待确认，当前不要执行。", "", "需要先确认："]
+            lines += [f"- {value}" for value in _customer_missing(entry["missing"])]
+            lines += ["", "确认后请请求采集的工程师重新生成采集包，再按新包执行。"]
+            continue
+        if item["kind"] == "manual":
+            if entry.get("output_dir"):
+                lines += [
+                    f"先创建目录：`mkdir -p {entry['output_dir']}`（也可以用文件管理器新建同名目录）。",
+                    "",
+                ]
+            if entry.get("files"):
+                lines += [f"包内说明：`{entry['files'][0]['path']}`", ""]
+            if item["name"] == "ibmc-dump":
+                lines += [
+                    "iBMC 管理地址和账号由现场提供。浏览器在跳板机或笔记本时，先把导出的压缩包传到目标机（或负责回传的机器），再放到上面的目录；浏览器和目标机是同一台时，直接移动到该目录。",
+                    "",
+                ]
+            if item["name"] == "ascend-logs":
+                lines += [
+                    f"`ascend-logs.md` 中的命令会在当前目录生成文件。先进入 `{entry['output_dir']}/` 再执行；完成后用 `cd ../..` 回到包根目录。",
+                    "",
+                ]
             lines += ["按以下步骤操作：", ""]
             lines += [f"{step_index}. {step}" for step_index, step in enumerate(item.get("steps") or [], 1)]
-            lines += [""]
-        if item.get("notes"):
-            lines += ["参数与操作说明：", ""]
-            lines += [f"- {value}" for value in item["notes"]]
-            lines += [""]
-        lines += ["适用环境：", ""]
-        lines += [f"- {value}" for value in item["environments"]]
-        lines += [""]
-    lines += ["## 7. 权限与依赖", ""]
-    for entry in included:
+            if entry.get("output_dir"):
+                lines += ["", f"把导出的文件保存到 `{entry['output_dir']}/`。"]
+        else:
+            output_dir = entry.get("output_dir") or ""
+            if output_dir:
+                lines += [f"输出目录：`{output_dir}/`（以下命令在包根目录执行）", "", "```bash", f"mkdir -p {output_dir}", entry["command"], "```"]
+            else:
+                lines += ["把附件放在一个新的可写目录，保留子目录。进入该目录后执行：", "", "```bash", entry["command"], "```"]
+        if item["kind"] == "script":
+            lines += ["", "命令执行完成后不要关闭终端；下一节会检查输出文件。"]
+    lines += ["", "## 5. 参数说明", ""]
+    for entry in entries:
         item = entry["item"]
-        lines += [f"### `{item['name']}`", ""]
-        lines += [f"- 权限：{item['privilege']}"]
-        lines += [f"- 依赖：{'；'.join(item['environments'])}"]
-        lines += [""]
-    lines += ["## 8. 预计耗时、磁盘开销与业务影响", ""]
-    for entry in included:
-        item = entry["item"]
-        lines += [f"### `{item['name']}`", ""]
-        lines += [f"- 预计耗时：{item['duration']}"]
-        lines += [f"- 磁盘开销：{item.get('disk') or '见采集器说明'}"]
-        lines += [f"- 业务影响：{item['impact']}"]
-        lines += [""]
-    lines += ["## 9. 需要返回的文件", ""]
-    for entry in included:
-        item = entry["item"]
-        lines += [f"### `{item['name']}`", ""]
-        lines += [f"- {value}" for value in item["outputs"]]
-        lines += [""]
-    lines += ["请把上述结果发给请求采集的工程师，并注明执行节点、采集时间和时区。", ""]
+        command = entry.get("command")
+        lines += ["", f"### `{item['name']}`", ""]
+        if entry["status"] != "ready":
+            lines += ["- 待确认，暂不展示命令参数；确认后按新包执行。"]
+        else:
+            flags = _command_flags(item, command)
+            if item["kind"] == "manual":
+                lines += ["- 人工操作：没有可直接复制的命令行参数；按第 4 节和包内说明操作。"]
+            elif not flags:
+                lines += ["- 本采集器没有需要客户修改的命令行参数。"]
+            for flag in flags:
+                lines += [f"- `{flag}`：{item['param_help'][flag]}"]
+            if item["name"] == "env-snapshot" and "--target" not in (command or ""):
+                lines += [
+                    "- 本次命令没有指定业务进程，不会采集进程启动环境；如需要这部分，先向工程师提供业务进程 PID，重新生成包。"
+                ]
+            if item["name"] == "cpu-trace" and command:
+                match = re.search(r"--cpu-list\s+'([^']+)'", command)
+                if match:
+                    lines += [
+                        f"- 本次 `--cpu-list` 取值：`{match.group(1)}`，由请求采集的工程师提供。现场无法确认时先问工程师，不要照抄示例。"
+                    ]
+        terms = [key for key in (item.get("terms") or []) if key in TERM_HELP]
+        if terms:
+            lines += ["", "术语："]
+            for term in terms:
+                lines += [f"- {term}：{TERM_HELP[term]}"]
     lines += [
-        "## 10. 采集失败时",
+        "",
+        "## 6. 耗时、资源开销、业务影响与安全注意事项",
+    ]
+    for entry in entries:
+        item = entry["item"]
+        lines += ["", f"### `{item['name']}`", ""]
+        lines += [f"- 预计耗时：{item.get('customer_duration') or item['duration']}"]
+        lines += [f"- 磁盘开销：{item.get('customer_disk') or item.get('disk') or '见现场输出'}"]
+        lines += [f"- 业务影响：{item['impact']}"]
+        lines += [f"- 安全注意：{item['sensitive']}"]
+        if item["name"] == "cpu-power-audit":
+            lines += ["- 采集时机：业务稳定、有代表性负载时；空闲时的频率不能代表业务核是否降频。"]
+    lines += ["", "## 7. 结果检查", ""]
+    if any(entry["status"] != "ready" for entry in entries):
+        lines += ["有采集项仍待确认；下面的检查在确认并执行后再使用。", ""]
+    for entry in entries:
+        item = entry["item"]
+        lines += ["", f"### `{item['name']}`", ""]
+        paths = _result_paths(entry)
+        if not paths:
+            lines += ["- 按第 4 节确认输出文件已生成且不为空。"]
+            continue
+        required_paths = set(_result_paths(entry, "required_result_globs"))
+        for pattern in paths:
+            required = pattern in required_paths
+            if _archive_glob(pattern):
+                if pattern.lower().endswith(".zip"):
+                    check = f'unzip -t "$f" > /dev/null && [ "$(unzip -Z1 "$f" | wc -l)" -gt 0 ]'
+                elif pattern.lower().endswith(".tar"):
+                    check = f'tar -tf "$f" > /dev/null && [ "$(tar -tf "$f" | wc -l)" -gt 0 ]'
+                else:
+                    check = f'tar -tzf "$f" > /dev/null && [ "$(tar -tzf "$f" | wc -l)" -gt 0 ]'
+            elif pattern.lower().endswith(".json"):
+                check = 'python3 -m json.tool "$f" > /dev/null'
+            else:
+                check = 'test -s "$f"'
+            lines += ["", "```bash", "ok=0"]
+            if required:
+                lines += [
+                    f'for f in {pattern}; do',
+                    f'  if [ ! -e "$f" ]; then echo "未找到：{pattern}"; ok=1; break; fi',
+                    '  if [ ! -s "$f" ]; then echo "文件为空：$f"; ok=1; fi',
+                    f'  if ! {{ {check}; }}; then echo "格式检查失败：$f"; ok=1; fi',
+                    'done',
+                ]
+            else:
+                lines += [
+                    f'for f in {pattern}; do',
+                    '  [ -e "$f" ] || continue',
+                    '  if [ ! -s "$f" ]; then echo "文件为空：$f"; ok=1; fi',
+                    f'  if ! {{ {check}; }}; then echo "格式检查失败：$f"; ok=1; fi',
+                    'done',
+                ]
+            lines += [
+                'if [ "$ok" -ne 0 ]; then echo "本项结果检查失败；请保留上面的输出，按第 9 节处理。"; fi',
+                '[ "$ok" -eq 0 ]',
+                "```",
+            ]
+        if item["name"] == "ibmc-dump":
+            zip_patterns = [value for value in paths if value.lower().endswith(".zip")]
+            tar_gz_patterns = [value for value in paths if value.lower().endswith(".tar.gz")]
+            tgz_patterns = [value for value in paths if value.lower().endswith(".tgz")]
+            tar_plain_patterns = [value for value in paths if value.lower().endswith(".tar")]
+            lines += ["", "再确认压缩包内有 `dump_info/`：", "", "```bash", "ok=0"]
+            if zip_patterns:
+                lines += [f'for f in {zip_patterns[0]}; do [ -e "$f" ] || continue; unzip -l "$f" | grep -q "dump_info/" || {{ echo "缺少 dump_info/：$f"; ok=1; }}; done']
+            if tar_gz_patterns:
+                lines += [f'for f in {tar_gz_patterns[0]}; do [ -e "$f" ] || continue; tar -tzf "$f" | grep -q "dump_info/" || {{ echo "缺少 dump_info/：$f"; ok=1; }}; done']
+            if tgz_patterns:
+                lines += [f'for f in {tgz_patterns[0]}; do [ -e "$f" ] || continue; tar -tzf "$f" | grep -q "dump_info/" || {{ echo "缺少 dump_info/：$f"; ok=1; }}; done']
+            if tar_plain_patterns:
+                lines += [f'for f in {tar_plain_patterns[0]}; do [ -e "$f" ] || continue; tar -tf "$f" | grep -q "dump_info/" || {{ echo "缺少 dump_info/：$f"; ok=1; }}; done']
+            lines += [
+                'if [ "$ok" -ne 0 ]; then echo "本项结果检查失败；请保留上面的输出，按第 9 节处理。"; fi',
+                '[ "$ok" -eq 0 ]',
+                "```",
+            ]
+        if entry.get("output_dir"):
+            lines += [
+                "",
+                "确认至少生成了一个结果文件：",
+                "",
+                "```bash",
+                f'if [ "$(find {entry["output_dir"]} -maxdepth 1 -type f | wc -l)" -eq 0 ]; then echo "未找到结果文件：{entry["output_dir"]}"; false; fi',
+                "```",
+            ]
+            if item["name"] == "ibmc-dump":
+                lines += [
+                    "",
+                    "确认至少有一个 iBMC 压缩包：",
+                    "",
+                    "```bash",
+                    f'''if [ "$(find {entry["output_dir"]} -maxdepth 1 -type f \\( -name '*.zip' -o -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar' \\) | wc -l)" -eq 0 ]; then echo "未找到 iBMC 压缩包：{entry["output_dir"]}"; false; fi''',
+                    "```",
+                ]
+            if item["name"] == "env-snapshot":
+                lines += [
+                    "",
+                    "检查 JSON 顶层的 `npu`、`ascend`、`system` 段是否存在；缺段时不要当作已采到：",
+                    "",
+                    "```bash",
+                    f'''for f in {entry["output_dir"]}/snapshot-*.json; do [ -e "$f" ] || continue; python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[1], "缺少顶层段:", [k for k in ("npu","ascend","system") if k not in d])' "$f"; done''',
+                    "```",
+                ]
+            if item["name"] == "ascend-logs":
+                lines += [
+                    "",
+                    "如果缺少 dmesg 或 npu-smi 输出，请在这里注明原因（权限不足、命令不存在或未采集），不要当作已通过：",
+                    "",
+                    "```bash",
+                    f'''if [ "$(find {entry["output_dir"]} -maxdepth 1 -name 'dmesg_*.log' | wc -l)" -eq 0 ]; then echo "提示：未找到 dmesg 日志，请在回传说明中注明原因。"; fi''',
+                    f'''if [ "$(find {entry["output_dir"]} -maxdepth 1 -name 'npu_smi_info_*.txt' | wc -l)" -eq 0 ]; then echo "提示：未找到 npu-smi 输出，请在回传说明中注明原因。"; fi''',
+                    "```",
+                ]
+    lines += ["", "逐个运行上面的代码块；代码块返回非 0 或打印「失败」时，检查未通过。全部返回 0 才算通过。"]
+    if any(entry.get("output_dir") for entry in entries):
+        lines += [
+            "再执行一次空文件检查：",
+            "",
+            "```bash",
+            "find collector-results -type f -size 0 -print",
+            "```",
+            "如果打印了文件名，说明该文件为空；请重新采集或联系工程师。",
+        ]
+    else:
+        lines += ["如果上面检查发现空文件，请重新采集或联系工程师。"]
+    lines += ["", "## 8. 打包与回传", ""]
+    if any(entry["status"] != "ready" for entry in entries):
+        lines += ["有采集项仍待确认；确认并执行后，再按本节处理已生成的文件。", ""]
+    all_paths = [value for entry in entries for value in _result_paths(entry)]
+    archives = [value for value in all_paths if _archive_glob(value)]
+    loose = [value for value in all_paths if not _archive_glob(value)]
+    has_results_dir = any(entry.get("output_dir") for entry in entries)
+    if len(entries) == 1 and archives and not loose:
+        entry = entries[0]
+        if entry["item"]["kind"] == "manual":
+            manual_dir = entry.get("output_dir") or "."
+            list_command = f"find {manual_dir} -maxdepth 1 -type f -print"
+        else:
+            list_command = f"ls -lh {archives[0]}"
+        lines += [
+            "本次采集的输出已经是压缩包，不需要再压缩。请先按第 7 节检查，然后直接回传原包：",
+            "",
+            "```bash",
+            list_command,
+            "```",
+            "把原包和采集时间、执行节点一起发给请求采集的工程师。",
+        ]
+    else:
+        if has_results_dir:
+            source = "collector-results"
+            base_args = f"-C . {source}"
+            find_command = "find collector-results -type f -print"
+        else:
+            source = " ".join(all_paths)
+            base_args = source
+            find_command = "ls -lh " + source
+        if archives:
+            lines += [
+                "本次输出包含已经压缩的原始包。不要再压缩这些包；用一个不压缩的 tar 容器统一回传：",
+                "",
+                "```bash",
+                f"tar -cf collector-results.tar {base_args}",
+                "tar -tf collector-results.tar | grep -v '/$' | wc -l",
+            ]
+            if has_results_dir:
+                lines += [
+                    'test "$(tar -tf collector-results.tar | grep -v \'/$\' | wc -l)" -eq "$(find collector-results -type f | wc -l)"',
+                ]
+            lines += ["```"]
+            bundle_name = "collector-results.tar"
+        else:
+            lines += [
+                "把本次结果打成一个压缩包：",
+                "",
+                "```bash",
+                f"tar -czf collector-results.tar.gz {base_args}",
+                "tar -tzf collector-results.tar.gz | grep -v '/$' | wc -l",
+            ]
+            if has_results_dir:
+                lines += [
+                    'test "$(tar -tzf collector-results.tar.gz | grep -v \'/$\' | wc -l)" -eq "$(find collector-results -type f | wc -l)"',
+                ]
+            lines += ["```"]
+            bundle_name = "collector-results.tar.gz"
+        lines += [
+            "",
+            "确认包内包含本次的全部输出文件：",
+            "",
+            "```bash",
+            find_command,
+            "```",
+            f"把 `{bundle_name}` 和采集时间、执行节点一起发给请求采集的工程师。",
+        ]
+    lines += [
+        "",
+        "## 9. 失败处理",
         "",
         "- 命令报错：保留完整终端输出、退出码和执行时间，一并回传。",
-        "- 文件未生成：说明执行到哪一步、报错原文；不要用其他时间窗的数据顶替。",
-        "- 权限不足：按客户现场审批流程补权限，不绕过权限限制。",
-        "- 采集超时或影响业务：停止采集，保留已生成文件，并通知请求采集的工程师。",
-        "",
+        "- 文件为空或格式无效：不要修改内容，重新采集或联系工程师。",
+        "- 权限或依赖不满足：停止采集，按现场审批流程处理，不要绕过权限限制。",
+        "- 采集影响业务：立即停止，保留已生成的压缩包，并通知请求采集的工程师。",
     ]
-    lines += ["## 11. 敏感信息", ""]
-    for entry in included:
-        item = entry["item"]
-        lines += [f"- `{item['name']}`：{item['sensitive']}"]
-    lines += ["", "脚本的脱敏不是分享许可；回传前按客户要求复核 IP、路径、模型名、账号与业务数据。", ""]
-    lines += ["## 12. 审核与授权", ""]
-    high = [
-        entry
-        for entry in included
-        if entry["item"].get("cost") == "high" or entry["item"].get("approval_required")
-    ]
-    if high:
-        for entry in high:
-            item = entry["item"]
-            lines += [f"- `{item['name']}` 标记为高成本或高风险采集，执行前须由工程师审核并确认现场授权窗口与业务影响。"]
-            if entry.get("justification"):
-                lines += [f"  - 诊断价值（必要性）：{entry['justification']}"]
-            if entry.get("approval"):
-                lines += [f"  - 授权情况：{entry['approval']}"]
-        lines += ["", "本包不会在客户环境自动执行任何采集脚本。"]
-    else:
-        lines += ["本包没有标记为高成本或高风险的采集项。执行前仍由工程师确认现场窗口与权限。"]
+    if any(entry["item"]["name"] == "network-evidence" for entry in entries):
+        lines += ["- `network-evidence` 不会覆盖已有输出；重新采集时换一个新的 `--output` 文件名，或先联系工程师。"]
+    if any(entry["item"]["kind"] == "manual" for entry in entries):
+        lines += ["- 人工界面找不到菜单或导出失败：以现场版本为准，记录界面名称和报错，联系工程师；不要用其他机器的包顶替。"]
     lines += [""]
     return "\n".join(lines)
+
+
+def _package_readme(context: dict, included: list[dict], zip_name: str | None) -> str:
+    entries = [
+        {
+            "item": entry["item"],
+            "files": entry["files"],
+            "command": entry.get("command"),
+            "status": entry["status"],
+            "missing": entry["missing"],
+            "output_dir": entry.get("output_dir") or "",
+        }
+        for entry in included
+    ]
+    return _customer_readme(entries, context, zip_name)
 
 
 def _customer_collector(entry: dict) -> dict:
@@ -642,19 +901,18 @@ def _customer_collector(entry: dict) -> dict:
         "title": item["title"],
         "kind": item["kind"],
         "version": UPSTREAM_COMMIT_FULL[:7],
-        "purpose": item["purpose"],
+        "purpose": _customer_summary(item),
         "entry": entry["entry_path"],
-        "command": entry["command"],
+        "command": entry["command"] if entry["status"] == "ready" else None,
         "status": entry["status"],
-        "missing": entry["missing"],
-        "cost": item.get("cost", "low"),
+        "missing": _customer_missing(entry["missing"]) if entry["status"] != "ready" else [],
         "approval_required": bool(item.get("approval_required", False)),
         "requires": item.get("requires") or [],
         "environments": item["environments"],
         "privilege": item["privilege"],
         "impact": item["impact"],
-        "duration": item["duration"],
-        "disk": item.get("disk", ""),
+        "duration": item.get("customer_duration") or item["duration"],
+        "disk": item.get("customer_disk") or item.get("disk", ""),
         "outputs": item["outputs"],
         "steps": item.get("steps") or [],
         "files": [
@@ -663,7 +921,6 @@ def _customer_collector(entry: dict) -> dict:
                 "target": file_entry["target"],
                 "sha256": file_entry["sha256"],
                 "bytes": file_entry["bytes"],
-                "source": file_entry["source"],
             }
             for file_entry in entry["files"]
         ],
@@ -675,6 +932,10 @@ def _audit_collector(entry: dict) -> dict:
     collector = _customer_collector(entry)
     collector.update(
         {
+            "command": entry.get("command"),
+            "command_planned": entry.get("command"),
+            "missing": list(entry.get("missing") or []),
+            "cost": item.get("cost", "low"),
             "consumer": item.get("consumer"),
             "verification": item["verification"],
             "notes": item.get("notes") or [],
@@ -709,16 +970,10 @@ def _customer_manifest(
             "zip": zip_name,
             "generated_at": generated_at,
         },
-        "context": _context_manifest(context),
+        "execution": _customer_execution(context),
         "collectors": collectors,
         "files": [file_entry for collector in collectors for file_entry in collector["files"]],
-        "provenance": {
-            "repository": UPSTREAM_URL,
-            "commit": UPSTREAM_COMMIT_FULL,
-            "license": "none-declared",
-        },
     }
-    manifest["upstream"] = manifest["provenance"]
     if len(collectors) == 1:
         one = collectors[0]
         for key in (
@@ -847,8 +1102,9 @@ def _build_package(
                 }
             )
         entry_path = _package_entry_path(item, multi)
+        output_dir = _output_dir(name)
         missing = _missing_conditions(item, context, name, decision)
-        command, command_missing = _command_for(item, entry_path, context, name)
+        command, command_missing = _command_for(item, entry_path, context, name, output_dir)
         for label in command_missing:
             if label not in missing:
                 missing.append(label)
@@ -858,6 +1114,7 @@ def _build_package(
                 "item": item,
                 "files": files,
                 "entry_path": entry_path,
+                "output_dir": output_dir,
                 "command": command,
                 "status": status,
                 "missing": missing,
@@ -896,7 +1153,7 @@ def _build_package(
 
     generated_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     readme_path = out_dir / "README.md"
-    _write_text(readme_path, _package_readme(context, included, excluded))
+    _write_text(readme_path, _package_readme(context, included, zip_name if zip_enabled else None))
     customer_manifest = _customer_manifest(
         package_name, context, included, multi, zip_name if zip_enabled else None, generated_at
     )
@@ -966,7 +1223,8 @@ def _build_package(
                 "name": entry["item"]["name"],
                 "status": entry["status"],
                 "missing": entry["missing"],
-                "command": entry["command"],
+                "command": entry["command"] if entry["status"] == "ready" else None,
+                "command_planned": entry["command"],
                 "entry": entry["entry_path"],
             }
             for entry in included
@@ -1021,6 +1279,17 @@ def cmd_bundle(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir).expanduser().resolve()
     out_existed = out_dir.exists()
     needs_context = bool(args.zip or args.context or len(items) > 1)
+    manual_without_context = [
+        item["name"] for item in items if item["kind"] == "manual"
+    ]
+    if not needs_context and manual_without_context:
+        print(
+            "人工采集器需要 --context 才能确定结果目录和待确认条件："
+            + "、".join(manual_without_context)
+            + "；请用 bundle ... --context <上下文 JSON> --zip 生成交付包",
+            file=sys.stderr,
+        )
+        return 2
     high_cost = [
         item["name"]
         for item in items
@@ -1088,23 +1357,20 @@ def cmd_bundle(args: argparse.Namespace) -> int:
             "name": item["name"],
             "title": item["title"],
             "kind": item["kind"],
-            "purpose": item["purpose"],
+            "purpose": _customer_summary(item),
             "command": _command(item, item["entry"]) if item.get("entry") else None,
             "environments": item["environments"],
             "privilege": item["privilege"],
             "impact": item["impact"],
-            "duration": item["duration"],
-            "disk": item.get("disk", ""),
-            "cost": item.get("cost", "low"),
+            "duration": item.get("customer_duration") or item["duration"],
+            "disk": item.get("customer_disk") or item.get("disk", ""),
             "approval_required": bool(item.get("approval_required", False)),
             "outputs": item["outputs"],
             "steps": item.get("steps") or [],
-            "files": files,
-            "upstream": {
-                "repository": UPSTREAM_URL,
-                "commit": UPSTREAM_COMMIT_FULL,
-                "license": "none-declared",
-            },
+            "files": [
+                {key: value for key, value in file_entry.items() if key != "source"}
+                for file_entry in files
+            ],
             "generated_at": generated_at,
         }
         manifest_path = out_dir / "collector.json"
@@ -1197,6 +1463,10 @@ def cmd_bundle(args: argparse.Namespace) -> int:
         for file_entry in result["delivery_files"]:
             print(f"  - {file_entry['path']} ← {file_entry['absolute_path']}")
     print(f"内部审计：{result['internal_audit']}")
+    for value in result.get("warnings") or []:
+        print(f"警告：{value}")
+    for value in result.get("excluded") or []:
+        print(f"已排除：{value['collector']}：{value['reason']}")
     if result["needs_confirmation"]:
         print("待确认，先不要执行：" + "、".join(result["needs_confirmation"]))
     return 0

@@ -18,14 +18,14 @@
 
 ## 采集命令
 
-先确认问题时间窗、时区和受影响 rank。进入一个新的可写目录。把 `START`、`END`、`PLOG_DIR` 和 `FRAMEWORK_LOG_DIR` 换成现场值。生成的文件保存在当前目录。
+先确认问题时间窗、时区和受影响 rank。rank 是分布式任务里的进程编号，通常在启动脚本、`rank table` 或训练框架日志里能看到。进入一个新的可写目录。把 `START`、`END`、`PLOG_DIR` 和 `FRAMEWORK_LOG_DIR` 换成现场值；这些变量没有默认值，不能原样照抄。生成的文件保存在当前目录。
 
 ```bash
-# 问题时间窗；按实际时间替换
-START="2026-08-28 10:00"
-END="2026-08-28 10:40"
+# 问题时间窗；换成故障实际起止时间，并注明时区
+START="<故障开始，例如 2026-08-28 10:00>"
+END="<故障结束，例如 2026-08-28 10:40>"
 
-# 内核日志
+# 内核日志；普通用户读不到 dmesg 时跳过，并在回传说明中注明
 dmesg -T > dmesg_$(hostname)_$(date +%Y%m%d_%H%M).log
 
 # 系统日志（有 journalctl 时）
@@ -37,24 +37,26 @@ DEVICE_ID=0
 npu-smi info -t board -i "$DEVICE_ID" > "npu_smi_board_$DEVICE_ID.txt"
 npu-smi info -t fault -i "$DEVICE_ID" > "npu_smi_fault_$DEVICE_ID.txt"
 
-# plog：列出从问题开始后仍有写入的候选文件
-PLOG_DIR="$HOME/ascend/log/plog"
+# plog：必须指向业务用户实际写入的目录。
+# 如果当前是 root，$HOME 是 /root，不能直接用它；改成业务用户的路径，例如：
+# PLOG_DIR="/home/<业务用户>/ascend/log/plog"
+PLOG_DIR="<业务用户的 ascend/log/plog 绝对路径>"
 find "$PLOG_DIR" -type f -name '*.log*' -newermt "$START" -print
 
-# 框架 / rank 日志：nohup.out、torchrun 输出、各 rank 目录，按现场实际路径打包
-FRAMEWORK_LOG_DIR="./framework-logs"
+# 框架 / rank 日志：必须换成现场实际目录，不能保留占位路径。
+FRAMEWORK_LOG_DIR="<框架日志目录绝对路径>"
 tar -czf "framework_$(hostname).tar.gz" -- "$FRAMEWORK_LOG_DIR"
 ```
 
 按日志内时间戳检查候选文件和相邻轮转文件。保留覆盖问题窗口的文件，包括事后仍在写入的活动日志。上面的 `find` 按文件修改时间筛选。
 
-在可写的交付目录中运行以下命令。把示例文件名换成上一步选出的相对路径，涵盖受影响的 Host 和 Device 日志。
+在可写的交付目录中运行以下命令。把示例文件名换成上一步选出的相对路径，涵盖受影响的 Host 和 Device 日志。下面的 `host/host-0.log`、`device/device-0.log` 只是格式示例，不能原样照抄。
 
 ```bash
-tar -czf "plog_$(hostname)_window.tar.gz" -C "$PLOG_DIR" -- "host/host-0.log" "device/device-0.log"
+tar -czf "plog_$(hostname)_window.tar.gz" -C "$PLOG_DIR" -- "<实际 Host 日志相对路径>" "<实际 Device 日志相对路径>"
 ```
 
-`npu-smi` 的子命令与参数随版本不同，先用 `npu-smi info -h` 核对；不支持 `-t fault` 时保留 `npu-smi info` 输出即可。
+`npu-smi` 的子命令与参数随版本不同，先用 `npu-smi info -h` 核对；不支持 `-t fault` 时保留 `npu-smi info` 输出即可。`fw`/`framework` 目录找不到时，不要生成 `framework_*.tar.gz`，在回传说明中写清原因。
 
 ## 客户需要返回
 

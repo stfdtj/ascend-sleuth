@@ -113,6 +113,7 @@ class RegistryTests(CollectorTestBase):
         for key in ("purpose", "environments", "privilege", "impact", "outputs", "consumer", "verification"):
             self.assertTrue(payload[key], key)
         self.assertTrue(payload["source_command"].startswith("python3 "))
+        self.assertIn("collector-results/env-snapshot", payload["customer_command"])
         self.assertTrue(payload["installed"])
         self.assertEqual(payload["consumer"], "ascend-dump-analyzer")
         entry, = payload["files"]
@@ -122,8 +123,9 @@ class RegistryTests(CollectorTestBase):
         self.assertEqual(entry["target"], source.name)
         customer = payload["customer_instructions"]
         self.assertIn(payload["bundle_command"], customer)
-        self.assertIn("snapshot-<host>.json", customer)
-        self.assertIn("发回报错或终端输出", customer)
+        self.assertIn("snapshot-$(hostname).json", customer)
+        self.assertIn("保留完整终端输出", customer)
+        self.assertIn("## 1. 采集内容", customer)
         self.assertNotIn(entry["source"], customer)
         self.assertNotIn(str(source), customer)
         self.assertNotIn(payload["consumer"], customer)
@@ -209,13 +211,14 @@ class BundleTests(CollectorTestBase):
         customer = (out / "README.md").read_text(encoding="utf-8")
         show = json.loads(run_cli(["show", "env-snapshot", "--json"]).stdout)
         self.assertEqual(customer, show["customer_instructions"])
-        self.assertIn("snapshot-<host>.json", customer)
+        self.assertIn("snapshot-$(hostname).json", customer)
         self.assertNotIn("ascend-dump-analyzer", customer)
         audit = json.loads((out / "collector-audit.json").read_text(encoding="utf-8"))
         self.assertEqual(audit["collectors"][0]["consumer"], "ascend-dump-analyzer")
         self.assertNotIn("consumer", manifest)
         self.assertIn("authorization", audit["provenance"])
-        self.assertNotIn("authorization", manifest["upstream"])
+        self.assertNotIn("upstream", manifest)
+        self.assertNotIn("provenance", manifest)
         self.assertEqual(audit["context"], {})
         self.assertEqual(audit["package"]["excluded"], [])
         self.assertEqual(audit["package"]["decisions"], [])
@@ -241,9 +244,8 @@ class BundleTests(CollectorTestBase):
         self.assertEqual(Path(bundle["internal_audit"]), out / "collector-audit.json")
         customer = (out / "README.md").read_text(encoding="utf-8")
         self.assertIn("sudo python3 scripts/collect_network_evidence.py --interval 10 --output network-window.json", customer)
-        self.assertIn("hostbind/network.py", customer)
+        self.assertIn("network-window.json", customer)
         self.assertNotIn(str(out), customer)
-        self.assertIn("collector.json", customer)
         self.assertNotIn("collector-audit.json", customer)
         self.assertTrue((out / "scripts" / "collect_network_evidence.py").is_file())
         self.assertTrue((out / "hostbind" / "network.py").is_file())
@@ -260,19 +262,28 @@ class BundleTests(CollectorTestBase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("ok", proc.stdout)
 
-    def test_manual_bundle_copies_instruction(self):
-        out = self.bundle("ibmc-dump")
-        self.assertTrue((out / "ibmc-dump.md").is_file())
-        self.assertTrue((out / "README.md").is_file())
-        manifest = json.loads((out / "collector.json").read_text(encoding="utf-8"))
-        self.assertIsNone(manifest["command"])
-        self.assertTrue(manifest["steps"])
+    def test_manual_bundle_with_context_copies_instruction(self):
+        _, payload = self.package_zip("manual-ibmc", ["ibmc-dump"], self.base_context())
+        root = self.extract_package("manual-ibmc", Path(payload["zip"]))
+        self.assertTrue((root / "ibmc-dump.md").is_file())
+        self.assertTrue((root / "README.md").is_file())
+        manifest = self.read_manifest(root)
+        collector = manifest["collectors"][0]
+        self.assertIsNone(collector["command"])
+        self.assertTrue(collector["steps"])
         for filename in ("ibmc-dump.md", "README.md"):
-            customer = (out / filename).read_text(encoding="utf-8")
-            self.assertIn("浏览器下载目录", customer)
+            customer = (root / filename).read_text(encoding="utf-8")
+            self.assertIn("浏览器下载", customer)
             self.assertIn("dump_info/", customer)
             self.assertNotIn("ibmc_analyzer", customer)
             self.assertNotIn("scripts/analyzers/", customer)
+
+    def test_manual_legacy_bundle_is_refused(self):
+        out = self.tmp / "bundles" / "manual-legacy"
+        proc = run_cli(["bundle", "ibmc-dump", "--out-dir", str(out)])
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--context", proc.stderr)
+        self.assertFalse(out.exists())
 
     def test_cpu_trace_bundle_recommends_scoped_capture(self):
         context = self.base_context(
@@ -293,8 +304,11 @@ class BundleTests(CollectorTestBase):
         self.assertNotIn(" -p ", command)
         self.assertIn("每 CPU 请求 1 MiB", manifest["impact"])
         customer = (root / "README.md").read_text(encoding="utf-8")
-        for expected in ("root", "获批的采集窗口", "逻辑 CPU 编号", "当前目录", ".tar.gz"):
+        for expected in ("root", "获批的采集窗口", "逻辑 CPU 编号", "collector-results/cpu-trace", ".tar.gz"):
             self.assertIn(expected, customer)
+        self.assertNotIn("内部诊断", customer)
+        self.assertNotIn("证据缺口", customer)
+        self.assertNotIn("采集必要性", customer)
 
     def test_high_cost_legacy_bundle_is_refused(self):
         out = self.tmp / "bundles" / "cpu-trace-legacy"
@@ -421,8 +435,11 @@ class PackageTests(CollectorTestBase):
         root = self.extract_package("no-repeat", Path(payload["zip"]))
         manifest = self.read_manifest(root)
         self.assertNotIn("env-snapshot", [collector["name"] for collector in manifest["collectors"]])
+        audit = json.loads((Path(payload["bundle_dir"]) / "collector-audit.json").read_text(encoding="utf-8"))
+        self.assertIn("不重复采集", audit["package"]["excluded"][0]["reason"])
         readme = (root / "README.md").read_text(encoding="utf-8")
-        self.assertIn("不重复采集", readme)
+        self.assertNotIn("不重复采集", readme)
+        self.assertNotIn("跳过", readme)
         with zipfile.ZipFile(Path(payload["zip"])) as archive:
             self.assertFalse(
                 any(name.startswith("collectors/env-snapshot/") for name in archive.namelist())
@@ -435,6 +452,173 @@ class PackageTests(CollectorTestBase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("没有可打包的采集器", proc.stderr)
+
+    def test_every_collector_customer_readme_is_self_contained(self):
+        context = self.base_context(
+            params={"cpu-trace": {"cpu_list": "0-7,16"}},
+            justifications={"cpu-trace": "只有 Host 调度证据能区分抢占与算子耗时"},
+            approvals={"cpu-trace": "工程师已确认采集窗口与 root 权限"},
+        )
+        for name in ("env-snapshot", "cpu-trace", "network-evidence", "cpu-power-audit", "ibmc-dump", "ascend-logs"):
+            with self.subTest(collector=name):
+                _, payload = self.package_zip(f"all-{name}", [name], context)
+                root = self.extract_package(f"all-{name}", Path(payload["zip"]))
+                readme = (root / "README.md").read_text(encoding="utf-8")
+                for section in (
+                    "## 1. 采集内容",
+                    "## 2. 前置条件",
+                    "## 3. 环境检查",
+                    "## 4. 执行步骤",
+                    "## 5. 参数说明",
+                    "## 6. 耗时、资源开销、业务影响与安全注意事项",
+                    "## 7. 结果检查",
+                    "## 8. 打包与回传",
+                    "## 9. 失败处理",
+                ):
+                    self.assertIn(section, readme)
+                for internal in (
+                    context["purpose"],
+                    context["hypothesis"],
+                    context["evidence_gap"],
+                    "existing_evidence",
+                    "consumer",
+                    "analyzer",
+                    "collector-audit",
+                    "已排除",
+                    "跳过：",
+                    "采集必要性",
+                    "证据缺口",
+                    "## 10.",
+                    "## 11.",
+                    "## 12.",
+                ):
+                    self.assertNotIn(internal, readme, internal)
+                manifest = self.read_manifest(root)
+                self.assertNotIn("context", manifest)
+                self.assertIn("execution", manifest)
+                self.assertEqual(manifest["execution"]["target"], context["target"])
+                if manifest.get("command"):
+                    self.assertIn(manifest["entry"], readme)
+                    self.assertIn(manifest["command"], readme)
+                    self.assertTrue((root / manifest["entry"]).is_file())
+                self.assertIn("command -v unzip", readme)
+                self.assertIn("ok=0", readme)
+                self.assertIn('[ "$ok" -eq 0 ]', readme)
+                summary = readme.split("## 1. 采集内容", 1)[1].split("## 2.", 1)[0]
+                for bad in ("用来判断", "用于核对", "检查", "回答"):
+                    self.assertNotIn(bad, summary, name)
+                    self.assertNotIn(bad, manifest.get("purpose", ""), name)
+                if name == "cpu-trace":
+                    self.assertIn("collector-results/cpu-trace", readme)
+                    self.assertIn("不需要再压缩", readme)
+                    self.assertIn("cpu_trace_*.tar.gz", readme)
+                    self.assertIn("root-or-sudo", readme)
+                    self.assertIn("awk", readme)
+                    self.assertIn("--cpu-list` 取值", readme)
+                    self.assertIn("else sudo bash", readme)
+                elif name in ("env-snapshot", "network-evidence", "cpu-power-audit"):
+                    self.assertIn(f"collector-results/{name}", readme)
+                    self.assertIn("tar -czf collector-results.tar.gz", readme)
+                    if name == "network-evidence":
+                        self.assertIn("不会覆盖已有输出", readme)
+                        self.assertIn("else sudo python3", readme)
+                    if name == "env-snapshot":
+                        self.assertNotIn("--weight-dir", manifest["duration"])
+                        self.assertNotIn("--weight-dir", manifest["disk"])
+                elif name == "ibmc-dump":
+                    self.assertIn("按以下步骤操作", readme)
+                    self.assertIn("dump_info/", readme)
+                    self.assertIn("不需要再压缩", readme)
+                    self.assertIn("至少有一个 iBMC 压缩包", readme)
+                    self.assertIn("*.tgz", readme)
+                    self.assertIsNone(manifest["command"])
+                else:
+                    self.assertIn("按以下步骤操作", readme)
+                    self.assertIn("tar -cf collector-results.tar", readme)
+                    self.assertIsNone(manifest["command"])
+                    self.assertLess(
+                        readme.index("先进入 `collector-results/ascend-logs/`"),
+                        readme.index("按以下步骤操作："),
+                    )
+                if name in ("ibmc-dump", "ascend-logs"):
+                    section4 = readme.split("## 4. 执行步骤", 1)[1].split("## 5.", 1)[0]
+                    self.assertNotIn("python3", section4)
+                    self.assertNotIn("sudo", section4)
+
+    def test_required_result_check_returns_nonzero_when_missing(self):
+        if os.name == "nt":
+            self.skipTest("Windows bash is WSL; run the generated block on the target Linux host")
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash not available")
+        _, payload = self.package_zip(
+            "check-exit", ["env-snapshot"], self.base_context()
+        )
+        root = self.extract_package("check-exit", Path(payload["zip"]))
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```bash\n(.*?)```", readme, re.S)
+        block = next(
+            value for value in blocks
+            if "ok=0" in value and "snapshot-*.json" in value
+        )
+        work = self.tmp / "check-exit-run"
+        work.mkdir()
+        script = work / "check.sh"
+        script.write_text(block, encoding="utf-8", newline="\n")
+        missing = subprocess.run(
+            [bash, str(script)], cwd=work, capture_output=True, text=True, encoding="utf-8"
+        )
+        self.assertNotEqual(missing.returncode, 0, missing.stdout + missing.stderr)
+        result_dir = work / "collector-results" / "env-snapshot"
+        result_dir.mkdir(parents=True)
+        (result_dir / "snapshot-host.json").write_text("{}", encoding="utf-8")
+        present = subprocess.run(
+            [bash, str(script)], cwd=work, capture_output=True, text=True, encoding="utf-8"
+        )
+        self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
+
+    def test_tar_packaging_round_trip(self):
+        tar = shutil.which("tar")
+        if not tar:
+            self.skipTest("tar not available")
+        work = self.tmp / "tar-round-trip"
+        result_dir = work / "collector-results"
+        result_dir.mkdir(parents=True)
+        (result_dir / "one.json").write_text("{}", encoding="utf-8")
+        (result_dir / "two.log").write_text("x", encoding="utf-8")
+        archive = work / "collector-results.tar"
+        subprocess.run(
+            [tar, "-cf", str(archive), "-C", str(work), "collector-results"],
+            check=True,
+            capture_output=True,
+        )
+        listing = subprocess.run(
+            [tar, "-tf", str(archive)], check=True, capture_output=True, text=True, encoding="utf-8"
+        ).stdout
+        self.assertIn("collector-results/one.json", listing)
+        self.assertIn("collector-results/two.log", listing)
+        self.assertEqual(
+            len([line for line in listing.splitlines() if line and line[-1] != "/"]), 2
+        )
+
+    def test_multi_collector_readme_uses_shared_results_directory(self):
+        context = self.base_context(
+            params={"cpu-trace": {"cpu_list": "0-7,16"}},
+            justifications={"cpu-trace": "只有 Host 调度证据能区分抢占与算子耗时"},
+            approvals={"cpu-trace": "工程师已确认采集窗口与 root 权限"},
+        )
+        _, payload = self.package_zip(
+            "multi-results",
+            ["env-snapshot", "cpu-trace", "network-evidence"],
+            context,
+        )
+        root = self.extract_package("multi-results", Path(payload["zip"]))
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        for name in ("env-snapshot", "cpu-trace", "network-evidence"):
+            self.assertIn(f"collector-results/{name}/", readme)
+            self.assertIn(f"mkdir -p collector-results/{name}", readme)
+        self.assertIn("tar -cf collector-results.tar -C . collector-results", readme)
+        self.assertNotIn("collector-audit.json", readme)
 
     def test_customer_manifest_and_audit_are_separated(self):
         context = self.base_context(
@@ -456,7 +640,12 @@ class PackageTests(CollectorTestBase):
         self.assertNotIn("warnings", customer)
         self.assertNotIn("excluded", customer["package"])
         self.assertNotIn("decisions", customer["package"])
-        self.assertNotIn("authorization", customer["provenance"])
+        self.assertNotIn("provenance", customer)
+        self.assertNotIn("context", customer)
+        self.assertNotIn("hypothesis", customer)
+        self.assertNotIn("evidence_gap", customer)
+        self.assertIn("execution", customer)
+        self.assertEqual(customer["execution"]["target"], context["target"])
         for collector in customer["collectors"]:
             for key in ("consumer", "verification", "notes", "sensitive", "justification", "approval"):
                 self.assertNotIn(key, collector)
@@ -481,6 +670,7 @@ class PackageTests(CollectorTestBase):
             by_name["cpu-trace"]["justification"], "只有 Host 调度证据能区分抢占与算子耗时"
         )
         self.assertEqual(by_name["cpu-trace"]["approval"], "工程师已确认采集窗口与 root 权限")
+        self.assertIn("cpu_trace_collect.sh", by_name["cpu-trace"]["command_planned"])
         self.assertEqual(
             [item["collector"] for item in audit["package"]["excluded"]], ["ascend-logs"]
         )
@@ -511,6 +701,9 @@ class PackageTests(CollectorTestBase):
         self.assertNotIn("collector-audit.json", delivery)
         customer = json.loads((out / "collector.json").read_text(encoding="utf-8"))
         audit = json.loads((out / "collector-audit.json").read_text(encoding="utf-8"))
+        readme = (out / "README.md").read_text(encoding="utf-8")
+        self.assertIn("保留原有的相对路径和子目录", readme)
+        self.assertIn("collectors/env-snapshot", readme)
         self.assertNotIn("consumer", customer["collectors"][0])
         self.assertEqual(audit["collectors"][0]["consumer"], "ascend-dump-analyzer")
         self.assertEqual(Path(payload["internal_audit"]), out / "collector-audit.json")
@@ -532,9 +725,40 @@ class PackageTests(CollectorTestBase):
         root = self.extract_package("decisions", Path(payload["zip"]))
         manifest = self.read_manifest(root)
         self.assertEqual([collector["name"] for collector in manifest["collectors"]], ["env-snapshot"])
+        audit = json.loads(
+            (Path(payload["bundle_dir"]) / "collector-audit.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            [decision["reason"] for decision in audit["package"]["decisions"]],
+            ["先看网卡证据", "同时间窗日志已有"],
+        )
         readme = (root / "README.md").read_text(encoding="utf-8")
-        self.assertIn("延迟：先看网卡证据", readme)
-        self.assertIn("跳过：同时间窗日志已有", readme)
+        self.assertNotIn("先看网卡证据", readme)
+        self.assertNotIn("同时间窗日志已有", readme)
+        self.assertNotIn("cpu-trace", readme)
+        self.assertNotIn("ascend-logs", readme)
+
+    def test_needs_confirmation_reason_stays_internal(self):
+        reason = "先排除网卡假设再决定是否采 Host trace"
+        context = self.base_context(
+            decisions=[{"collector": "cpu-trace", "decision": "needs_confirmation", "reason": reason}]
+        )
+        _, payload = self.package_zip(
+            "needs-confirmation", ["env-snapshot", "cpu-trace"], context
+        )
+        root = self.extract_package("needs-confirmation", Path(payload["zip"]))
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("待确认执行条件", readme)
+        self.assertNotIn(reason, readme)
+        customer = self.read_manifest(root)
+        cpu_customer = next(item for item in customer["collectors"] if item["name"] == "cpu-trace")
+        self.assertIsNone(cpu_customer["command"])
+        self.assertNotIn(reason, cpu_customer["missing"])
+        audit = json.loads(
+            (Path(payload["bundle_dir"]) / "collector-audit.json").read_text(encoding="utf-8")
+        )
+        cpu = next(item for item in audit["collectors"] if item["name"] == "cpu-trace")
+        self.assertIn(reason, " ".join(cpu["missing"]))
 
     def test_duplicate_decisions_are_rejected(self):
         context = self.base_context(
@@ -561,8 +785,16 @@ class PackageTests(CollectorTestBase):
         root = self.extract_package("cpu-pending", Path(payload["zip"]))
         readme = (root / "README.md").read_text(encoding="utf-8")
         self.assertIn("当前不要执行", readme)
-        self.assertNotIn("```bash", readme)
-        self.assertIn("必要性说明", readme)
+        self.assertNotIn("cpu_trace_collect.sh", readme)
+        self.assertNotIn("必要性", readme)
+        pending_manifest = self.read_manifest(root)
+        self.assertIsNone(pending_manifest["command"])
+        pending_audit = json.loads(
+            (Path(payload["bundle_dir"]) / "collector-audit.json").read_text(encoding="utf-8")
+        )
+        pending_cpu = pending_audit["collectors"][0]
+        self.assertIn("cpu_trace_collect.sh", pending_cpu["command_planned"])
+        self.assertIn("必要性说明", " ".join(pending_cpu["missing"]))
 
         context = self.base_context(
             params={"cpu-trace": {"cpu_list": "0-7,16"}},
@@ -575,8 +807,12 @@ class PackageTests(CollectorTestBase):
         self.assertIn("--cpu-list '0-7,16'", collector["command"])
         root = self.extract_package("cpu-ready", Path(payload["zip"]))
         readme = (root / "README.md").read_text(encoding="utf-8")
-        self.assertIn("高成本", readme)
-        self.assertIn("必要性", readme)
+        self.assertIn("现场授权", readme)
+        self.assertIn("cpu_trace_collect.sh", readme)
+        self.assertNotIn("内部诊断", readme)
+        self.assertNotIn("必要性", readme)
+        ready_manifest = self.read_manifest(root)
+        self.assertIn("collector-results/cpu-trace", ready_manifest["command"])
 
     def test_zip_requires_context(self):
         out = self.tmp / "packages" / "missing-context"
@@ -627,7 +863,8 @@ class PackageTests(CollectorTestBase):
                 self.assertNotIn("source_absolute", text)
         manifest = self.read_manifest(root)
         self.assertNotIn("source_absolute", json.dumps(manifest, ensure_ascii=False))
-        self.assertTrue(manifest["provenance"]["commit"])
+        self.assertNotIn("provenance", manifest)
+        self.assertNotIn("source", json.dumps(manifest, ensure_ascii=False))
 
     def test_manual_collector_zip_uses_steps(self):
         out, payload = self.package_zip("manual", ["ibmc-dump"], self.base_context())

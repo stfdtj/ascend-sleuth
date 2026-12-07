@@ -59,7 +59,7 @@ python3 scripts/collectors/cli.py show env-snapshot --json
 # 准备一个采集器的目录（不生成 ZIP，兼容旧用法）
 python3 scripts/collectors/cli.py bundle network-evidence --out-dir "<工程师可访问的新目录>" --json
 
-# 生成可交付的单个 ZIP：一个或多个采集器，README 按本次故障写
+# 生成可交付的单个 ZIP：一个或多个采集器，README 是客户操作指南
 python3 scripts/collectors/cli.py bundle env-snapshot network-evidence \
   --out-dir "<工程师可访问的新目录>" --context "<上下文 JSON>" --zip --json
 ```
@@ -68,9 +68,11 @@ python3 scripts/collectors/cli.py bundle env-snapshot network-evidence \
 
 单采集器 ZIP 的文件在根目录；多采集器 ZIP 放在 `collectors/<采集器名>/` 下，避免同名文件冲突。ZIP 根目录固定有 `README.md` 与 `collector.json`。
 
-客户用 `README.md` 执行并回传；工程师用 `collector.json` 核对采集器清单、文件 SHA-256 与来源。`collector.json` 随 ZIP 下发，只放客户交付需要的信息，客户不需要修改。
+客户用 `README.md` 执行并回传；工程师用 `collector.json` 核对采集器清单、命令、用途、适用环境、权限、影响、产物与文件 SHA-256。`collector.json` 随 ZIP 下发，只放客户交付需要的信息，不写仓库来源、commit 历史、许可或内部审计；其中的 `version` 只是版本标识（上游短 commit），不是完整来源记录。客户不需要修改。
 
-工程师内部审计写到同目录的 `collector-audit.json`，不放进 ZIP，也不随交付文件发送。审计文件保留跳过/延迟理由、`consumer`、`verification`、`notes`、授权记录、工程师本地绝对路径等内部信息；CLI 的 `internal_audit` 指向它。
+客户 `README.md` 只写操作：采集内容、前置条件、环境检查、执行步骤、参数说明、耗时/资源/影响/安全、结果检查、打包回传和失败处理。它不写诊断假设、证据缺口、采集必要性、跳过理由、Analyzer 选择或内部审批。
+
+工程师内部审计写到同目录的 `collector-audit.json`，不放进 ZIP，也不随交付文件发送。审计文件保留完整上下文、跳过/延迟理由、`consumer`、`verification`、`notes`、授权记录、工程师本地绝对路径等内部信息；CLI 的 `internal_audit` 指向它。
 
 ## 上下文 JSON
 
@@ -78,16 +80,17 @@ python3 scripts/collectors/cli.py bundle env-snapshot network-evidence \
 
 关键行为：
 
-- `already_collected` 里的采集器被排除，客户 README 与内部审计记录「已有材料覆盖，不重复采集」。
-- `decisions` 里的 `skipped`、`deferred`、`needs_confirmation` 必须写理由；跳过或延迟的采集器不进包，理由保留在内部审计与 README。
+- `already_collected` 里的采集器被排除，理由只写内部审计；客户 README 不展示跳过项。
+- `decisions` 里的 `skipped`、`deferred`、`needs_confirmation` 必须写理由；跳过或延迟的采集器不进包，理由保留在内部审计。
 - `needs_confirmation` 的采集项不给可执行命令：`missing` 列出缺的执行条件，补齐后重新打包。
-- 高成本采集（如 `cpu-trace`）需要 `justifications` 与 `approvals` 同时存在，否则同样标为待确认。
+- 高成本采集（如 `cpu-trace`）需要必要性说明（`justifications` 或 `params.<name>.justification`）与授权（`approvals` 或 `params.<name>.approval`），否则同样标为待确认。
+- 低/中成本采集器不强制 `justification`；内部审计只记录上下文里实际提供的内容。工程师答复中的「为什么推荐」由 Agent 结合 `purpose`、`evidence_gap`、`outputs` 和 `consumer` 写，不把空字段当成已论证。
 
 ## 推荐给工程师时带什么
 
-从 `show --json` 取实际源文件路径和 `bundle_command`。打开脚本或说明核对参数、依赖和生成文件。用 `bundle --zip` 生成一个 ZIP，把 `zip`、`collectors[].status`、`internal_audit` 一起给工程师；审计文件含 `excluded`、`warnings` 与完整上下文。`customer_instructions` 可作为单采集器说明的底稿；ZIP 内的 `README.md` 已按本次上下文生成，优先用它。
+从 `show --json` 取实际源文件路径、`customer_command` 与 `files[].exists`。`show` 的单采集器命令只用于核对；`--zip` 包内命令以生成的 `README.md` 为准。用 `bundle --zip` 生成一个 ZIP，把 `zip`、`collectors[].status`、`internal_audit` 一起给工程师；审计文件含 `excluded`、`warnings` 与完整上下文。
 
-给工程师列出发哪个 ZIP、其中有哪些采集器，以及回传后要验证的问题。客户说明用包内文件名和相对路径，写明执行环境、完整命令、权限、运行影响、输出目录和回传文件。脚本未生成结果时收集报错。
+工程师内部说明至少写：已有的关键证据、还缺什么、为什么推荐这个采集器、它能拿到什么数据、为什么暂不推荐其他高成本采集器、结果回来后怎么继续、ZIP 的实际本地路径、是否还需要确认执行条件。客户说明直接用包内 `README.md`，只保留操作内容；不要转述诊断假设、证据缺口或内部审批。
 
 `cpu-trace` 需要 root，并在采样时开启 ftrace。使用经过确认的业务 CPU 范围和获批的采集窗口。`network-evidence` 与 `cpu-power-audit` 读取运行状态。
 
@@ -116,7 +119,7 @@ python3 scripts/collectors/cli.py show cpu-trace --json
 | 缺少执行条件 | 「还不确定业务 CPU 范围，也没拿到采集窗口」 | `cpu-trace` 标为 `needs_confirmation`，README 不给可执行命令 |
 | 多采集器 | 「同时缺环境版本、CPU 频率和网卡 IRQ」 | ZIP 含多个采集器，文件在 `collectors/<名字>/` 下 |
 
-打开 `python3 scripts/shared_dir.py traces` 打印目录里的本单 trace，搜 `purpose: collect`，核对 `collector`、`decision`、`reason`。生成 ZIP 后检查：ZIP 只含 `README.md`、客户 `collector.json`、脚本与依赖；`collector-audit.json` 留在同目录；包内没有采集产物、本地绝对路径或 `source_absolute`。
+打开 `python3 scripts/shared_dir.py traces` 打印目录里的本单 trace，搜 `purpose: collect`，核对 `collector`、`decision`、`reason`。生成 ZIP 后检查：ZIP 只含 `README.md`、客户 `collector.json`、脚本、人工采集说明与依赖；`collector-audit.json` 留在同目录；包内没有采集产物、本地绝对路径或 `source_absolute`。
 
 ## 来源与许可
 
