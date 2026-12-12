@@ -199,12 +199,12 @@ sediment_candidates:
 - TL;DR 先给当前判断、关键证据与未验证边界，不按行数裁剪
 - 代码围栏闭合；不强制画图或包含 `classDef`
 - 报告点名的证据文件在仓库里真的存在
-- 报告有第 8 节时，trace 必须有 `sediment_candidates`（不写两套）
+- 报告有「沉淀建议」一节时，trace 必须有 `sediment_candidates`（不写两套）
 - **有原件的引文核过**：`python scripts/verify_evidence.py traces/<session>.yaml --root <原件根>`（同一脚本家族，同样不进 CI）——它逐条重读原件比对，退出非零表示至少一条引文不能用；报告里对应的结论已按第 3 节降级。没有原件的单子这条为空（无原件可核不是问题）
 
 修订时另加三条（详见第 2 节）：
 
-- 第 10 节追加了一行（日期 + 依据来源 + 改了什么），且旧结论没有被静默删除
+- 「修订记录」追加了一行（日期 + 依据来源 + 改了什么），且旧结论没有被静默删除
 - 改动涉及第 8 节时，trace 的 `sediment_candidates` / `sedimented` 已同步
 - trace 追了一条 `{action: report, ...}`（让"报告被维护过"可观测）
 

@@ -176,7 +176,7 @@ def main() -> int:
             cands = doc.get("sediment_candidates") or []
             if not cands:
                 body = find_section(sections, "沉淀建议")[1].strip()
-                if re.match(r"(?:无|暂无|没有|本轮无|本次无)", body):
+                if re.match(r"(?:无|无候选|暂无(?:沉淀)?候选|(?:本轮|本次)无(?:可沉淀内容|沉淀候选))(?:[。；;\n]|$)", body):
                     ok("报告与 trace 均无沉淀候选")
                 else:
                     failures.append("报告列了沉淀建议，但 trace 没有候选；无候选时请明确说明")

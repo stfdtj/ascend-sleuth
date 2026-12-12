@@ -66,6 +66,10 @@ class ReportLintTest(unittest.TestCase):
                             "sediment_candidates: []")
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_uncertain_candidate_is_not_an_empty_candidate_statement(self):
+        text = SHORT + "\n## 沉淀建议\n无法确定是否通用，先起 reference 草稿交人审。\n"
+        self.assertEqual(self.check(text, "sediment_candidates: []").returncode, 1)
+
     def test_code_example_cannot_supply_required_evidence_section(self):
         text = SHORT.replace("## 证据", "## 附件")
         result = self.check(text + "\n```text\n## 证据\n示例而非现场证据。\n```\n")
