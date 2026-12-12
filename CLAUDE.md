@@ -4,7 +4,7 @@
 
 ## Overview
 
-ascend-sleuth 是昇腾 NPU 训练/推理问题的 Agent Skills 诊断系统。本仓是知识/skill 仓——无 build、无 lint、无测试套件，内容是 YAML case、Markdown skill 与 postmortem。系统概述见 `README.md`。
+ascend-sleuth 是昇腾 NPU 训练/推理问题的 Agent Skills 诊断系统。仓库以知识和诊断流程为主，也包含面板、脚本、构建检查与测试；验证命令以对应模块和 CI 工作流为准。系统概述见 `README.md`。
 
 ## 内容放置与加载
 
@@ -53,7 +53,7 @@ ascend-sleuth 是昇腾 NPU 训练/推理问题的 Agent Skills 诊断系统。�
 - **私有面脱敏**：`knowledge/` 与 `postmortems/` 含客户数据，入库前脱敏；`src-code/` 只作本地分析缓存，知识库只记结论 + `source_ref` 指针。
 - **No more than 2 consecutive failed case attempts** — fall back to human on the third.
 - **Log clipping is mandatory.** 只把失败段日志 + 报错栈尾贴进上下文；完整 profiler 数据会撑爆约 120K token 的推理甜点区。
-- **人读文本行文**：写任何给人看或给人审的文本按 `docs/spec/writing-norms.md`；一段只放一件事，按内容分段，不按字数或句数截断；动笔前读其「输出场景与适用边界」及 §1；解释陌生机制或配置时按需读 §7。提交前把改动段落对照 §1 再走一遍；改动碰到人读文本时，预核另给可读性、逻辑性、黑话三项判定。机械可判的切片在各面自己的门里，不替代独立预核。五类高频自查：① 陌生简称说明实际作用，对方已理解的不重复解释；② 类比须有真实机制与边界；③ 无强调副词与自我评价；④ 同一事物不两个名字；⑤ 引用结论给出处（`文件:行号`、命令或编号）。
+- **人读文本行文**：写任何给人看或给人审的文本按 `docs/spec/writing-norms.md`；一段只放一件事，按内容分段，不按字数或句数截断；编辑文档时按需读其「输出场景与适用边界」及相关条目；解释陌生机制或配置可参考 §7。提交前检查改动是否保留事实、证据、限制与下一步；改动碰到人读文本时，预核另给可读性、逻辑性、黑话三项判定。机械可判的切片在各面自己的门里，不替代独立预核。五类高频自查：① 陌生简称说明实际作用，对方已理解的不重复解释；② 类比须有真实机制与边界；③ 无强调副词与自我评价；④ 同一事物不两个名字；⑤ 引用结论给出处（`文件:行号`、命令或编号）。
 - **代号有生存范围**：`docs/glossary.yaml` 每条带 `scope`；越界由 `scripts/render_review_summary.py --scan` 报出。`docs/adr/` 与 `proposals/` 豁免。
 - **回复口吻**：围绕当前问题把发生的事、解释它的证据与下一步连起来；实验或方案说明哪些证据改变选择，能判断时给建议及条件，不机械分栏。陌生机制先用具体场景建立理解，再说明相关组件如何处理数据；需要配置时把设置与运行结果连起来，给可修改的内容和实现限制。只选当前理解和决定必需的信息，其余留待追问；只问命令就直接给命令。比较项用表，修改用代码块，步骤或关系按需要用列表/图，不把复杂配置压进长段落，也不套固定教学模板。语言自然专业，不用抽象名词或刻意口语、隐喻替代准确判断。完整策略与例子在行文规范。事实、推断、假设示例与建议分清；交接先核证据，不照抄上一位 agent 的措辞。字段、路径、命令、错误码与数值原样保留。
 - **Check-admission criterion (what deserves CI):** only rules that are ①mechanically checkable, ②have deterministic consequences, ③proven recurrent (failed ≥2×) go into CI. Judgmental norms stay as execution instructions + review spot-checks — never fake-hardened (原则六).
