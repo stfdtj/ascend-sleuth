@@ -35,6 +35,14 @@ git diff --name-status 49dc9605...HEAD
 
 逐条实施状态见 [问题与修改类型](../demo-assets/language-readability/finding-status.json)。原 Review 的 [八组摘录设计](../demo-assets/language-readability/review-samples.json)、[本次固定输入](../demo-assets/language-readability/acceptance-inputs.json) 和 [覆盖清单](../demo-assets/language-readability/coverage.csv) 随分支提供。覆盖清单记录上游基线全部 1934 个文件，区分文本扫描、已修改差异和历史保护范围；文本扫描不等于全文件逐段人工签收。剩余用户界面分支、全部知识词条和所有历史输出没有逐段人工验收，实际画面及用户操作理解仍需工作机验证。
 
+### 本地检查结果
+
+- 报告回归 9 项、扫描范围 2 项、预核 25 项、Prompt 引用 5 项、审读工具 9 项、搜索 CLI 22 项，以及导入依赖/子进程编码 4 项，共 76 项相关 Python 测试通过。
+- 诊断工作台渲染冒烟 690 条断言通过；实验台客户端测试通过。
+- 面板离线渲染、面板包检查、两套 bundle 源与生成物一致性、文档目录、自包含及测试可移植性检查通过。
+- Windows 离线面板检查最初因 CRLF 抽取函数失败、注释被误识别为文案而失败，已分别修正检查器并重跑通过；不修改生产函数和状态逻辑。
+- 未运行工作机 DeepSeek 正式对照，也未以这些测试替代首次使用者的页面操作验收。
+
 ## 在工作机准备两个版本
 
 以下在已有仓库目录运行，不切换或覆盖当前工作区；若 `fork` 未配置，先把它指向自己的 fork。示例使用 Linux shell，路径可按工作机调整。
