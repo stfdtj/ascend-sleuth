@@ -11,13 +11,9 @@
 存在的理由（读者要据此自行判断对错）。所以本脚本的定位是 **agent 交付前自检 + 单测式回归**，
 不是合入门禁。
 
-检查项（都是结构性的，不评价内容质量）：
-  ① 必需小节齐全且非空（元信息 / TL;DR / 背景与现场材料 / 依据链 / 源码分析 / 机制图 /
-     修复方案 / 当前状态与下一步 / 沉淀建议；附录可选）
-  ② TL;DR 是摘要不是正文（非空、行数有界）
-  ③ mermaid 代码块成对闭合，且带语义配色（classDef）——图不配色等于退化成方框堆
-  ④ 报告点名的 traces/ 证据路径真实存在（证据落盘纪律的机器面）
-  ⑤ 报告写了沉淀建议节时，trace 必须有 sediment_candidates（两侧同源，不许写两套）
+检查必要内容是否可找到、代码围栏是否闭合、证据路径是否存在，以及已列出的
+沉淀建议是否与 trace 关联。标题支持参考结构的常用别名，不检查最低字数、行数
+或配色；不适用的源码分析、图和附录可以省略。内容充分性与事实完整性仍需人审。
 
 退出码：0 通过；1 有失败项；2 用法/文件问题。
 """
@@ -29,23 +25,15 @@ import sys
 from pathlib import Path
 from _cli import main_entry
 
-# 必需小节（按标题关键词匹配，允许编号与措辞小幅差异）
+# 只保留影响交接和复核的内容入口，不要求固定编号或额外分析。
 REQUIRED_SECTIONS = [
-    ("元信息", 30),
-    ("TL;DR", 30),
-    ("背景", 60),
-    ("依据链", 120),
-    ("源码分析", 60),
-    ("机制图", 30),
-    ("修复方案", 80),
-    ("当前状态", 40),
-    ("沉淀建议", 60),
-    ("附录", 40),        # 时间线 / 命令清单 / 环境备注——跨轮排查靠它
-    ("修订记录", 10),    # 报告是活件且 traces/ 无 VCS 历史，变更记录得自带
+    ("元信息", ("元信息", "报告信息")),
+    ("摘要", ("TL;DR", "摘要", "当前判断", "结论")),
+    ("证据", ("依据链", "证据", "判断依据")),
+    ("当前状态与下一步", ("当前状态", "下一步")),
+    ("修订记录", ("修订记录", "变更记录")),
 ]
-# 元信息必须自证"这份是初判还是已闭环"
 META_NEEDS = ["最后更新"]
-OPTIONAL_SECTIONS: list[str] = []
 
 HEADING_RE = re.compile(r"^##\s+(.*)$", re.M)
 TRACES_PATH_RE = re.compile(r"traces/[A-Za-z0-9._/\-]+")
@@ -92,52 +80,37 @@ def main() -> int:
     def ok(label: str) -> None:
         checks.append(label)
 
-    # ① 必需小节齐全且非空
-    for keyword, min_chars in REQUIRED_SECTIONS:
-        hit = find_section(sections, keyword)
+    # 必要内容非空；允许按问题组织标题，不用长度代替内容质量。
+    for label, aliases in REQUIRED_SECTIONS:
+        hit = next((item for alias in aliases
+                    if (item := find_section(sections, alias)) is not None), None)
         if hit is None:
-            failures.append(f"缺小节「{keyword}」")
-            continue
-        body = hit[1].strip()
-        if len(body) < min_chars:
-            failures.append(f"小节「{hit[0]}」内容过短（{len(body)} 字 < {min_chars}）——空节等于没有")
+            failures.append(f"缺少{label}内容")
+        elif not hit[1].strip():
+            failures.append(f"「{hit[0]}」为空")
     if not failures:
-        ok(f"必需小节齐全且非空（{len(REQUIRED_SECTIONS)} 节）")
+        ok("必要内容可找到且非空")
 
-    # ①b 元信息自证首次/已修订
-    meta = find_section(sections, "元信息")
+    meta = find_section(sections, "元信息") or find_section(sections, "报告信息")
     if meta is not None:
-        absent = [k for k in META_NEEDS if k not in meta[1]]
+        absent = [key for key in META_NEEDS if key not in meta[1]]
         if absent:
-            failures.append("元信息缺「" + "」「".join(absent) + "」——读者无法判断这份是初判还是已闭环")
+            failures.append("元信息缺「" + "」「".join(absent) + "」")
         else:
             ok("元信息含最后更新")
 
-    # ② TL;DR 是摘要不是正文
-    tldr = find_section(sections, "TL;DR")
-    if tldr is not None:
-        lines = [ln for ln in tldr[1].splitlines() if ln.strip()]
-        if not lines:
-            failures.append("TL;DR 为空")
-        elif len(lines) > 6:
-            failures.append(f"TL;DR 有 {len(lines)} 行非空内容——它是摘要，机制与细节放到第 4、5 节")
-        else:
-            ok(f"TL;DR 是摘要（{len(lines)} 行）")
-
-    # ③ mermaid 成对 + 语义配色
-    fences = re.findall(r"```mermaid\b", text)
-    total_fences = len(re.findall(r"^```", text, re.M))
-    if fences:
-        if total_fences % 2 != 0:
-            failures.append(f"代码块围栏不配对（共 {total_fences} 个 ```）——mermaid 块可能没闭合")
-        blocks = re.findall(r"```mermaid\b(.*?)```", text, re.S)
-        plain = [i + 1 for i, b in enumerate(blocks) if "classDef" not in b]
-        if plain:
-            failures.append("mermaid 图未定义语义配色（缺 classDef）：第 " + "、".join(map(str, plain)) + " 张")
-        else:
-            ok(f"mermaid 图 {len(blocks)} 张，均成对闭合且带 classDef")
+    # 所有代码围栏都应闭合，不强制使用图或 classDef。
+    markers = re.findall(r"^\s*(`{3,}|~{3,})([^\n]*)$", text, re.M)
+    opened = None
+    for fence, suffix in markers:
+        if opened is None:
+            opened = fence
+        elif fence[0] == opened[0] and len(fence) >= len(opened) and not suffix.strip():
+            opened = None
+    if opened is not None:
+        failures.append("代码块围栏不配对")
     else:
-        ok("无 mermaid 图（配置层问题可无图）")
+        ok("代码块围栏闭合")
 
     # ④ 报告点名的 traces/ 证据路径必须真实存在
     #

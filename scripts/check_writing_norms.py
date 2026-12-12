@@ -92,24 +92,34 @@ def iter_targets(extra: list[str]) -> list[Path]:
     return [p for p in paths if p.exists()]
 
 
+def relative_name(path: Path) -> str:
+    """按仓库内相对路径判范围，同时支持绝对路径和 Windows 分隔符。"""
+    try:
+        path = path.resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        pass
+    return path.as_posix().replace("\\", "/")
+
+
 def check_file(path: Path) -> list[tuple[str, int, str, str]]:
     hits: list[tuple[str, int, str, str]] = []
+    rel = relative_name(path)
     text = path.read_text(encoding="utf-8")
     clean, mapping = strip_code(text)
-    if str(path).startswith("docs/adr/"):
+    if rel.startswith("docs/adr/"):
         return []  # ADR 是只追加档案，常引外部原值，不做行文回溯
-    is_prose_face = not str(path).startswith("skills/")
+    is_prose_face = not rel.startswith("skills/")
     lines = clean.splitlines()
     for rid, desc, pat in RULES:
-        if rid == "42" and (path == Path("docs/spec/writing-norms.md")
-                            or str(path).startswith("docs/adr/")):
+        if rid == "42" and (rel == "docs/spec/writing-norms.md"
+                            or rel.startswith("docs/adr/")):
             continue  # #42：本文件自身是反例；ADR 只追加、常引外部原值
         if rid in PROSE_ONLY and not is_prose_face:
             continue
         for idx, line in enumerate(lines):
             if not line.strip() or line.strip().startswith(SKIP_CTX):
                 continue
-            if rid in ("25", "32", "33", "37", "43") and path == Path("docs/spec/writing-norms.md") and line.lstrip().startswith("|"):
+            if rid in ("25", "32", "33", "37", "43") and rel == "docs/spec/writing-norms.md" and line.lstrip().startswith("|"):
                 continue  # 反例列表格行：命中即反例原值（43 的对照表也在表格里）
             if "norms-allow" in line or (idx > 0 and "norms-allow" in lines[idx - 1]):
                 continue  # 行内豁免标记（含前一行声明）：原值例外，见 writing-norms §2
@@ -121,11 +131,15 @@ def check_file(path: Path) -> list[tuple[str, int, str, str]]:
                 if rid == "33" and (m.group(0).endswith("°C") or "%" in m.group(0)):
                     continue  # % 与 ° 紧贴数字是合规写法
                 hits.append((rid, mapping[idx], desc, m.group(0)[:40]))
+    # 句长与空格使用同一范围，skills 不按句长扫描。
+    if not is_prose_face:
+        return hits
+
     # 25 句长（剔除行内代码内容后计数，量的是散文）
     for idx, line in enumerate(lines):
         if re.search(r"<\w+ |href=", line) or sum(c.isascii() and c.isalpha() for c in line) > len(line) * 0.5:
             continue  # HTML 行与英文为主的句子不量中文句长
-        if path == Path("docs/spec/writing-norms.md") and line.lstrip().startswith("|"):
+        if rel == "docs/spec/writing-norms.md" and line.lstrip().startswith("|"):
             continue  # 本文件的表格行是规则与反例，不是散文
         prose = re.sub(r"`[^`]*`", "", line)
         for sent in SENT_SPLIT.split(prose):
