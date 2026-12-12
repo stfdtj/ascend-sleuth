@@ -42,6 +42,11 @@ docs/assets/README.md,text,递归文本扫描；不等于逐段人工签收
 docs/assets/logo-dark.svg,text,递归文本扫描；不等于逐段人工签收
 docs/assets/logo.svg,text,递归文本扫描；不等于逐段人工签收
 docs/demo-assets/ascend-replay-hd.gif,binary,未审阅二进制或链接
+docs/demo-assets/language-readability/acceptance-inputs.json,text,本次新增验收交付物；不含原始Trace或模型回答
+docs/demo-assets/language-readability/coverage.csv,text,本次新增验收交付物；不含原始Trace或模型回答
+docs/demo-assets/language-readability/finding-status.json,text,本次新增验收交付物；不含原始Trace或模型回答
+docs/demo-assets/language-readability/review-samples.json,text,本次新增验收交付物；不含原始Trace或模型回答
+docs/demo-assets/language-readability/rsi-workbench-copy.patch,text,本次新增验收交付物；不含原始Trace或模型回答
 docs/demo-walkthrough.md,text,递归文本扫描；不等于逐段人工签收
 docs/diagrams/ascend-sleuth-architecture.html,text,递归文本扫描；不等于逐段人工签收
 docs/diagrams/ascend-sleuth-architecture.png,binary,未审阅二进制或链接
@@ -64,6 +69,7 @@ docs/guide/git-workflow.md,text,人工修改并审查差异；保留原值与行
 docs/guide/handoff.md,text,递归文本扫描；不等于逐段人工签收
 docs/guide/issue-ingest-pipeline.md,text,递归文本扫描；不等于逐段人工签收
 docs/guide/knowledge-acquisition.md,text,递归文本扫描；不等于逐段人工签收
+docs/guide/language-readability-acceptance.md,text,本次新增验收交付物；不含原始Trace或模型回答
 docs/guide/metrics.md,text,递归文本扫描；不等于逐段人工签收
 docs/guide/reference-ingest-pipeline.md,text,递归文本扫描；不等于逐段人工签收
 docs/guide/scripts.md,text,递归文本扫描；不等于逐段人工签收
@@ -1831,6 +1837,7 @@ tests/test_build_triage_tree.py,text,递归文本扫描；不等于逐段人工�
 tests/test_capacity_health_grep.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_check_signature_entry.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_check_test_portability.py,text,递归文本扫描；不等于逐段人工签收
+tests/test_check_writing_norms.py,text,本次新增回归测试；已人工审阅并运行
 tests/test_cli_contract.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_concurrent_submit.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_doctor.py,text,递归文本扫描；不等于逐段人工签收
@@ -1896,6 +1903,7 @@ tests/test_ref_origin.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_related_entries.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_rename_ref.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_render_review_summary.py,text,递归文本扫描；不等于逐段人工签收
+tests/test_report_lint.py,text,本次新增回归测试；已人工审阅并运行
 tests/test_route_check.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_score_entries.py,text,递归文本扫描；不等于逐段人工签收
 tests/test_sediment_batch.py,text,递归文本扫描；不等于逐段人工签收
@@ -1933,9 +1941,3 @@ triage-tree.d/10-interrupt.yaml,text,递归文本扫描；不等于逐段人工�
 triage-tree.d/20-precision.yaml,text,递归文本扫描；不等于逐段人工签收
 triage-tree.d/30-performance.yaml,text,递归文本扫描；不等于逐段人工签收
 triage-tree.yaml,text,递归文本扫描；不等于逐段人工签收
-docs/demo-assets/language-readability/acceptance-inputs.json,text,本次新增验收交付物；不含原始Trace或模型回答
-docs/demo-assets/language-readability/coverage.csv,text,本次新增验收交付物；不含原始Trace或模型回答
-docs/demo-assets/language-readability/finding-status.json,text,本次新增验收交付物；不含原始Trace或模型回答
-docs/demo-assets/language-readability/review-samples.json,text,本次新增验收交付物；不含原始Trace或模型回答
-docs/demo-assets/language-readability/rsi-workbench-copy.patch,text,本次新增验收交付物；不含原始Trace或模型回答
-docs/guide/language-readability-acceptance.md,text,本次新增验收交付物；不含原始Trace或模型回答
