@@ -1,40 +1,19 @@
 --- a/dsh-plugins/dsh-rsi-observatory/lib/client.js
 +++ b/dsh-plugins/dsh-rsi-observatory/lib/client.js
-@@ -98,10 +98,10 @@
-       noProposal: '这条实验没有保存改动提案。',
-       noEvents: '这条实验还没有操作记录。',
-       noStageFields: '这个环节没有留下记录。',
+@@ -101 +101 @@
 -      searchScope: '搜索记录 = candidate pool 与停止原因。它不是配对判定，结论仍由验证实验给出。',
 +      searchScope: '搜索记录展示算法试过哪些改法，以及为什么停止。改动是否有效，需要在同一批样本上比较修改前后的结果。',
-       sourceTitle: '来源与评分',
-       candidatesTitle: 'candidate',
+@@ -104 +104 @@
 -      noCandidates: '这条搜索记录没有 candidate。',
 +      noCandidates: '这条搜索记录中没有保存候选改法。',
-       unknownTime: '时间未记录',
-     }
- 
-@@ -2458,7 +2458,7 @@
-         notice ? h('p', { class: 'rsi-notice ' + String(notice.kind || '') }, notice.text) : null,
-         draft && draft.attribution ? h('p', { class: 'rsi-notice ok' },
-           '目标区域来自归因结果 ' + String(draft.attribution.id || '').slice(0, 8)
+@@ -2461 +2461 @@
 -            + '；生成实验配置包时会校验该归因仍推荐 ' + String(draft.component || '') + '，并把归因材料写进 manifest。',
 +            + '；生成实验配置前会确认这份归因仍推荐 ' + String(draft.component || '') + '，并将归因依据一并保存。',
-           h('button', { type: 'button', class: 'rsi-btn', onClick: function () { patch({ attribution: null }) } },
-             '解除关联')) : null,
-         h('div', { class: 'rsi-actions' },
 --- a/web/rsi-observatory/index.html
 +++ b/web/rsi-observatory/index.html
-@@ -9,11 +9,11 @@
- <body>
- <header class="head">
-   <h1>RSI 实验台</h1>
+@@ -12 +12 @@
 -  <p class="note">只读页面：数据来自导出的静态 JSON（<code>manifest.json</code>）。页面不发 POST 请求，也不读取本地文件。</p>
 +  <p class="note">这里展示已导出的搜索和验证记录，只能查看，不能修改或运行实验。技术文件和部署命令见页尾。</p>
- </header>
- <main class="wrap layout">
-   <section id="list" aria-label="实验列表">
+@@ -16 +16 @@
 -    <p class="hint">正在读取 manifest.json…</p>
 +    <p class="hint">正在读取已导出的实验列表…</p>
-   </section>
-   <section id="detail" class="detail" aria-label="实验明细" hidden>
-     <button type="button" class="close" id="close">关闭明细</button>
