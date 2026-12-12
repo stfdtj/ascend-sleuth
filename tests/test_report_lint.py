@@ -43,6 +43,10 @@ class ReportLintTest(unittest.TestCase):
         result = self.check(SHORT, "sediment_candidates: []")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_metadata_can_be_in_preamble_without_its_own_heading(self):
+        result = self.check(SHORT.replace("## 元信息\n", ""))
+        self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_missing_or_empty_evidence_fails(self):
         for text in (SHORT.replace("## 证据", "## 其他"),
                      SHORT.replace("日志提示缺少配置文件。", "")):

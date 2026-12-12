@@ -59,6 +59,9 @@ def split_sections(text: str) -> dict[str, str]:
         else:
             visible.append(line)
     marks = list(HEADING_RE.finditer("".join(visible)))
+    preamble = "".join(visible)[:marks[0].start()] if marks else "".join(visible)
+    if "最后更新" in preamble:
+        out["报告信息（页首）"] = preamble
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         out[m.group(1).strip()] = text[m.end():end]
