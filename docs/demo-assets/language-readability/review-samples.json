@@ -1,0 +1,121 @@
+[
+  {
+    "id": "S01",
+    "kind": "诊断报告",
+    "source": "skills/diagnose/references/report-template.md",
+    "line": 42,
+    "before": "- **根因未锁定时照全结构写**：第 0 节状态标进行中，第 1 节写未锁定的结论与下一步，其余节照常展开。不把推测写成结论，也不另开短版。",
+    "after_proposed": "当前还不能确定根因。先说明已有证据、缺少的检查和下一步；其余分析按实际完成情况展开，不为补齐章节推测原因。",
+    "protected_facts": [
+      "根因未锁定",
+      "不能虚构源码分析",
+      "必要证据与下一步保留"
+    ],
+    "reader_task": "读者能否看出当前没有定案、接下来需要什么？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S02",
+    "kind": "Trace 摘要",
+    "source": "skills/diagnose/references/diagnosis-trace.md",
+    "line": 240,
+    "before": "- **`summary` 装什么**：按五块写，各一小段——现象（含读数）、排除链（排除了哪些候选或方向、为什么）、根因、处置（给了什么 fix 或下一步）、状态（等回报 / 已收尾 / 待更正）。没有的块跳过。面板这块的标签是「本次诊断摘要」，读者按摘要读，所以背景之外必须有结论。",
+    "after_proposed": "先写当前判断与尚未完成的检查，再补支撑判断的现象、排除理由和已给动作。没有确定根因就明确说明，不按固定五段补内容。",
+    "protected_facts": [
+      "事件对应真实步骤",
+      "不删证据原值",
+      "未知不能改成确定"
+    ],
+    "reader_task": "能否找到当前判断和未完成检查？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S03",
+    "kind": "实验说明",
+    "source": "dsh-plugins/dsh-rsi-observatory/lib/client.js",
+    "line": 101,
+    "before": "searchScope: '搜索记录 = candidate pool 与停止原因。它不是配对判定，结论仍由验证实验给出。',",
+    "after_proposed": "搜索记录展示算法试过哪些改法，以及为什么停止。改动是否有效，需要在同一批样本上比较修改前后的结果。",
+    "protected_facts": [
+      "搜索不等于验证",
+      "不承诺候选有效"
+    ],
+    "reader_task": "能否判断这里的搜索得分是否足以接受改动？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S04",
+    "kind": "算法介绍",
+    "source": "experiments/alphaevolve.md",
+    "line": 3,
+    "before": "本实验面向维护提案搜索循环的工程师。运行 `python experiments/alphaevolve_demo.py` 可比较从错误求和表达式开始的四条搜索路径。每行 JSON 包含最终表达式、独立样本结果、评估次数、模拟提案次数、耗时和不同表达式数。目标取指定输入上估算运算次数之和的倒数。每轮最多评估三次，组合流程包含修复和种子复评。模拟提案只从三个固定表达式中取值。真实模型的提案质量和耗时仍需另测。实验入口沿用提案评估回调。MAP-Elites 的入格条件只影响搜索选择，生产发布仍由原有 judge 和 gate 决定。",
+    "after_proposed": "这个演示用三个固定表达式模拟模型给出改法。它可以展示搜索流程；真实模型能提出多好的改法、需要多久，还要另测。",
+    "protected_facts": [
+      "三个固定表达式",
+      "模拟不是实模型",
+      "真实质量和耗时未测"
+    ],
+    "reader_task": "是否把演示结果误认为真实模型表现？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S05",
+    "kind": "错误提示",
+    "source": "dsh-plugins/ascend-panel/panel-client.js",
+    "line": 1469,
+    "before": ".catch(e => setSteps({ loading: false, list: [], error: 'RPC 失败: ' + String(e && e.message || e) }))",
+    "after_proposed": "读取诊断步骤失败，请重试。技术详情保留原始异常。",
+    "protected_facts": [
+      "不编错误根因",
+      "异常不丢失",
+      "只作用于读取步骤的调用点"
+    ],
+    "reader_task": "哪个操作失败了？可以做什么？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S06",
+    "kind": "用户操作流程",
+    "source": ".github/PULL_REQUEST_TEMPLATE/methodology.md",
+    "line": 22,
+    "before": "<!-- 首屏放一个视图：目录树 / diff sketch / 调用链 / mermaid 任选，只留回答\"改了什么\"所需的信息。",
+    "after_proposed": "先说明触发问题和改后行为；需要展示目录、调用关系或流程差异时再加视图。验证结果和风险紧接相关改动说明。",
+    "protected_facts": [
+      "证据仍需给出",
+      "风险与预核不省略"
+    ],
+    "reader_task": "提交一个文字更正是否必须画图？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S07",
+    "kind": "Trace 归因任务",
+    "source": "scripts/evolve/workbench_attribution.py",
+    "line": 263,
+    "before": "\"约束：不要估算 confidence 或归因正确概率。每个区域提供 citations；step 为 trace 列表从 1 开始的位置。\",",
+    "after_proposed": "不要估算 confidence 或归因正确概率。每条建议列出对应 Trace 的步骤和连续原文；没有支持证据就不推荐修改区域。",
+    "protected_facts": [
+      "禁止正确概率估算",
+      "有引文不等于因果成立",
+      "regions 可空",
+      "字段保持原协议"
+    ],
+    "reader_task": "读者能否区分原文可找到与建议因果成立？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  },
+  {
+    "id": "S08",
+    "kind": "状态与限制",
+    "source": "web/rsi-observatory/index.html",
+    "line": 12,
+    "before": "<p class=\"note\">只读页面：数据来自导出的静态 JSON（<code>manifest.json</code>）。页面不发 POST 请求，也不读取本地文件。</p>",
+    "after_proposed": "这里展示已导出的搜索和验证记录，只能查看，不能修改或运行实验。",
+    "protected_facts": [
+      "静态导出",
+      "只读",
+      "部署命令仍可找到"
+    ],
+    "reader_task": "能否在此运行实验或修改记录？",
+    "status": "设计样本，未做独立读者测试；改写未进入源文件"
+  }
+]

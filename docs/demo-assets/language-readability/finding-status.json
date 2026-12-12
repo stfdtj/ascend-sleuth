@@ -1,0 +1,128 @@
+[
+  {
+    "id": "R01",
+    "status": "implemented in main-based branch",
+    "source": "scripts/report_lint.py",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R02",
+    "status": "implemented in main-based branch",
+    "source": "skills/diagnose/references/report-template.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R03",
+    "status": "implemented in main-based branch",
+    "source": "skills/diagnose/references/diagnosis-trace.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R04",
+    "status": "implemented in main-based branch",
+    "source": "skills/doc-standards/SKILL.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R05",
+    "status": "implemented in main-based branch",
+    "source": "docs/spec/writing-norms.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R06",
+    "status": "implemented in main-based branch",
+    "source": "CONTEXT.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R07",
+    "status": "implemented in main-based branch",
+    "source": "scripts/check_writing_norms.py",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R08",
+    "status": "implemented in main-based branch",
+    "source": "scripts/precheck.py",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R09",
+    "status": "workbench-only copy patch; not applied to main-based branch",
+    "source": "dsh-plugins/dsh-rsi-observatory/lib/client.js",
+    "change_type": "wording/presentation",
+    "dependency_commit": "be1788ae82c054a1f4109387b04c9327577eb5f4"
+  },
+  {
+    "id": "R10",
+    "status": "workbench-only copy patch; not applied to main-based branch",
+    "source": "dsh-plugins/dsh-rsi-observatory/lib/client.js",
+    "change_type": "wording/presentation",
+    "dependency_commit": "be1788ae82c054a1f4109387b04c9327577eb5f4"
+  },
+  {
+    "id": "R11",
+    "status": "workbench-only copy patch; not applied to main-based branch",
+    "source": "dsh-plugins/dsh-rsi-observatory/lib/client.js",
+    "change_type": "wording/presentation",
+    "dependency_commit": "be1788ae82c054a1f4109387b04c9327577eb5f4"
+  },
+  {
+    "id": "R12",
+    "status": "implemented in main-based branch",
+    "source": "dsh-plugins/dsh-sleuth-copilot/client-src/22-copy-selection.js",
+    "change_type": "wording/presentation",
+    "dependency_commit": null
+  },
+  {
+    "id": "R13",
+    "status": "workbench-only copy patch; not applied to main-based branch",
+    "source": "web/rsi-observatory/index.html",
+    "change_type": "wording/presentation",
+    "dependency_commit": "be1788ae82c054a1f4109387b04c9327577eb5f4"
+  },
+  {
+    "id": "R14",
+    "status": "implemented in main-based branch",
+    "source": "dsh-plugins/ascend-panel/panel-client.js",
+    "change_type": "wording/presentation",
+    "dependency_commit": null
+  },
+  {
+    "id": "R15",
+    "status": "implemented in main-based branch",
+    "source": ".github/PULL_REQUEST_TEMPLATE/methodology.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R16",
+    "status": "implemented in main-based branch",
+    "source": "docs/README.md",
+    "change_type": "wording/presentation",
+    "dependency_commit": null
+  },
+  {
+    "id": "R17",
+    "status": "implemented in main-based branch",
+    "source": "CLAUDE.md",
+    "change_type": "agent/tool behavior",
+    "dependency_commit": null
+  },
+  {
+    "id": "R18",
+    "status": "implemented in main-based branch",
+    "source": "dsh-plugins/dsh-rsi-observatory/locale/zh.json",
+    "change_type": "wording/presentation",
+    "dependency_commit": null
+  }
+]

@@ -52,6 +52,9 @@ layers:
     when: 你想推翻某个既有选择，需要先看它当时的论证与重评条件
 
 docs:
+  - path: docs/guide/language-readability-acceptance.md
+    layer: guide
+    purpose: 语言可读性修改的版本对照、工作机部署、验收输入与待验证边界
   - path: docs/README.md
     layer: intro
     purpose: docs 怎么读：分层表（每一层给谁、什么时候读）+ 入口指路

@@ -55,6 +55,7 @@
 **操作指南（用到那个环节时才读）**
 *你要搭新部署、装环境（Windows skills 使能）、跑评测、看指标、走 git 门控、或做导入时*
 
+- [language-readability-acceptance.md](../docs/guide/language-readability-acceptance.md) — 语言可读性修改的版本对照、工作机部署、验收输入与待验证边界
 - [evolution-user-guide.md](../docs/guide/evolution-user-guide.md) — 使用者侧：能说什么、一句话后发生什么、怎么读进度
 - [algorithm-recipes.md](../docs/guide/algorithm-recipes.md) — 搜索算法 recipe：怎么选、怎么调参数、怎么复制新增，以及参数注释所在处
 - [eval.md](../docs/guide/eval.md) — 改 skill 前后跑什么（门禁分级）、对照集封存与已冻结的判据
