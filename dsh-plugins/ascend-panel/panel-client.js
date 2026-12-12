@@ -1483,7 +1483,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               setRebuild({ state: 'error', msg: (r && r.error) ? String(r.error) : '重建失败（无返回）', manual: r && r.manual })
             }
           })
-          .catch(e => setRebuild({ state: 'error', msg: '重建诊断记录失败，请重试。详情：' + String(e && e.message || e) }))
+          .catch(e => setRebuild({ state: 'error', msg: '重建诊断明细失败，请重试。详情：' + String(e && e.message || e) }))
       }
       function toggle() {
         // 收起时**保留** steps：下次展开直接用缓存渲染，再后台刷新（见 loadDetail 的 quiet）。
@@ -1519,7 +1519,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             // **原因带上是哪个目标**：不然它只能渲染在卡头那一行，而点击发生在轨迹里。
             else setOpenErr({ at: f, msg: (r && r.error) ? String(r.error) : '打开失败（无返回）' })
           })
-          .catch(e => { setOpening(null); setOpenErr({ at: f, msg: '打开会话失败，请重试。详情：' + String(e && e.message || e) }) })
+          .catch(e => { setOpening(null); setOpenErr({ at: f, msg: '打开证据文件或链接失败，请重试。详情：' + String(e && e.message || e) }) })
       }
       // 打开状态的**就地**呈现：chip 文案按目标切，明细紧跟在它旁边（见 openNote）。
       // 为什么必须就地：旧版把结果只渲染在卡头的 docRow 上，而证据文件与资料链接都在展开后的
@@ -1578,7 +1578,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           sessionId: ownerSessionId || null, traceFile: s.file, intent: handoffIntent,
         })
           .then(r => setHandoff(r && r.ok ? Object.assign({ ok: true }, r) : { error: (r && r.error) || '无返回' }))
-          .catch(e => setHandoff({ error: '读取交接包失败，请重试。详情：' + String(e && e.message || e) }))
+          .catch(e => setHandoff({ error: '导出交接包失败，请重试。详情：' + String(e && e.message || e) }))
       }
 
       const rel = relTime(s.updatedAt || s.createdAt)
