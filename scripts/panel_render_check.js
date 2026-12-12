@@ -4409,7 +4409,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     function literalAsterisks(text) {
       const hits = []
       let inCss = false
-      text.split('\n').forEach((line, idx) => {
+      text.split(/\r?\n/).forEach((line, idx) => {
         if (/const CSS = `/.test(line)) inCss = true
         if (inCss) {
           if (line.trimEnd().endsWith('`') && !/const CSS = `/.test(line)) inCss = false
