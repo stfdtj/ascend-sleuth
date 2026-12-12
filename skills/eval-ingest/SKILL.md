@@ -8,7 +8,7 @@ description: >
 
 # Eval Ingest（评测集补充）
 
-这是评测集的补充入口，不是 case 沉淀入口。`issue-ingest` 产出 case 草稿；本 skill 产出候选样本。两者可以消费同一条 issue，但 processed 分命名空间，互不吞并。
+本 skill 把 issue 或已结单案例整理为候选评测样本；`issue-ingest` 则产出案例草稿。两者可以使用同一条 issue，处理状态分别记录，不会因一边完成而跳过另一边。
 
 ## 触发
 
