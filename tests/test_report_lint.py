@@ -61,6 +61,16 @@ class ReportLintTest(unittest.TestCase):
         result = self.check(text, files=("traces/evidence/sample.txt",))
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_explicit_no_candidates_is_valid(self):
+        result = self.check(SHORT + "\n## 沉淀建议\n无；现有证据不足。\n",
+                            "sediment_candidates: []")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_code_example_cannot_supply_required_evidence_section(self):
+        text = SHORT.replace("## 证据", "## 附件")
+        result = self.check(text + "\n```text\n## 证据\n示例而非现场证据。\n```\n")
+        self.assertEqual(result.returncode, 1, result.stdout)
+
     def test_candidate_report_requires_matching_trace_type(self):
         trace = "sediment_candidates:\n  - kind: reference\n"
         text = SHORT + "\n## 沉淀建议\ncase：配置错误。\n"

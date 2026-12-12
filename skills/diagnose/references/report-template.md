@@ -23,7 +23,7 @@
 - **修订记录，不静默改写历史**：每次修订在元信息里更新"最后更新"，并在「修订记录」追加一行
   `- <日期> 依据 <来源>（回报/resume/新证据）：改了什么`。旧结论被推翻时**不要删掉旧结论**——
   降级标注（"初判 X，因 Y 已推翻"）并写清分歧，读者要看得到判断是怎么变的。
-- **同步两侧**：报告第 8 节与 trace 的 `sediment_candidates` 同源，改一侧必改另一侧；每次修订往 trace 追一条
+- **同步两侧**：报告的「沉淀建议」一节与 trace 的 `sediment_candidates` 同源，改一侧必改另一侧；每次修订往 trace 追一条
   `{action: report, ...}`（续接时 step 递增），让"报告被维护过"这件事可观测。
 
 各触发点改哪几节：
@@ -167,7 +167,7 @@ awk '/^Sep 14 17:1[1234]:/' /tmp/message.utf8.log | grep -v ctactvd | grep -E "\
 
 ## 6. 沉淀建议怎么写成结构（与 trace 同源）
 
-报告第 8 节与 trace 的 `sediment_candidates` 是**同一份内容**的两种呈现：报告给人读，trace 给机器与 resume 读。一条候选写四件事：
+报告的「沉淀建议」一节与 trace 的 `sediment_candidates` 是**同一份内容**的两种呈现：报告给人读，trace 给机器与 resume 读。一条候选写四件事：
 
 ```yaml
 sediment_candidates:
@@ -179,7 +179,7 @@ sediment_candidates:
     ref_id: <ref-id>         # 仅 produced：产出词条的 id，由 to-reference 回写
 ```
 
-报告第 8 节写落报告时的状态（drafted / proposed）；to-reference 产出后只回写 trace 里那条候选为 `produced`，报告不必追改这一格——两边以 trace 为准。
+报告的「沉淀建议」一节写落报告时的状态（drafted / proposed）；to-reference 产出后只回写 trace 里那条候选为 `produced`，报告不必追改这一格——两边以 trace 为准。
 
 判断"值不值得沉淀 reference"的判定标准：**换个事故、换个客户还成立吗**？只对本次个案成立的，不要写成 reference；那是 case 的活儿（走 to-postmortem）。
 

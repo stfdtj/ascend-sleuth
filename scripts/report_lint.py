@@ -42,7 +42,23 @@ TRACES_PATH_RE = re.compile(r"traces/[A-Za-z0-9._/\-]+")
 def split_sections(text: str) -> dict[str, str]:
     """按 `## ` 标题切分：{标题原文: 正文}。"""
     out: dict[str, str] = {}
-    marks = list(HEADING_RE.finditer(text))
+    # 保留字符位置，跳过代码围栏内部的示例标题。
+    visible = []
+    opened = None
+    for line in text.splitlines(keepends=True):
+        fence = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if fence:
+            marker, suffix = fence.groups()
+            if opened is None:
+                opened = marker
+            elif marker[0] == opened[0] and len(marker) >= len(opened) and not suffix.strip():
+                opened = None
+            visible.append("".join("\n" if c == "\n" else " " for c in line))
+        elif opened is not None:
+            visible.append("".join("\n" if c == "\n" else " " for c in line))
+        else:
+            visible.append(line)
+    marks = list(HEADING_RE.finditer("".join(visible)))
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
         out[m.group(1).strip()] = text[m.end():end]
@@ -159,7 +175,11 @@ def main() -> int:
             doc = yaml.safe_load(trace_path.read_text(encoding="utf-8")) or {}
             cands = doc.get("sediment_candidates") or []
             if not cands:
-                failures.append("报告有沉淀建议节，但 trace 缺 sediment_candidates（两侧必须同源）")
+                body = find_section(sections, "沉淀建议")[1].strip()
+                if re.match(r"(?:无|暂无|没有|本轮无|本次无)", body):
+                    ok("报告与 trace 均无沉淀候选")
+                else:
+                    failures.append("报告列了沉淀建议，但 trace 没有候选；无候选时请明确说明")
             else:
                 body = find_section(sections, "沉淀建议")[1].lower()
                 absent = [str(c.get("kind")) for c in cands if c and str(c.get("kind", "")).lower() not in body]
