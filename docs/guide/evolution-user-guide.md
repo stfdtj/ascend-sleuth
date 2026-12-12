@@ -1,6 +1,6 @@
 # 自演进用户指南
 
-本文写给使用这套系统的工程师：你用什么语言下目标、系统在什么时候只记录、什么时候会变重、怎么进入实验、怎么读结果。机制设计与判定细节见 [evolution-mechanism.md](../mechanism/evolution-mechanism.md)、[evaluation.md](../mechanism/evaluation.md) 与 [evolution-config.md](../mechanism/evolution-config.md)。
+本文写给使用这套系统的工程师：怎样提出目标、何时只记录问题、何时启动实验，以及怎样读结果。机制设计与判定细节见 [evolution-mechanism.md](../mechanism/evolution-mechanism.md)、[evaluation.md](../mechanism/evaluation.md) 与 [evolution-config.md](../mechanism/evolution-config.md)。
 
 ## 1 先看边界
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""循环预算：目标执行、worker 调用与 token 三类，统一记账与停止原因。
+"""循环预算：分别记录目标执行次数、worker 调用次数和 token 用量，说明为何停止。
 
 旧状态机的 ``max_metric_calls`` / ``max_audit_calls`` 都映射到 ``target_runs``，
 所以旧状态文件仍能读。预算只在还有剩余工作时拦截；恰好用满不算截断。

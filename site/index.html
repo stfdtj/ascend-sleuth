@@ -1173,7 +1173,7 @@ world_size=128。框架 mindspeed-llm 2.5.0。报错栈尾：
       <div class="sec-head">
         <p class="kicker"><i></i>知识库</p>
         <h2>case 与先验，<br>一起回答。</h2>
-        <p class="sec-sub">case 是已验证的定位闭环；先验是错误码、平台事实和工具方法。两条知识分开存，诊断时一起用。</p>
+        <p class="sec-sub">case 保存症状、验证步骤、原因和修复建议；先验提供错误码、平台事实和工具方法。两类知识配合使用，是否适用于本次问题仍需验证。</p>
       </div>
       <div class="kb">
         <div class="kb-box"><span class="kb-k">症状</span><b>507015</b><p>QuantBatchMatMulV3 · aicore exception</p><em>310P · 首请求</em></div>
@@ -1206,10 +1206,10 @@ world_size=128。框架 mindspeed-llm 2.5.0。报错栈尾：
       <div class="sec-head">
         <p class="kicker"><i></i>演进</p>
         <h2>诊断、沉淀、演进。</h2>
-        <p class="sec-sub">诊断留下 trace；沉淀把它拆成 case 与先验，每周转正；演进从数据与回放里取信号，归因、提案、实验，改完回落。</p>
+        <p class="sec-sub">诊断记录保存排查过程；有依据的新知识经审核后入库。使用记录与回放帮助发现需要改进的地方，改动经过验证再用于后续诊断。</p>
       </div>
       <div class="sed">
-        <div class="sed-head"><span>沉淀闭环</span><span>诊断结束 → 两种草稿 → 每周转正</span></div>
+        <div class="sed-head"><span>沉淀闭环</span><span>诊断结束 → 起草知识 → 定期审核入库</span></div>
         <div class="sed-flow">
           <div class="sed-node"><b>诊断轨迹</b><em>traces/&lt;session&gt;.yaml</em></div>
           <div class="sed-arrow">→</div>
@@ -1218,7 +1218,7 @@ world_size=128。框架 mindspeed-llm 2.5.0。报错栈尾：
             <div class="sed-card"><span class="sed-skill">/skill:to-reference</span><b>先验词条</b><p>错误码、平台事实、方法</p></div>
           </div>
           <div class="sed-arrow">→</div>
-          <div class="sed-card groom"><span class="sed-skill">/skill:knowledge-groom</span><b>每周转正</b><p>审草稿、合并变体、升格</p></div>
+          <div class="sed-card groom"><span class="sed-skill">/skill:knowledge-groom</span><b>定期审核入库</b><p>审草稿、合并变体、升格</p></div>
         </div>
       </div>
 

@@ -117,7 +117,7 @@ def cmd_loop_show(args: argparse.Namespace) -> int:
 def cmd_loop_init(args: argparse.Namespace) -> int:
     state = Path(args.state)
     if state.exists() and not args.overwrite:
-        print(f"error: state exists (use --overwrite): {state}", file=sys.stderr)
+        print(f"error: 状态文件已存在：{state}。确认覆盖时使用 --overwrite，或选择新路径。", file=sys.stderr)
         return EXIT_INPUT
     try:
         policy = policy_for(args)

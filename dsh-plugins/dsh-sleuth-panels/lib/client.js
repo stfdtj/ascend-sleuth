@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:0e9e8b3100b8)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:915852b62b93)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:342f3dd341cb)
 // 校验：`node scripts/build_panel_bundle.js --check`。
@@ -70,7 +70,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:0e9e8b3100b8) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:915852b62b93) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -314,7 +314,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
   --elev-1:0 1px 2px rgba(0,0,0,.30),0 1px 1px rgba(0,0,0,.20);
   --elev-2:0 1px 2px rgba(0,0,0,.35),0 6px 16px -8px rgba(0,0,0,.45);
   --surf:none}
-/* 面板根：字体与排版的唯一落点（组件里不再各写各的 fontFamily） */
+/* 面板根统一设置字体与排版，组件继承这些样式。 */
 .sleu{--row-cols:92px minmax(0,1fr) 112px 54px 68px 78px 16px;font-family:var(--font-sans);font-size:var(--t-base);line-height:var(--lh-base);color:var(--dsw-alias-label-primary);
   font-feature-settings:"tnum" 1,"cv05" 1;font-optical-sizing:auto;letter-spacing:.006em}
 .sleu button,.sleu input{font-family:inherit}
@@ -1539,7 +1539,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               doRebuild(true)
             }
           })
-          .catch(e => setSteps({ loading: false, list: [], error: 'RPC 失败: ' + String(e && e.message || e) }))
+          .catch(e => setSteps({ loading: false, list: [], error: '读取诊断步骤失败，请重试。详情：' + String(e && e.message || e) }))
       }
       // 重建本机明细：只写 gitignored 的 metrics/entry-activity.local/（host 侧走 --local-only），
       // 不写周增量行、不动共享游标。成功后重新取详情——窗口那一栏就齐了。
@@ -1556,7 +1556,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               setRebuild({ state: 'error', msg: (r && r.error) ? String(r.error) : '重建失败（无返回）', manual: r && r.manual })
             }
           })
-          .catch(e => setRebuild({ state: 'error', msg: 'RPC 失败: ' + String(e && e.message || e) }))
+          .catch(e => setRebuild({ state: 'error', msg: '重建诊断记录失败，请重试。详情：' + String(e && e.message || e) }))
       }
       function toggle() {
         // 收起时**保留** steps：下次展开直接用缓存渲染，再后台刷新（见 loadDetail 的 quiet）。
@@ -1592,7 +1592,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             // **原因带上是哪个目标**：不然它只能渲染在卡头那一行，而点击发生在轨迹里。
             else setOpenErr({ at: f, msg: (r && r.error) ? String(r.error) : '打开失败（无返回）' })
           })
-          .catch(e => { setOpening(null); setOpenErr({ at: f, msg: 'RPC 失败: ' + String(e && e.message || e) }) })
+          .catch(e => { setOpening(null); setOpenErr({ at: f, msg: '打开会话失败，请重试。详情：' + String(e && e.message || e) }) })
       }
       // 打开状态的**就地**呈现：chip 文案按目标切，明细紧跟在它旁边（见 openNote）。
       // 为什么必须就地：旧版把结果只渲染在卡头的 docRow 上，而证据文件与资料链接都在展开后的
@@ -1636,7 +1636,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             .then(rr => setReport(rr && rr.ok
               ? { text: rr.text, path: rr.path, chars: rr.chars, truncated: rr.truncated }
               : { error: (rr && rr.error) || '无返回' }))
-            .catch(e => setReport({ error: 'RPC 失败: ' + String(e && e.message || e) }))
+            .catch(e => setReport({ error: '读取报告失败，请重试。详情：' + String(e && e.message || e) }))
         }
       }
       function markSed(state) {
@@ -1651,7 +1651,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           sessionId: ownerSessionId || null, traceFile: s.file, intent: handoffIntent,
         })
           .then(r => setHandoff(r && r.ok ? Object.assign({ ok: true }, r) : { error: (r && r.error) || '无返回' }))
-          .catch(e => setHandoff({ error: 'RPC 失败: ' + String(e && e.message || e) }))
+          .catch(e => setHandoff({ error: '读取交接包失败，请重试。详情：' + String(e && e.message || e) }))
       }
 
       const rel = relTime(s.updatedAt || s.createdAt)

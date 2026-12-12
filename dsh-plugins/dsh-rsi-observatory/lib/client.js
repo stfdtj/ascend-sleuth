@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
     const COPY = {
       loading: '正在读取实验记录…',
       emptyTitle: '还没有实验记录',
-      emptyBody: '实验记录库里还没有数据。跑一次实验后回到这里刷新。',
+      emptyBody: '还没有保存实验记录。完成实验并保存记录后，点击刷新。',
       emptySource: '数据源',
       retry: '重试',
       refresh: '刷新',
@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
       noDetail: '从左侧选一条实验查看明细。',
       noProposal: '这条实验没有保存改动提案。',
       noEvents: '这条实验还没有操作记录。',
-      noStageFields: '这个环节没有留下记录。',
+      noStageFields: '尚未找到这个环节的记录，不能据此判断是否执行过。',
       unknownTime: '时间未记录',
     }
 
