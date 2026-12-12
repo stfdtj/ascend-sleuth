@@ -849,7 +849,7 @@ async function main() {
 
   // ================= 指标面板 =================
   console.log('\n[ascend-panel 指标 tab]')
-  const ascSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-client.js'), 'utf8')
+  const ascSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/ascend-panel/panel-client.js'), 'utf8').replace(/\r\n/g, '\n')
   const ascHost = (method) => {
     if (method === 'ascend-traces-list') return { ok: true, sessions: [] }
     if (method === 'ascend-autoclose-state') return { ok: true, merged: [], last: null, failures: 0, log: [] }
