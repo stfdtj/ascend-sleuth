@@ -62,3 +62,4 @@ actual_cost: null                  # 执行/验证后写回（缺失 = 审计缺
                                    # （2026-09 删 estimated_cost——无 tokenMeter 时双字段纯文书）
                                    # （measured = DSH 经 tokenMeter.measure(session) 查真实值写回）
 decisions: []                      # 审计链：谁/何时/依据/结论（只追加不修改）
+  
