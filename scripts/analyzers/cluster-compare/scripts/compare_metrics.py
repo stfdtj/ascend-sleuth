@@ -359,3 +359,25 @@ def report_timing_limits(comparison):
     if step and step["matching_rank_pairs"] < step["steps"]:
         limits.append("配对的 rank 集合不一致或未知")
     return limits
+
+
+def report_scope_summary(comparison, data_a, data_b):
+    parts = []
+    for side, data in (("A", data_a), ("B", data_b)):
+        parts.append(
+            f"{side} 侧 {len(data.get('rank_summary') or {})} 个 rank、"
+            f"{len(data.get('step_summary') or {})} 个 step"
+        )
+    step = comparison.get("step_timing") or {}
+    if step:
+        pairing = "按采集顺序配对" if step.get("shape_only") else "按共同 Step 编号配对"
+        parts.append(
+            f"{pairing} {step.get('steps', 0)} 个 Step，"
+            f"{step.get('matching_rank_pairs', 0)} 个配对的 rank 集合一致"
+        )
+    tables = sorted(
+        set(data_a.get("tables_empty") or []) | set(data_b.get("tables_empty") or [])
+    )
+    if tables:
+        parts.append("缺失可选表：" + "、".join(tables))
+    return "；".join(parts)

@@ -709,6 +709,13 @@ def output_html(result, output_path):
     if result.get('skipped_files'):
         skipped = escape(json.dumps(result['skipped_files'], ensure_ascii=False))
         assessment = '<div class="banner warn">部分输入未参与比对：' + skipped + '</div>' + assessment
+    skipped_count = len(result.get('skipped_files') or [])
+    scope_banner = (
+        '<div class="banner info"><div><strong>检查范围：</strong>'
+        f'本报告只比较 {n_files} 份快照中已采集的 {result.get("total_paths", 0)} 个字段路径；'
+        + (f'跳过 {skipped_count} 个未参与比对的输入；' if skipped_count else '')
+        + '未采集的字段不参与比对，配置或版本一致不等于环境绝对正确。</div></div>'
+    )
 
     html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -791,6 +798,8 @@ tr.diff-only td:first-child {{ border-left: 3px solid var(--info); }}
     </div>
   </div>
 </div>
+
+{scope_banner}
 
 <div class="stats-grid">
   {stat_cards}

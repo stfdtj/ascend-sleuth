@@ -130,7 +130,8 @@ def analyze(inputs, out_dir: Path, args) -> dict:
             }
         )
     bind_design = out_dir / "bind_design.json"
-    if is_fresh(bind_design, optional_before[bind_design]):
+    bind_design_available = is_fresh(bind_design, optional_before[bind_design])
+    if bind_design_available:
         findings.append(
             {
                 "claim": "绑核建议位于 bind_design.json，配套执行脚本为 cpu_binder_simple.py。现场执行需要核对目标进程和变更授权。",
@@ -144,7 +145,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         missing.append("诊断没有给出任何问题项；可能事件不足或 trace 格式不受支持")
     if primary.get("causality") == "UNPROVEN":
         missing.append("Host 侧风险已观测，但 NPU 因果未证明；不能单独当作根因")
-    if not is_fresh(bind_design, optional_before[bind_design]):
+    if not bind_design_available:
         missing.append("本次没有生成 bind_design.json，绑核建议不可用")
     if args.report and not is_fresh(html, optional_before[html]):
         missing.append("本次未生成请求的 HTML 报告，结构化数据已保留")
@@ -159,12 +160,48 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         for path, signature in optional_before.items()
         if is_fresh(path, signature)
     )
+    integrity = metrics.get("collection_integrity") or {}
     return {
         "status": "ok",
         "summary": clip(summary, 500),
         "findings": findings[:5],
         "missing": missing[:8],
         "artifacts": artifacts,
+        "structured": {
+            "coverage": {
+                "events_ok": metrics.get("events_ok"),
+                "available": sorted(str(item) for item in (metrics.get("available") or [])),
+                "parse_stats": metrics.get("parse_stats") or {},
+                "cpu_observation_coverage": metrics.get("cpu_observation_coverage") or {},
+                "scheduler_quality": metrics.get("scheduler_quality") or {},
+                "collection_integrity": {
+                    "manifest_status": integrity.get("manifest_status"),
+                    "ftrace": integrity.get("ftrace") or {},
+                    "hostbound": integrity.get("hostbound") or {},
+                    "gaps": integrity.get("gaps") or [],
+                },
+                "bind_design_available": bind_design_available,
+            },
+            "scheduling": scheduling,
+            "ai_rankings": {
+                "duration_sec": rankings.get("duration_sec"),
+                "complete": rankings.get("complete"),
+                "top_runtime_sec": (runtime.get("processes") or [])[:5],
+            },
+            "diagnosis": {
+                "host_status": diag.get("host_status"),
+                "primary": primary or None,
+                "findings": [
+                    {
+                        "title": item.get("title"),
+                        "severity": item.get("severity"),
+                        "confidence": item.get("confidence"),
+                    }
+                    for item in findings_data
+                    if isinstance(item, dict)
+                ],
+            },
+        },
     }
 
 

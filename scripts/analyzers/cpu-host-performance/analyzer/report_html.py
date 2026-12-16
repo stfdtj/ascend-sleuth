@@ -176,7 +176,19 @@ def render_html(m, diag, bar_fn, line_fn, esc, sev_color, sev_cn, status_cn):
     A("<header><div class='wrap'><h1>HostBound 性能诊断报告</h1>")
     A("<div class='meta'>数据格式：%s ｜ 采集时长：%.1f 秒 ｜ 核心数：%d ｜ 分析时间：%s</div></div></header>"
       % (esc(m.get("format_name", "-")), st["duration"], st["n_cpus"], _now()))
+    coverage = m.get("cpu_observation_coverage") or {}
+    scheduler = (m.get("scheduler_quality") or {})
     A("<div class='wrap'>")
+    A(
+        "<div class='meta'>检查范围：%d/%d CPU 有有效观测；调度配对样本 %d 个；%s。"
+        "结论仅限本次已采集 trace 与采集包内容，未采集项不能据此排除。</div>"
+        % (
+            coverage.get("cores_with_utilization", 0),
+            coverage.get("total_cores", 0),
+            (m.get("sched") or {}).get("lat_count", 0),
+            "事件完整性已核验" if scheduler.get("complete") else "调度事件完整性有限",
+        )
+    )
     if m.get("metadata",{}).get("data_origin")=="SYNTHETIC_TEST_DATA":
         A("<div class='warn-box'><b>合成测试数据 / SYNTHETIC TEST DATA</b>：此报告用于功能验证，不代表真实Kunpeng/Ascend服务器测量。</div>")
     # ---------- 1. 摘要：状态 + KPI ----------

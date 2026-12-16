@@ -226,11 +226,7 @@ def _as_int(value) -> int | None:
         return None
 
 
-def _sensor_observations(machine: dict, label: str, json_name: str) -> list:
-    """非 ok 的传感器读数：保留原始值、单位、状态与证据来源，作为低优先级观察项。
-
-    这里不判断「是否超过正常范围」——阈值词条仍在待审，工具侧等级只代表工具优先级。
-    """
+def _non_ok_sensors(machine: dict) -> list[dict]:
     rows = []
     for sensor in machine.get("sensors") or []:
         if not isinstance(sensor, dict):
@@ -240,8 +236,26 @@ def _sensor_observations(machine: dict, label: str, json_name: str) -> list:
             continue
         rows.append(
             {
+                "name": sensor.get("name"),
+                "value": sensor.get("value"),
+                "unit": sensor.get("unit"),
+                "status": status,
+            }
+        )
+    return rows
+
+
+def _sensor_observations(machine: dict, label: str, json_name: str) -> list:
+    """非 ok 的传感器读数：保留原始值、单位、状态与证据来源，作为低优先级观察项。
+
+    这里不判断「是否超过正常范围」——阈值词条仍在待审，工具侧等级只代表工具优先级。
+    """
+    rows = []
+    for sensor in _non_ok_sensors(machine):
+        rows.append(
+            {
                 "level": "observation",
-                "topic": f"{label}｜传感器状态 {status}",
+                "topic": f"{label}｜传感器状态 {sensor.get('status')}",
                 "detail": (
                     f"{sensor.get('name')} 读数 {sensor.get('value')}{sensor.get('unit') or ''}；"
                     "阈值归属未核（见平台事实词条待审），只作观察项"
@@ -287,6 +301,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
 
     machines = []
     parse_errors = []
+    machines_structured = []
     for path in jsons:
         try:
             machines.append((path, read_json(path)))
@@ -405,6 +420,13 @@ def analyze(inputs, out_dir: Path, args) -> dict:
                         "evidence": f"{Path(path).name} health.verdict",
                     }
                 )
+        machine_counts = {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+        for issue in kept:
+            level = str(issue.get("level") or "")
+            if level in machine_counts:
+                machine_counts[level] += 1
+        if presence_shortage:
+            machine_counts["P0"] += 1
         if inventory["state"] != "ok" and presence:
             verdicts.append(f"{label}=在位未知，判定未复核")
         elif not healthy and not severe and not presence_shortage:
@@ -436,10 +458,22 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         # 上游 ECC 解析对 BOM 敏感：它读不出时按「空」处理。这里复读一次兜住。
         ecc_disk = _ecc_from_disk(machine)
         vendor_ecc = machine.get("npu_ecc") or {}
+        ecc_summary = {"state": "missing", "source": None, "counts": {}}
         if ecc_disk is not None and not vendor_ecc:
             if ecc_disk.get("error"):
+                ecc_summary = {
+                    "state": "unavailable",
+                    "source": "adapter",
+                    "counts": {},
+                    "detail": "npu_ecc_info.json 存在但解析失败",
+                }
                 missing.append(f"{label}：npu_ecc_info.json 存在但解析失败，ECC 计数不可用")
             elif ecc_disk.get("counts"):
+                ecc_summary = {
+                    "state": "ok",
+                    "source": "adapter",
+                    "counts": ecc_disk["counts"],
+                }
                 hot = [
                     f"{name} 单bit={counts['single']} 多bit={counts['multi']}"
                     for name, counts in ecc_disk["counts"].items()
@@ -464,9 +498,43 @@ def analyze(inputs, out_dir: Path, args) -> dict:
                         }
                     )
             else:
+                ecc_summary = {
+                    "state": "unavailable",
+                    "source": "adapter",
+                    "counts": {},
+                    "detail": "npu_ecc_info.json 存在但没有可解析的 EccInfo",
+                }
                 missing.append(
                     f"{label}：npu_ecc_info.json 存在但没有可解析的 EccInfo，ECC 计数不可用"
                 )
+        elif vendor_ecc:
+            ecc_summary = {
+                "state": "ok",
+                "source": "vendor",
+                "counts": {
+                    str(name): {
+                        "single": _as_int((entry or {}).get("single_bit")),
+                        "multi": _as_int((entry or {}).get("multi_bit")),
+                    }
+                    for name, entry in vendor_ecc.items()
+                    if isinstance(entry, dict)
+                },
+            }
+        machines_structured.append(
+            {
+                "label": label,
+                "verdict": verdict,
+                "counts": machine_counts,
+                "npu_inventory": {
+                    "state": inventory["state"],
+                    "count": inventory["count"],
+                    "expected": inventory.get("expected"),
+                    "model": inventory.get("model"),
+                },
+                "ecc": ecc_summary,
+                "sensors": _non_ok_sensors(machine),
+            }
+        )
 
     status = "ok"
     if proc.get("exit_code") not in (0, None):
@@ -509,6 +577,14 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         "missing": missing[:8],
         "artifacts": [str(Path(item)) for item in artifacts[:20]],
         "raw_exit_code": proc.get("exit_code"),
+        "structured": {
+            "coverage": {
+                "machine_jsons": len(jsons),
+                "machines_parsed": len(machines),
+                "parse_failed": parse_errors,
+            },
+            "machines": machines_structured,
+        },
     }
     if suppressed:
         # 被移除的判定连同原因一起留下：原始 JSON 里仍有它，这里给诊断 agent 一个可追溯的入口，

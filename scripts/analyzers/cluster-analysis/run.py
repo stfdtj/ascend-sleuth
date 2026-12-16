@@ -100,6 +100,7 @@ def analyze(inputs, out_dir: Path, args) -> dict:
 
     findings = []
     timing = read_json(timing_path) if is_fresh(timing_path, current_json[timing_path]) else {}
+    insight = read_json(insight_path) if is_fresh(insight_path, current_json[insight_path]) else {}
     longest = timing.get("longest_step")
     widest = timing.get("widest_step")
     scope = "采集窗/整段 Prof" if timing.get("scope") in ("capture_window", "whole_prof") else "Step"
@@ -220,6 +221,35 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         "findings": findings[:5],
         "missing": missing[:8],
         "artifacts": artifacts,
+        "structured": {
+            "coverage": {
+                "observed_ranks": coverage.get("observed_ranks") or [],
+                "expected_world_size": coverage.get("expected_world_size"),
+                "missing_ranks": coverage.get("missing_ranks") or [],
+                "unique_step_count": coverage.get("unique_step_count"),
+                "rank_step_samples": coverage.get("rank_step_samples"),
+                "synthetic_step_ranks": coverage.get("synthetic_step_ranks") or [],
+                "known_step_count": coverage.get("known_step_count"),
+                "mode": detect.get("mode"),
+                "scope": timing.get("scope"),
+                "mixed_scope": bool(timing.get("mixed_scope")),
+                "stages": {
+                    str(name): (item or {}).get("status")
+                    for name, item in stages.items()
+                    if isinstance(item, dict) and str(name) != "report_generator"
+                },
+            },
+            "timing": {
+                "unit": timing.get("unit", "ms"),
+                "longest_step": timing.get("longest_step"),
+                "widest_step": timing.get("widest_step"),
+                "shares": timing.get("shares") or {},
+            },
+            "insight": {
+                "summary": insight.get("summary"),
+                "severity": insight.get("severity"),
+            },
+        },
     }
     if tool_status == "failed":
         payload["reason"] = "analyzer-failed"

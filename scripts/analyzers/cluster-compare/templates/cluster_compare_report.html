@@ -110,6 +110,9 @@ table :is(th, td) { overflow-wrap: anywhere; }
   </div>
 </header>
 <div class="meta-line -mt-4 mb-2"><b>A</b> {{PATH_A}} &nbsp;·&nbsp; <b>B</b> {{PATH_B}} &nbsp;·&nbsp; <b>生成时间</b> {{GENERATE_TIME}}</div>
+<div class="card p-4 text-sm text-slate-300">
+  <b>检查范围：</b>{{SCOPE_SUMMARY}}。结论只描述两侧已提取的配对数据；缺失耗时不按 0 计。
+</div>
 
 <!-- [2] KPI Cards -->
 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">

@@ -61,6 +61,7 @@ python3 scripts/analyzers/cli.py run <分析器名> \
 - `findings` 标 `kind: fact` 的条目给出本次数据中可核对的事实。`observations` 是低优先级观察（工具判 P2/P3，工具优先级里 P0 最高、P3 最低；传感器非 ok 读数，以及上游判定未复核的说明）：P2/P3 与传感器项带原始值与等级，上游判定说明带原因与证据位置。**不是结论，也不是噪音**——可以追问、可以写进报告的「待确认项」，但不能写成根因，遇到传感器读数时不要替它下「超限」判断（阈值词条仍在待审）。
 - `suppressed` 是被移出发现的判定（带 `reason`）：读到它说明这条判定未被采纳，原因看 `reason`，不要当异常用；`reconciled` 是适配层补读过证据的地方（当前只有 ECC），说明上游漏读后本次已从原始文件补读。
 - 完整结果在 `result.json` 的 `findings` / `observations` / `missing` / `artifacts` 里。**不要把 `result.json` 整份贴进上下文**——需要复核时按里面的证据位置去读原文。
+- 需要读取具体指标、判断实际检查范围或解释零命中时，按诊断问题查阅 [Analyzer 读数契约](analyzer-result-schema.md)。
 - `artifacts` 列出详细 JSON、其他证据及按需生成的报告。按本轮缺口打开具体产物和字段。将可视化报告的路径给工程师查看。
 - 查单次集群最慢 Step、组内最慢 rank 或同 Step 卡间差时，读取 `step_timing.json`。看双集群通信算子差异时，读 `comparison.json` 的 `communication.groups`。同时核对采集范围、配对方式、样本覆盖和单位。
 - 诊断 agent 评定严重程度，并给出处置建议与诊断报告。

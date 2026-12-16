@@ -439,12 +439,15 @@ def cmd_scan(args):
     if args.out:
         write_json_file(args.out, manifest)
     if args.md:
+        binary_count = sum(1 for r in files if r['binary'])
         rows = ['# 日志清单（manifest）',
+                '',
+                '本报告只盘点日志文件与类型，不检查错误内容。',
                 '',
                 '- 生成时间: %s' % manifest['generated_at'],
                 '- 根目录: `%s`' % manifest['root'],
-                '- 文件总数: %d | 总大小: %s | 时间跨度: %s'
-                % (len(files), manifest['total_size_human'],
+                '- 文件总数: %d（二进制 %d 个）| 总大小: %s | 时间跨度: %s'
+                % (len(files), binary_count, manifest['total_size_human'],
                    ' ~ '.join(manifest['time_span']) if manifest['time_span'] else '未识别'),
                 '',
                 '| 日志文件 | 类型 | 大小 | 行数 | 首时间戳 | 末时间戳 | host | device |',
@@ -489,6 +492,7 @@ def cmd_extract(args):
     per_file = Counter()
     per_hour = Counter()
     scanned = binary_skipped = files_with_hits = 0
+    truncated = False
 
     for path in iter_log_files(args):
         if is_binary(path):
@@ -537,12 +541,14 @@ def cmd_extract(args):
                     if eff:
                         per_hour[eff.strftime('%Y-%m-%d %H:00')] += 1
                     if args.top and file_hits >= args.top:
+                        truncated = True
                         break
         except OSError as e:
             print('警告: 读取失败 %s: %s' % (rel, e), file=sys.stderr)
         if file_hits:
             files_with_hits += 1
         if len(hits) >= args.max_total:
+            truncated = True
             print('提示: 达到 --max-total=%d，停止扫描' % args.max_total,
                   file=sys.stderr)
             break
@@ -554,6 +560,8 @@ def cmd_extract(args):
         'time_window': [args.since, args.until],
         'files_scanned': scanned,
         'files_with_hits': files_with_hits,
+        'binary_skipped': binary_skipped,
+        'truncated': truncated,
         'total_hits': len(hits),
         'patterns_used': [name for name, _rx, _c in patterns],
         'hits': hits,
@@ -574,9 +582,14 @@ def cmd_extract(args):
     if args.md:
         rows = ['# 错误提取结果（hits）',
                 '',
-                '- 生成时间: %s | 时间窗: %s ~ %s | 命中总数: %d'
-                % (result['generated_at'], args.since or '-', args.until or '-',
-                   len(hits)),
+                '本报告检查日志中是否出现本次规则命中的错误行，并给出命中位置与原文。',
+                '',
+                '- 实际扫描 %d 个文件，跳过 %d 个二进制文件，%d 个文件有命中，共 %d 条%s。'
+                % (scanned, binary_skipped, files_with_hits, len(hits),
+                   '；已达到提取上限，命中未完整保留' if truncated else ''),
+                '- 时间窗: %s ~ %s | 规则 %d 个'
+                % (args.since or '-', args.until or '-', len(result['patterns_used'])),
+                '- 生成时间: %s' % result['generated_at'],
                 '',
                 '| 证据位置 | 时间 | 模式 | 日志原文 |',
                 '|---|---|---|---|']
@@ -653,6 +666,9 @@ def cmd_stats(args):
     if args.md:
         rows = ['# 聚合分布（stats）',
                 '',
+                '本报告只聚合已有的命中结果，不重新扫描日志。',
+                '',
+                '- 命中来源: `%s`' % args.hits,
                 '- 生成时间: %s | hits 总数: %d | 时间桶: %s'
                 % (now_str(), len(hits), args.bucket),
                 '',

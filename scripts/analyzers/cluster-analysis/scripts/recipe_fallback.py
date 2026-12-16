@@ -721,7 +721,20 @@ def local_card_map(root):
 
 
 def build_summary_md(status, data):
-    lines = ['# 集群进阶分析汇总（五大类）', '']
+    ts = data.get('cluster_time_summary') or []
+    if ts:
+        scope = (
+            f"本报告基于 {len({str(t.get('step')) for t in ts})} 个 step、"
+            f"{len({str(t.get('rank')) for t in ts})} 个 rank 的集群数据；"
+        )
+    else:
+        scope = '本报告缺少可用的集群时间汇总；'
+    lines = [
+        '# 集群进阶分析汇总（五大类）',
+        '',
+        scope + '不支持或失败的分析能力没有检查证据。',
+        '',
+    ]
     for cat_key, cat_title, recipes in CATEGORIES:
         done = sum(1 for n, _, _ in recipes if status.get(n, {}).get('status') == 'done')
         lines.append(f'## {cat_title}（{done}/{len(recipes)}）')

@@ -31,7 +31,7 @@ except Exception:
 
 from compare_metrics import (COMM_DIFF_NOTE, COMM_DIFF_UNIT, comm_diff_rows, comparison_facts,
                              inline_json, label_order, rank_chart_data,
-                             report_timing_limits)
+                             report_scope_summary, report_timing_limits)
 
 US_TO_MS = 1000.0
 
@@ -504,7 +504,8 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
             '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>集群比对</title>'
             '<style>body{font:1rem system-ui;margin:2rem;background:#111827;color:#f1f5f9}'
             'th,td{padding:.3rem 1rem;text-align:left}canvas{display:block;width:100%;height:360px}</style>'
-            f'<h1>集群比对</h1><p>{"；".join(limits)}。下列差值描述两侧已观测数据。</p>'
+            f'<h1>集群比对</h1><p>{escape(report_scope_summary(comparison, data_a, data_b))}。'
+            f'{"；".join(limits)}。下列差值描述两侧已观测数据。</p>'
             f'<h2>配对 Step 平均差（B − A，ms）</h2><table>{rows}</table>{charts}'
             f'<h2>同名通信算子平均耗时差（B − A，μs）</h2><p>{notes}</p><table>{comm_rows}</table>',
             encoding="utf-8",
@@ -587,6 +588,7 @@ def generate_compare_report(data_a, data_b, template_path, output_path, advanced
         "{{STATUS_TEXT}}": status_text,
         "{{RANK_A}}": str(len(ra)), "{{RANK_B}}": str(len(rb)),
         "{{STEP_A}}": str(len(sa)), "{{STEP_B}}": str(len(sb)),
+        "{{SCOPE_SUMMARY}}": escape(report_scope_summary(comparison, data_a, data_b)),
         "{{STAGE_A_MS}}": str(us_to_ms(avg_a_stage)), "{{STAGE_B_MS}}": str(us_to_ms(avg_b_stage)),
         "{{STAGE_DELTA_PERCENT}}": str(round(abs(stage_delta_pct), 1)),
         "{{STAGE_DELTA_SIGN}}": "+" if stage_delta_pct >= 0 else "−",

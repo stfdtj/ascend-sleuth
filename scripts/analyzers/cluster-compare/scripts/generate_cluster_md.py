@@ -34,7 +34,8 @@ if _SCRIPT_DIR not in sys.path:
 
 # 复用 HTML 报告的指标计算与进阶分析合并逻辑（口径一致的关键）
 import generate_cluster_report as _rep
-from compare_metrics import COMM_DIFF_NOTE, COMM_DIFF_UNIT, ordinal_step_pairs
+from compare_metrics import (COMM_DIFF_NOTE, COMM_DIFF_UNIT, ordinal_step_pairs,
+                             report_scope_summary)
 
 try:
     import advanced_insights as _insights
@@ -243,7 +244,9 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
                 for value in [overview.get(f"{key}_ms")]]
         comm = [[kind, row["name"], row["a"], row["b"], row["delta"]]
                 for kind, group in communication["groups"].items() for row in group]
-        return "\n".join(["# 集群比对", "", "；".join(limits) + "。下列差值描述两侧已观测数据。", "",
+        return "\n".join(["# 集群比对", "",
+                          f"检查范围：{report_scope_summary(comparison, data_a, data_b)}。",
+                          "；".join(limits) + "。下列差值描述两侧已观测数据。", "",
                           md_table(["配对 Step 指标", "平均差（B − A，ms）"], rows), "",
                           md_table(["通信类型", "算子", "A（μs）", "B（μs）", "差值（μs）"], comm), "",
                           *communication["notes"], "", f"[交互图表]({html_link})", ""])
@@ -321,7 +324,7 @@ def generate_md(data_a, data_b, advanced_json=None, top_ranks=None, html_link="c
     L.append(f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     L.append(f"- 集群A（基准）：`{data_a.get('data_dir', '?')}`")
     L.append(f"- 集群B（对比）：`{data_b.get('data_dir', '?')}`")
-    L.append(f"- 规模：集群A {len(ra)} Rank / {len(sa)} Step，集群B {len(rb)} Rank / {len(sb)} Step")
+    L.append(f"- 检查范围：{report_scope_summary(comparison, data_a, data_b)}")
     L.append("")
 
     # 一、综合结论

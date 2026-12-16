@@ -102,9 +102,32 @@ def _host_rows(detail: dict) -> list[dict]:
     return rows
 
 
+def _device_reading(row: dict) -> dict:
+    return {
+        "op": row["op"],
+        "core": row["core"],
+        "status": row["status"],
+        "base_ms": row["base"].get("total_ms"),
+        "compare_ms": row["compare"].get("total_ms"),
+        "delta_ms": row["delta_ms"],
+        "ratio": row["ratio"],
+        "partial": row["partial"],
+    }
+
+
+def _host_reading(row: dict) -> dict:
+    return {
+        "name": row["name"],
+        "base_self_ms": row["base_self_ms"],
+        "compare_self_ms": row["compare_self_ms"],
+        "delta_ms": row["delta_ms"],
+    }
+
+
 def _markdown(detail: dict, device: list[dict], host: list[dict]) -> str:
     mode = detail.get("mode") or ("npu_gpu" if detail.get("gpu_path") else "npu_npu")
     left, right = MODE_LABELS.get(mode, ("对比侧", "基准侧"))
+    series = (detail.get("execution") or {}).get("series") or []
     lines = [
         "# 单卡 Prof 对比",
         "",
@@ -113,6 +136,8 @@ def _markdown(detail: dict, device: list[dict], host: list[dict]) -> str:
             f"- 基准侧（{right}）：{detail.get('base_path') or detail.get('gpu_path') or '未记录'}"
         ),
         "- 差值统一为「对比侧 − 基准侧」；Device 耗时单位 ms，Host self 单位 ms。",
+        f"- 对比模式：{mode}；Device {len(device)} 组，Host {len(host)} 项；执行序列 {len(series)} 个。",
+        "- 缺失耗时不按 0 计；差值只覆盖两侧都有对应分组的算子。",
         "",
         "## Device Top 15",
         "",
@@ -306,6 +331,27 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         "missing": notes[:8],
         "artifacts": artifacts,
         "observations": observations,
+        "structured": {
+            "coverage": {
+                "mode": mode,
+                "base_path": data.get("base_path") or data.get("gpu_path"),
+                "compare_path": data.get("npu_path"),
+                "device_groups": len(device),
+                "host_items": len(host),
+                "notes": [str(item) for item in (data.get("notes") or [])],
+            },
+            "device": {
+                "degraded": [_device_reading(row) for row in degraded[:5]],
+                "improved": [_device_reading(row) for row in improved[:5]],
+            },
+            "host": {
+                "delta": [_host_reading(row) for row in host_delta[:5]],
+            },
+            "execution": {
+                "available": bool(execution.get("series")),
+                "series": len(execution.get("series") or []),
+            },
+        },
     }
 
 

@@ -340,7 +340,8 @@ def write_card(result, out_dir, markdown=True):
                  f'- 数据目录：`{result["dir"]}`',
                  f'- 数据源：{result["source"]}',
                  f'- 泳道总数：{len(lanes)}（Thread / Stream / 通信域，跳过 Plane 与总览泳道）',
-                 f'- 全泳道总耗时：{us_ms(total_all)} ms', '',
+                 f'- 全泳道总耗时：{us_ms(total_all)} ms',
+                 '- 结论仅限该 rank 本次采集到的 trace 事件；未出现的算子不能当作零耗时。', '',
                  '## 泳道总览', '',
                  '| 类型 | 泳道 | 算子种类 | 总次数 | 总持续时间(ms) | 占比 |',
                  '|---|---|---|---|---|---|']

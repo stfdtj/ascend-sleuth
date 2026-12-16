@@ -64,6 +64,15 @@ def _delta(value) -> str:
     return "未采到" if value is None else f"{value:+.3f}"
 
 
+def _side_scope(data: dict) -> dict:
+    return {
+        "format": data.get("format"),
+        "steps": len(data.get("step_summary") or {}),
+        "ranks": len(data.get("rank_summary") or {}),
+        "tables_empty": data.get("tables_empty") or [],
+    }
+
+
 def analyze(inputs, out_dir: Path, args) -> dict:
     if not EXTRACT.is_file():
         raise AnalyzerError("analyzer-not-installed", f"缺上游入口：{EXTRACT}", status="failed")
@@ -163,6 +172,20 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         "findings": findings[:5],
         "missing": missing[:8],
         "artifacts": artifacts,
+        "structured": {
+            "coverage": {
+                "a": _side_scope(data_a),
+                "b": _side_scope(data_b),
+                "step_pairs": diff["steps"],
+                "matching_rank_pairs": diff["matching_rank_pairs"],
+                "shape_only": diff["shape_only"],
+                "scoped_labels": diff["scoped_labels"],
+            },
+            "step_timing": {
+                key: value for key, value in diff.items() if key != "pairs"
+            },
+            "communication": communication,
+        },
     }
 
 

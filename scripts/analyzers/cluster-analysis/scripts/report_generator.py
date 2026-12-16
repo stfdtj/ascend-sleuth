@@ -595,6 +595,29 @@ def sec_overview(detect, advisor, cluster_summary, mode, num='1', locator=None):
 </section>'''
 
 
+def scope_summary(workflow, detect, timing):
+    coverage = detect.get('coverage') or {}
+    parts = []
+    if coverage:
+        parts.append(
+            f"覆盖 {len(coverage.get('observed_ranks') or [])} 个 rank、"
+            f"{coverage.get('unique_step_count', '未知')} 个 step"
+        )
+    timing = timing or {}
+    if timing.get('mixed_scope'):
+        parts.append('计时口径混合，整体最长 Step 不排序')
+    elif timing.get('scope') in ('whole_prof', 'capture_window'):
+        parts.append('计时基于整段 Prof 或采集窗，不是单个 Step')
+    stages = (workflow or {}).get('stages') or {}
+    unavailable = sorted(
+        str(name) for name, item in stages.items()
+        if isinstance(item, dict) and item.get('status') in ('unsupported', 'failed')
+    )
+    if unavailable:
+        parts.append('未完成阶段：' + '、'.join(unavailable))
+    return '结论只覆盖本次提供的采集范围' + ('；' + '；'.join(parts) if parts else '')
+
+
 def sec_cluster(cluster_summary, num='3', timing=None):
     ts = (cluster_summary or {}).get('time_summary', [])
     if not ts:
@@ -1325,6 +1348,7 @@ def main():
 
     nav_ids = {match[1] for section in sections if (match := re.search(r'<section id="([^"]+)">', section))}
     nav = ''.join(f'<a href="#{i}">{t}</a>' for i, t in nav_items if i in nav_ids)
+    subtitle = f'{subtitle} · {scope_summary(workflow, detect, timing)}'
 
     # every major section folds into <details open> (user requirement #9)
     body_parts = [fold(s) for s in sections if s]

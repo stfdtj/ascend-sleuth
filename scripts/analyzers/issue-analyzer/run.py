@@ -124,15 +124,14 @@ def analyze(inputs, out_dir: Path, args) -> dict:
             problems.append(f"stats 失败：{tail(proc.get('stderr'), 300)}")
 
     hits = read_json(hits_json)
-    stats = (
-        read_json(stats_json)
-        if stats_json.is_file() and is_fresh(stats_json, stats_before)
-        else {}
-    )
+    stats_available = stats_json.is_file() and is_fresh(stats_json, stats_before)
+    stats = read_json(stats_json) if stats_available else {}
     total = int(stats.get("total") or hits.get("total_hits") or 0)
-    by_pattern = stats.get("by_pattern") or {}
+    by_pattern = (stats.get("by_pattern") or {}) if stats_available else None
     by_file = stats.get("by_file") or {}
-    pattern_text = "、".join(f"{key}×{value}" for key, value in list(by_pattern.items())[:6]) or "无"
+    pattern_text = "、".join(
+        f"{key}×{value}" for key, value in list((by_pattern or {}).items())[:6]
+    ) or "无"
 
     findings = []
     for hit in (hits.get("hits") or [])[:3]:
@@ -185,6 +184,18 @@ def analyze(inputs, out_dir: Path, args) -> dict:
         "findings": findings[:5],
         "missing": missing[:8],
         "artifacts": artifacts,
+        "structured": {
+            "coverage": {
+                "files_scanned": int(hits.get("files_scanned") or 0),
+                "files_with_hits": int(hits.get("files_with_hits") or 0),
+                "binary_skipped": int(hits.get("binary_skipped") or 0),
+                "truncated": bool(hits.get("truncated")),
+                "time_window": hits.get("time_window"),
+                "patterns_used": hits.get("patterns_used") or [],
+            },
+            "total_hits": total,
+            "by_pattern": by_pattern,
+        },
     }
 
 

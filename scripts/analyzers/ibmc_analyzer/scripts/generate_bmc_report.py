@@ -1120,6 +1120,15 @@ def build_single_report(machine):
       <span class="chip"><span class="k">采集</span>{esc(col)}</span>
       <span class="chip"><span class="k">来源</span>{esc(m.get("machine_tag"))}</span>
     </div>'''
+    pf = m.get("parsed_files") or {}
+    scope_note = (
+        '<div class="card" style="margin:12px 0"><b>检查范围</b>：'
+        '本报告只回答这一台机器实际采集到的项与异常线索，不包含其他机器的对比。'
+        f'本次解析到关键文件 {pf.get("found_count", 0)} 个，缺 {pf.get("missing_count", 0)} 个；'
+        f'传感器 {len(m.get("sensors") or [])} 条，NPU 记录 {len(m.get("npu") or [])} 张。'
+        '未采集或未解析的项不能据此排除；NPU 在位与 ECC 以本机原始采集内容为准，'
+        '缺文件或解析失败不代表零卡。</div>'
+    )
 
     # ---- 健康评分（报告端计算：P0×30 + P1×15 + P2×5 + P3×1）----
     counts = h.get("counts", {})
@@ -1286,6 +1295,7 @@ def build_single_report(machine):
     <div class="content-wrap">
     <h1>{esc(title)}</h1>
     {crumb}
+    {scope_note}
     {sections}
     </div>
   </main>
@@ -1799,6 +1809,18 @@ def build_cluster_report(machines):
       <span class="chip"><span class="k">P0/P1</span>{t_p0} / {t_p1}</span>
       <span class="chip"><span class="k">采集</span>{esc(col)}</span>
     </div>'''
+    labels = [
+        str(m.get("identity", {}).get("product_sn") or m.get("machine_tag") or "未知")
+        for m in machines
+    ]
+    shown = "、".join(labels[:10]) + (" 等" if len(labels) > 10 else "")
+    scope_note = (
+        '<div class="card" style="margin:12px 0"><b>检查范围</b>：'
+        f'本报告只汇总本次传入且可解析的 {len(machines)} 台机器，不代表整个集群规模。'
+        f'参与机器：{esc(shown)}。'
+        '各机器未采集或未解析的项不能据此排除；NPU 在位与 ECC 以各机原始采集内容为准，'
+        '缺文件或解析失败不代表零卡。</div>'
+    )
 
     # 分析先行：结论 → 问题 → 温度对比（异常线索）→ 逐维度矩阵（配置核查）→ 各机详情
     sections = cluster_verdict_section(machines)
@@ -1821,6 +1843,7 @@ def build_cluster_report(machines):
     <div class="content-wrap">
     <h1>{esc(title)}</h1>
     {crumb}
+    {scope_note}
     {sections}
     </div>
   </main>

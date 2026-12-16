@@ -282,6 +282,7 @@ def _single_snapshot(path: str, out_dir: Path, args) -> dict:
     scene = data.get("scene") or "unknown"
     scene_source = data.get("scene_source") or "unknown"
     deviation_count = sum(check.get("status") == "deviation" for check in (software.get("checks") or {}).values())
+    meta = snapshot.get("_meta") or {}
     text = (
         f"单份环境快照：场景 {scene}（{scene_source}）；采集环境的软件配套 {software_status}"
         f"（规则 {rule or 'unknown'}）；读取 {len(known_versions)} 个组件版本；"
@@ -293,6 +294,33 @@ def _single_snapshot(path: str, out_dir: Path, args) -> dict:
         "findings": findings[:10],
         "missing": missing[:8],
         "artifacts": [str(output)],
+        "structured": {
+            "coverage": {
+                "snapshot": {
+                    "source": path,
+                    "collection_status": meta.get("status"),
+                    "collection": meta.get("collection") or {},
+                    "gaps": collection_gaps,
+                }
+            },
+            "scene": scene,
+            "software": {
+                "status": software_status,
+                "rule": rule,
+                "deviation_count": deviation_count,
+            },
+            "versions": versions,
+            "boards": [
+                {
+                    "device_id": board.get("device_id"),
+                    "model": board.get("model"),
+                    "status": board.get("status"),
+                    "observed": board.get("observed"),
+                }
+                for board in boards
+                if isinstance(board, dict)
+            ],
+        },
         "observations": [
             {
                 "topic": f"组件版本 {row['component']}",
@@ -311,15 +339,17 @@ def _single_snapshot(path: str, out_dir: Path, args) -> dict:
 
 def _compatibility_facts(
     path: str, index: int, out_dir: Path, timeout: int
-) -> tuple[dict | None, list[str], str | None, bool]:
+) -> tuple[dict | None, list[str], str | None, bool, dict]:
     """对一份能读取的快照做版本配套检查；失败只记缺项，不中断比对。"""
+    name = Path(path).name
     if not COMPATIBILITY.is_file():
-        return None, ["配套检查脚本缺失，未核对版本配套"], None, True
+        info = {"name": name, "status": "not-installed"}
+        return None, ["配套检查脚本缺失，未核对版本配套"], None, True, info
     try:
         snapshot = read_json(path)
     except (OSError, ValueError):
-        return None, [], None, True
-    name = Path(path).name
+        info = {"name": name, "status": "unreadable"}
+        return None, [], None, True, info
     output = out_dir / f"compatibility-{index:02d}-{Path(path).stem}.json"
     before = file_signature(output)
     proc = run_process(
@@ -330,7 +360,8 @@ def _compatibility_facts(
     )
     if proc.get("timed_out") or not is_fresh(output, before):
         detail = tail(proc.get("stderr"), 300) or "未生成新的 compatibility.json"
-        return None, [f"配套检查未执行（{name}）：{detail}"], None, True
+        info = {"name": name, "status": "failed", "detail": detail}
+        return None, [f"配套检查未执行（{name}）：{detail}"], None, True, info
     data = read_json(output)
     collection_gaps = _attach_snapshot_evidence(data, snapshot, path)
     write_json(output, data)
@@ -378,7 +409,18 @@ def _compatibility_facts(
         if claim
         else None
     )
-    return fact, missing, str(output), bool(collection_gaps)
+    info = {
+        "name": name,
+        "status": status,
+        "rule": software.get("rule"),
+        "deviation_count": sum(
+            check.get("status") == "deviation"
+            for check in (software.get("checks") or {}).values()
+        ),
+        "collection_gaps": collection_gaps,
+        "boards_incompatible": len(boards),
+    }
+    return fact, missing, str(output), bool(collection_gaps), info
 
 
 def _compare(paths: list[str], out_dir: Path, args) -> dict:
@@ -449,8 +491,12 @@ def _compare(paths: list[str], out_dir: Path, args) -> dict:
     compat_findings: list[dict] = []
     compat_missing: list[str] = []
     compat_artifacts: list[str] = []
+    compat_infos: list[dict] = []
     for index, path in enumerate(paths, 1):
-        fact, missing_items, artifact, partial = _compatibility_facts(path, index, out_dir, args.timeout)
+        fact, missing_items, artifact, partial, info = _compatibility_facts(
+            path, index, out_dir, args.timeout
+        )
+        compat_infos.append(info)
         if partial:
             status = "partial"
         if fact:
@@ -481,6 +527,19 @@ def _compare(paths: list[str], out_dir: Path, args) -> dict:
         "findings": findings[:8],
         "missing": missing[:10],
         "artifacts": artifacts,
+        "structured": {
+            "coverage": {
+                "files_compared": compared_count,
+                "skipped_files": skipped,
+                "compatibility": compat_infos,
+            },
+            "summary": {
+                "total_paths": summary.get("total_paths", 0),
+                "identical_paths": summary.get("identical_paths", 0),
+                "diff_count": diff_count,
+                "similarity": similarity,
+            },
+        },
     }
 
 

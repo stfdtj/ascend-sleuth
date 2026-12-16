@@ -354,6 +354,7 @@ def _base_result(analyzer: str, version: str, out_dir: Path) -> dict:
         "missing": [],
         "artifacts": [],
         "data_needed": [],
+        "structured": {},
         "result_file": str(out_dir / "result.json"),
     }
 
