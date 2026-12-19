@@ -45,6 +45,7 @@ import copy
 import difflib
 import hashlib
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -3749,8 +3750,11 @@ def _snapshot_records(node: Any, candidate_id: str, depth: int = 0,
                 "parent": node.get("parent"),
                 "target": str(node.get("target") or ""),
                 "component": str(node.get("component") or ""),
+                "_fallback": True,
             })
-            return found
+            # Keep looking for the explicit candidate record. Arm results carry
+            # best_id/best_skill for convenience; its parent/target fields may
+            # be absent even when the candidate list records them.
         for value in node.values():
             _snapshot_records(value, candidate_id, depth + 1, found)
     elif isinstance(node, list):
@@ -3761,11 +3765,14 @@ def _snapshot_records(node: Any, candidate_id: str, depth: int = 0,
 
 def _unique_snapshots(scope: Any, candidate_id: str) -> List[Dict[str, Any]]:
     unique: Dict[Any, Dict[str, Any]] = {}
-    for item in _snapshot_records(scope, candidate_id):
+    records = _snapshot_records(scope, candidate_id)
+    explicit = [item for item in records if not item.get("_fallback")]
+    for item in explicit or records:
         key = (item.get("text") or "",
                tuple(sorted((item.get("files") or {}).items())),
                str(item.get("parent") or ""))
-        unique.setdefault(key, item)
+        unique.setdefault(key, {name: value for name, value in item.items()
+                                if name != "_fallback"})
     return list(unique.values())
 
 
@@ -3835,6 +3842,88 @@ def _snapshot_comparison(before: Optional[Dict[str, Any]], after: Dict[str, Any]
         "added": sum(item["added"] for item in rows),
         "deleted": sum(item["deleted"] for item in rows),
         "basis": "files" if after.get("files") else "candidate-text",
+    }
+
+
+def _monitor_candidate_evidence(scope: Any, candidate_id: str) -> Dict[str, Any]:
+    """Collect only candidate-specific evaluation and acceptance facts from a loop state.
+
+    The state formats differ: GEPA/ReAPO keep scores and feedback on the
+    snapshot, RRSI keeps an accepted/reason ledger in candidate_records, and
+    SkillOpt records its dev decision under meta.  Matching a candidate id or
+    candidate field keeps those facts separate from the arm's aggregate scores.
+    Missing fields stay missing; this function never infers acceptance from a
+    score comparison.
+    """
+    scores: Dict[str, Any] = {}
+    feedback: Dict[str, str] = {}
+    accepted_values: List[bool] = []
+    reasons: List[str] = []
+    found: List[int] = []
+
+    def add_reason(value: Any) -> None:
+        if not isinstance(value, str):
+            return
+        text = clip(value.strip(), 1000)
+        if text and text not in reasons:
+            reasons.append(text)
+
+    def visit(node: Any, depth: int) -> None:
+        if depth > 10:
+            return
+        if isinstance(node, dict):
+            ident = str(node.get("id") or node.get("candidate_id")
+                        or node.get("candidate") or "")
+            if ident == candidate_id:
+                found.append(1)
+                raw_scores = node.get("scores")
+                if isinstance(raw_scores, dict):
+                    for key, value in raw_scores.items():
+                        if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                                and math.isfinite(float(value))):
+                            scores[str(key)] = value
+                raw_feedback = node.get("feedback")
+                if isinstance(raw_feedback, dict):
+                    for key, value in raw_feedback.items():
+                        if isinstance(value, str) and value.strip():
+                            feedback[str(key)] = clip(value.strip(), 1000)
+                decision_sources = [node]
+                meta = node.get("meta")
+                if isinstance(meta, dict):
+                    decision_sources.extend([meta, meta.get("dev_decision"),
+                                             meta.get("decision")])
+                decision_sources.append(node.get("dev_decision"))
+                for source in decision_sources:
+                    if not isinstance(source, dict):
+                        continue
+                    if isinstance(source.get("accepted"), bool):
+                        accepted = source["accepted"]
+                        if accepted not in accepted_values:
+                            accepted_values.append(accepted)
+                    add_reason(source.get("reason"))
+            for value in node.values():
+                visit(value, depth + 1)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value, depth + 1)
+
+    visit(scope, 0)
+    sample_ids = sorted(set(scores) | set(feedback))
+    return {
+        "source": "search_state_candidates",
+        "recordCount": len(found),
+        "samples": [
+            {"sampleId": sample_id, "score": scores.get(sample_id),
+             "feedback": feedback.get(sample_id)}
+            for sample_id in sample_ids
+        ],
+        "acceptance": {
+            "recorded": len(accepted_values) == 1,
+            "accepted": accepted_values[0] if len(accepted_values) == 1 else None,
+            "conflict": len(accepted_values) > 1,
+            "reason": "；".join(reasons),
+            "reasonRecorded": bool(reasons),
+        },
     }
 
 
@@ -3946,7 +4035,7 @@ def action_candidate_read(root: Path, base: Path, payload: Dict[str, Any]) -> Di
     parent_diff["candidateId"] = parent_id if parent_snapshot else None
     initial_diff["candidateId"] = initial.get("id") if initial else None
     basis = "files" if files else "candidate-text"
-    return {
+    result = {
         "ok": digest_match,
         "reason": "" if digest_match else "digest_mismatch",
         "errors": [] if digest_match else [
@@ -3981,6 +4070,9 @@ def action_candidate_read(root: Path, base: Path, payload: Dict[str, Any]) -> Di
         **metadata,
         "linkedProposals": _candidate_proposals(base, source) if source else [],
     }
+    if payload.get("monitor") is True:
+        result["monitorEvidence"] = _monitor_candidate_evidence(scope, candidate_id)
+    return result
 
 
 def _candidate_proposals(base, source):

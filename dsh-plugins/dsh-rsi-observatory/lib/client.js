@@ -1934,6 +1934,25 @@ window.__ModuleLoader__.load({
         files.map(function (file, index) { return h(DiffFile, { key: file.path + index, file: file, initialOpen: files.length <= 4 || index === 0 }) }))
     }
 
+    function monitorChangeSummary(comparison, basis) {
+      const files = Array.isArray(comparison && comparison.files) ? comparison.files : []
+      const added = Number((comparison && comparison.added) || 0)
+      const deleted = Number((comparison && comparison.deleted) || 0)
+      const counts = '新增 ' + added + ' 行、删除 ' + deleted + ' 行'
+      if (!files.length) return '与对比版本相同，没有待展示的改动。'
+      const labels = { added: '新增', deleted: '删除', modified: '修改' }
+      const names = files.map(function (file) {
+        const status = labels[file.status] || '改动'
+        return String(file.path || '未记录路径') + '（' + status
+          + '，+' + String(file.added || 0) + ' / -' + String(file.deleted || 0) + '）'
+      }).join('、')
+      if (basis === 'files') {
+        return '中文改动摘要：修改 ' + files.length + ' 个文件，' + counts + '；' + names + '。'
+      }
+      return '中文改动摘要：候选文本有 ' + files.length + ' 处差异，' + counts + '；对照位置 '
+        + names + '。这是候选全文差异，不是已确认落盘的文件修改。'
+    }
+
     function CandidateChanges(props) {
       const data = props.data || {}
       const diffs = data.diffs || {}
@@ -1962,6 +1981,8 @@ window.__ModuleLoader__.load({
       const diffText = (comparison.files || []).map(function (file) { return file.diff || '' }).join('\n')
       const content = data.content || { text: data.text || '', files: {} }
       const files = Object.keys(content.files || {})
+      const monitorSummary = props.monitor && comparison.available
+        ? monitorChangeSummary(comparison, diffs.basis) : ''
       return h('div', { className: 'rsi-candidate-changes' },
         h('div', { className: 'rsi-row' },
           h('strong', null, '候选 ' + (data.candidateId || snapshot.id || '')),
@@ -1990,9 +2011,16 @@ window.__ModuleLoader__.load({
             ? h('p', { className: 'rsi-hint' },
               '仅有候选文本片段，不能确认为文件实际修改；这里展示的是候选文本差异。') : null,
           comparison.available ? h('div', null,
-            h('p', { className: 'rsi-hint' },
-              '共修改 ' + String(comparison.fileCount || 0) + ' 个文件'
-              + '　+' + String(comparison.added || 0) + ' -' + String(comparison.deleted || 0)),
+            props.monitor
+              ? h('p', {
+                className: 'rsi-hint', 'data-monitor-change-summary': diffs.basis || 'files',
+                'data-changed-files': String(comparison.fileCount || 0),
+                'data-added-lines': String(comparison.added || 0),
+                'data-deleted-lines': String(comparison.deleted || 0),
+              }, monitorSummary)
+              : h('p', { className: 'rsi-hint' },
+                '共修改 ' + String(comparison.fileCount || 0) + ' 个文件'
+                + '　+' + String(comparison.added || 0) + ' -' + String(comparison.deleted || 0)),
             comparison.files && comparison.files.length
               ? h(DiffView, { diff: diffText, emptyText: '与对比版本相同' })
               : h(Empty, { text: '与对比版本相同。' })) : h(ErrorBox, {
@@ -6951,6 +6979,52 @@ window.__ModuleLoader__.load({
             : h(Empty, { text: '还没有验证执行包。' }))))
     }
 
+    function MonitorCandidateEvidence(props) {
+      const evidence = props && props.evidence
+      if (!evidence) return null
+      const samples = Array.isArray(evidence.samples) ? evidence.samples : []
+      const acceptance = evidence.acceptance || {}
+      let verdict = '接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。'
+      if (acceptance.conflict) {
+        verdict = '接受/拒绝判定：记录中存在相互冲突的判定，未自动选边。'
+      } else if (acceptance.recorded) {
+        verdict = '接受/拒绝判定：' + (acceptance.accepted ? '接受' : '拒绝')
+          + (acceptance.reasonRecorded
+            ? ' · 原因：' + acceptance.reason
+            : ' · 记录没有写明原因。')
+      } else if (acceptance.reasonRecorded) {
+        verdict = '接受/拒绝判定未记录 · 已记录原因：' + acceptance.reason
+      }
+      return h('div', { 'data-monitor-candidate-evidence': 'true',
+        'data-evidence-records': String(evidence.recordCount === undefined ? '' : evidence.recordCount) },
+        h('h4', { className: 'rsi-h4' }, '样本结果与接受/拒绝判定'),
+        h('p', { className: 'rsi-hint' },
+          '只取搜索 state 中这条候选的逐样本记录与判定；不是正式 Proposal 验证结果。'),
+        samples.length
+          ? h('table', { className: 'rsi-table' },
+            h('thead', null, h('tr', null,
+              h('th', { scope: 'col' }, '样本'),
+              h('th', { scope: 'col' }, '探索评分'),
+              h('th', { scope: 'col' }, '评估反馈'))),
+            h('tbody', null, samples.map(function (sample) {
+              const score = typeof sample.score === 'number' && Number.isFinite(sample.score)
+                ? formatScore(sample.score) : '未记录'
+              return h('tr', { key: 'monitor-sample-' + sample.sampleId,
+                'data-monitor-sample-result': sample.sampleId,
+                'data-sample-score': typeof sample.score === 'number' ? String(sample.score) : '' },
+                h('td', null, dash(sample.sampleId)),
+                h('td', null, score),
+                h('td', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
+                  sample.feedback ? sample.feedback : '未记录'))
+            })))
+          : h('p', { className: 'rsi-hint' }, '候选记录没有逐样本评分或反馈。'),
+        h('p', {
+          className: 'rsi-hint', role: 'status', 'data-monitor-candidate-verdict':
+            acceptance.conflict ? 'conflict' : acceptance.recorded
+              ? (acceptance.accepted ? 'accepted' : 'rejected') : 'not_recorded',
+        }, verdict))
+    }
+
     function MonitorTrend(props) {
       const candidates = Array.isArray(props.candidates) ? props.candidates : []
       const targetScore = Number(props.targetScore)
@@ -7389,6 +7463,7 @@ window.__ModuleLoader__.load({
           experimentId: data.experimentId, candidateId: target.candidateId,
           target: data.target, component: data.component,
           arm: target.arm, textDigest: target.textDigest || undefined,
+          monitor: true,
         }, false).then(function (result) {
           if (!alive) return
           if (!result || (result.ok === false && !result.text
@@ -7655,7 +7730,9 @@ window.__ModuleLoader__.load({
                 selectedNode.hasDiff ? h('p', { className: 'rsi-hint' }, '这条候选记录包含与父候选的差异。') : null,
                 candidateError ? h(ErrorBox, { message: candidateError }) : null,
                 candidateDetail
-                  ? h(CandidateChanges, { data: candidateDetail })
+                  ? h('div', null,
+                    h(CandidateChanges, { data: candidateDetail, monitor: true }),
+                    h(MonitorCandidateEvidence, { evidence: candidateDetail.monitorEvidence }))
                   : h('p', { className: 'rsi-hint' }, '选择上面的候选后读取其修改内容；内容不随树轮询返回。'))
                 : h(Empty, { text: '在左侧选择一条候选查看评分、来源与正文。' }))),
           h('div', { className: 'rsi-card' },
@@ -8156,7 +8233,7 @@ window.__ModuleLoader__.load({
       TABS, Page, ExplorePanel, AlgorithmGuide, LOOP_GUIDE, loopGuideRows,
       ExecPackages, prepMatchesQuery, restoreVersionNotice,
       AttributionPanel, ProposalPanel, ValidationPanel, ResourcesPanel,
-      MonitorPanel, MonitorTrend, CandidateTreeNode, MonitorBudgetMeter, MonitorTokenChart, monitorTokenUsage,
+      MonitorPanel, MonitorTrend, MonitorCandidateEvidence, CandidateTreeNode, MonitorBudgetMeter, MonitorTokenChart, monitorTokenUsage,
       AttributionResult, TraceEvidence,
       ConfigPanel, ConfigFields, VersionTree, ProposalList, ProposalDetail, PRTracking, CandidateSource, SearchCandidates, DiffView, CandidateChanges, diffFiles, SampleChecks,
       AgentAction, AgentStatus, ScoringCard, Tip, Field, deliveryValidationText,

@@ -890,7 +890,11 @@ test('实验监控展示候选树、缺失指标与候选正文', async () => {
     calls.push({ action, payload })
     if (action === 'run-monitor') return monitor
     if (action === 'candidate-read') {
-      return { ok: true, text: '候选正文', textLength: 4 }
+      return { ok: true, text: '候选正文', textLength: 4, monitorEvidence: {
+        source: 'search_state_candidates', recordCount: 1,
+        samples: [{ sampleId: 's1', score: 0.75, feedback: '该样本反馈' }],
+        acceptance: { recorded: true, accepted: false, conflict: false, reason: '未超过阈值', reasonRecorded: true },
+      } }
     }
     return { ok: true }
   }
@@ -920,8 +924,64 @@ test('实验监控展示候选树、缺失指标与候选正文', async () => {
     sessionId: 's-1', prep, runs: [{ prepId: 'EX-1', name: 'EX-1' }], initialRun: 'EX-1',
   }, 5)
   assert.ok(calls.some((call) => call.action === 'candidate-read'
-    && call.payload.candidateId === 'c1' && call.payload.arm === 'gepa'))
+    && call.payload.candidateId === 'c1' && call.payload.arm === 'gepa'
+    && call.payload.monitor === true))
   assert.ok(runtimeText(tree).includes('候选正文'))
+  assert.ok(runtimeText(tree).includes('只取搜索 state 中这条候选的逐样本记录与判定'))
+  assert.match(runtimeText(tree), /s1 0\.75 该样本反馈/)
+  assert.ok(runtimeText(tree).includes('接受/拒绝判定：拒绝 · 原因：未超过阈值'))
+})
+
+test('候选证据区分逐样本未记录、明确接受/拒绝与冲突判定', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const render = (evidence) => runtime.render(plugin.__test.MonitorCandidateEvidence, { evidence }, 1)
+  const nodesOf = (tree) => { const nodes = []; walkRuntime(tree, (node) => nodes.push(node)); return nodes }
+
+  const missing = await render({
+    source: 'search_state_candidates', recordCount: 2,
+    samples: [{ sampleId: 'S-2' }, { sampleId: 'S-1', score: 0.6, feedback: '第一行\n第二行' }],
+    acceptance: { recorded: false, accepted: null, conflict: false, reason: '', reasonRecorded: false },
+  })
+  let nodes = nodesOf(missing)
+  const root = nodes.find((node) => node.$$el && node.props['data-monitor-candidate-evidence'] === 'true')
+  assert.equal(root.props['data-evidence-records'], '2')
+  const rows = nodes.filter((node) => node.$$el && node.props['data-monitor-sample-result'])
+  assert.deepEqual(rows.map((node) => node.props['data-monitor-sample-result']), ['S-2', 'S-1'])
+  assert.deepEqual(rows.map((node) => node.props['data-sample-score']), ['', '0.6'])
+  assert.match(runtimeText(rows[0]), /S-2 未记录 未记录/)
+  assert.match(runtimeText(rows[1]), /S-1 0\.6 第一行\s+第二行/)
+  const feedbackCell = nodes.find((node) => node.$$el && node.type === 'td'
+    && node.props.style && node.props.style.whiteSpace === 'pre-wrap')
+  assert.ok(feedbackCell)
+  let verdict = nodes.find((node) => node.$$el && node.props['data-monitor-candidate-verdict'])
+  assert.equal(verdict.props['data-monitor-candidate-verdict'], 'not_recorded')
+  assert.match(runtimeText(verdict), /记录没有写明，也没有原因；不能根据当前均分推断/)
+
+  const accepted = await render({
+    recordCount: 1, samples: [], acceptance: { recorded: true, accepted: true, conflict: false,
+      reason: '', reasonRecorded: false },
+  })
+  nodes = nodesOf(accepted)
+  verdict = nodes.find((node) => node.$$el && node.props['data-monitor-candidate-verdict'])
+  assert.equal(verdict.props['data-monitor-candidate-verdict'], 'accepted')
+  assert.ok(runtimeText(verdict).includes('接受/拒绝判定：接受 · 记录没有写明原因。'))
+  assert.ok(runtimeText(accepted).includes('候选记录没有逐样本评分或反馈。'))
+
+  const reasonOnly = await render({
+    recordCount: 1, samples: [], acceptance: { recorded: false, accepted: null, conflict: false,
+      reason: '仅记录了原因', reasonRecorded: true },
+  })
+  assert.ok(runtimeText(reasonOnly).includes('接受/拒绝判定未记录 · 已记录原因：仅记录了原因'))
+
+  const conflict = await render({
+    recordCount: 2, samples: [], acceptance: { recorded: false, accepted: null, conflict: true,
+      reason: '原因一；原因二', reasonRecorded: true },
+  })
+  nodes = nodesOf(conflict)
+  verdict = nodes.find((node) => node.$$el && node.props['data-monitor-candidate-verdict'])
+  assert.equal(verdict.props['data-monitor-candidate-verdict'], 'conflict')
+  assert.ok(runtimeText(conflict).includes('接受/拒绝判定：记录中存在相互冲突的判定，未自动选边。'))
 })
 
 test('监控轮询在上一轮未返回时不叠加请求，失败后下一轮仍可重试', async () => {
@@ -3526,6 +3586,55 @@ test('Candidate Diff 默认父候选对比，支持初始版本与完整原文',
   selection.props.onChange({ target: { value: 'initial' } })
   tree = await runtime.render(plugin.__test.CandidateChanges, { data }, 2)
   assert.ok(runtimeText(tree).includes('初始版本 seed'))
+})
+
+test('候选监控摘要区分文件修改与候选文本差异，不沿用旧计数文案', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const filesData = {
+    candidateId: 'c1', text: '',
+    content: { text: '', files: { 'skills/diagnose/SKILL.md': 'new route\n' } },
+    diffs: {
+      basis: 'files', label: '文件差异', parent: { available: true, candidateId: 'seed' },
+      initial: { available: false },
+    },
+  }
+  filesData.diffs.parent = Object.assign(filesData.diffs.parent, {
+    fileCount: 1, added: 1, deleted: 1,
+    files: [{ path: 'skills/diagnose/SKILL.md', status: 'modified', added: 1, deleted: 1, diff: '+new route\n' }],
+  })
+  let tree = await runtime.render(plugin.__test.CandidateChanges, { data: filesData, monitor: true }, 2)
+  let nodes = []
+  walkRuntime(tree, (node) => nodes.push(node))
+  let summary = nodes.find((node) => node.$$el && node.props['data-monitor-change-summary'])
+  assert.equal(summary.props['data-monitor-change-summary'], 'files')
+  assert.equal(summary.props['data-changed-files'], '1')
+  assert.equal(summary.props['data-added-lines'], '1')
+  assert.equal(summary.props['data-deleted-lines'], '1')
+  assert.equal(runtimeText(summary),
+    '中文改动摘要：修改 1 个文件，新增 1 行、删除 1 行；skills/diagnose/SKILL.md（修改，+1 / -1）。')
+  assert.equal(runtimeText(tree).includes('共修改 1 个文件'), false)
+
+  const textData = {
+    candidateId: 'c1', text: 'new route\n',
+    content: { text: 'new route\n', files: {} },
+    diffs: {
+      basis: 'candidate-text', label: '候选文本差异', initial: { available: false },
+      parent: { available: true, candidateId: 'seed', fileCount: 1, added: 1, deleted: 1,
+        files: [{ path: 'skills/diagnose/SKILL.md', status: 'modified', added: 1, deleted: 1, diff: '+new route\n' }] },
+    },
+  }
+  tree = await runtime.render(plugin.__test.CandidateChanges, { data: textData, monitor: true }, 2)
+  nodes = []
+  walkRuntime(tree, (node) => nodes.push(node))
+  summary = nodes.find((node) => node.$$el && node.props['data-monitor-change-summary'])
+  assert.equal(summary.props['data-monitor-change-summary'], 'candidate-text')
+  assert.equal(runtimeText(summary),
+    '中文改动摘要：候选文本有 1 处差异，新增 1 行、删除 1 行；对照位置 skills/diagnose/SKILL.md（修改，+1 / -1）。这是候选全文差异，不是已确认落盘的文件修改。')
+  assert.ok(runtimeText(tree).includes('仅有候选文本片段，不能确认为文件实际修改'))
+
+  const legacy = await runtime.render(plugin.__test.CandidateChanges, { data: filesData }, 2)
+  assert.ok(runtimeText(legacy).includes('共修改 1 个文件'))
 })
 
 test('最长运行时间按分钟小时换算，空值不产生上限', async () => {

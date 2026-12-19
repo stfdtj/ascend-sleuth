@@ -1766,6 +1766,50 @@ class ValidationPrepTest(PrepTest):
         self.assertIn("+新路由提示", diffs["parent"]["files"][0]["diff"])
         self.assertIn("content", data)
 
+    def test_candidate_read_prefers_explicit_arm_candidate_over_best_fields(self):
+        bundle = self.base / "workspace" / "prep" / "demo"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps({"id": "demo"}), encoding="utf-8")
+        seed = "旧路由提示\n"
+        changed = "新路由提示\n"
+        state = {
+            "arm_results": [{
+                "arm": "first", "best_id": "c1", "best_skill": changed,
+                "candidates": [
+                    {"id": "seed", "text": seed, "parent": None,
+                     "target": "skill", "component": "diagnose.routing_hints"},
+                    {"id": "c1", "text": changed, "parent": "seed",
+                     "target": "skill", "component": "diagnose.routing_hints"},
+                ],
+            }],
+        }
+        (bundle / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        data = prep.action_candidate_read(self.root, self.base, {
+            "experimentId": "demo", "candidateId": "c1", "arm": "first",
+            "target": "skill", "component": "diagnose.routing_hints",
+            "textDigest": prep.sha256_text(changed),
+        })
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["diffs"]["parent"]["candidateId"], "seed")
+        self.assertTrue(data["diffs"]["parent"]["available"])
+        self.assertTrue(data["diffs"]["initial"]["available"])
+        self.assertEqual(data["diffs"]["parent"]["fileCount"], 1)
+        self.assertIn("+新路由提示", data["diffs"]["parent"]["files"][0]["diff"])
+        self.assertEqual(data["file"], "skills/diagnose/SKILL.md")
+        self.assertEqual(data["scopeRegions"], ["diagnose.routing_hints"])
+
+        # A loop state that only records best_id/best_skill still has a fallback.
+        fallback_state = {"arm_results": [{"arm": "first", "best_id": "c1", "best_skill": changed}]}
+        (bundle / "state.json").write_text(json.dumps(fallback_state), encoding="utf-8")
+        fallback = prep.action_candidate_read(self.root, self.base, {
+            "experimentId": "demo", "candidateId": "c1", "arm": "first",
+            "textDigest": prep.sha256_text(changed), "monitor": True,
+        })
+        self.assertTrue(fallback["ok"])
+        self.assertEqual(fallback["text"], changed)
+        self.assertFalse(fallback["diffs"]["parent"]["available"])
+        self.assertEqual(fallback["monitorEvidence"]["samples"], [])
+
     def test_candidate_read_multifile_diff_and_missing_parent_is_explicit(self):
         bundle = self.base / "workspace" / "prep" / "demo"
         bundle.mkdir(parents=True, exist_ok=True)
@@ -1808,6 +1852,119 @@ class ValidationPrepTest(PrepTest):
         self.assertFalse(missing["diffs"]["parent"]["available"])
         self.assertFalse(missing["diffs"]["initial"]["available"])
         self.assertEqual(missing["diffs"]["parent"]["files"], [])
+
+    def test_candidate_read_monitor_evidence_uses_candidate_records_only(self):
+        bundle = self.base / "workspace" / "prep" / "demo"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps({"id": "demo"}), encoding="utf-8")
+        changed = "新路由提示\n"
+        declined = "未采纳提示\n"
+        state = {
+            "arm_index": 0,
+            "spec": {"arms": [{"name": "first"}]},
+            "arm_results": [
+                {
+                    "arm": "first",
+                    "candidates": [
+                        {"id": "seed", "text": "旧路由提示\n", "parent": None,
+                         "scores": {"S-1": 0.34, "S-2": 0.39},
+                         "feedback": {"S-1": "初始反馈", "S-2": "初始反馈二"}},
+                        {"id": "c1", "text": changed, "parent": "seed",
+                         "scores": {"S-1": 0.6, "S-2": 0.55},
+                         "feedback": {"S-1": "第一条反馈", "S-2": "第二条反馈"}},
+                        {"id": "c2", "text": declined, "parent": "seed",
+                         "scores": {"S-1": 0.2},
+                         "meta": {"dev_decision": {"accepted": True,
+                                                   "reason": "dev_strict_improvement"}}},
+                    ],
+                    "candidate_records": [
+                        {"round": 1, "candidate": "c1", "accepted": False,
+                         "reason": "gain within delta; shaped score not positive"},
+                    ],
+                },
+                {
+                    "arm": "second",
+                    "candidates": [
+                        {"id": "c1", "text": "其他臂同名正文\n", "parent": "seed",
+                         "scores": {"S-1": 0.99}, "feedback": {"S-1": "其他臂反馈"}},
+                    ],
+                    "candidate_records": [
+                        {"candidate": "c1", "accepted": True, "reason": "其他臂原因"},
+                    ],
+                },
+            ],
+        }
+        (bundle / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+        def read(candidate_id, text, arm="first"):
+            return prep.action_candidate_read(self.root, self.base, {
+                "experimentId": "demo", "candidateId": candidate_id,
+                "target": "skill", "component": "diagnose.routing_hints",
+                "arm": arm, "textDigest": prep.sha256_text(text), "monitor": True,
+            })
+
+        rejected = read("c1", changed)
+        self.assertTrue(rejected["ok"])
+        evidence = rejected["monitorEvidence"]
+        self.assertEqual(evidence["source"], "search_state_candidates")
+        self.assertEqual([row["sampleId"] for row in evidence["samples"]], ["S-1", "S-2"])
+        self.assertEqual([row["score"] for row in evidence["samples"]], [0.6, 0.55])
+        self.assertEqual([row["feedback"] for row in evidence["samples"]],
+                         ["第一条反馈", "第二条反馈"])
+        self.assertEqual(evidence["acceptance"], {
+            "recorded": True, "accepted": False, "conflict": False,
+            "reason": "gain within delta; shaped score not positive",
+            "reasonRecorded": True,
+        })
+
+        accepted = read("c2", declined)
+        self.assertEqual(accepted["monitorEvidence"]["acceptance"], {
+            "recorded": True, "accepted": True, "conflict": False,
+            "reason": "dev_strict_improvement", "reasonRecorded": True,
+        })
+        self.assertEqual(accepted["monitorEvidence"]["samples"][0]["score"], 0.2)
+        self.assertIsNone(accepted["monitorEvidence"]["samples"][0]["feedback"])
+
+        seed = read("seed", "旧路由提示\n")
+        self.assertFalse(seed["monitorEvidence"]["acceptance"]["recorded"])
+        self.assertIsNone(seed["monitorEvidence"]["acceptance"]["accepted"])
+        self.assertFalse(seed["monitorEvidence"]["acceptance"]["reasonRecorded"])
+        self.assertEqual([row["score"] for row in seed["monitorEvidence"]["samples"]],
+                         [0.34, 0.39])
+
+        other_arm = read("c1", "其他臂同名正文\n", arm="second")
+        self.assertEqual(other_arm["monitorEvidence"]["acceptance"]["accepted"], True)
+        self.assertEqual(other_arm["monitorEvidence"]["acceptance"]["reason"], "其他臂原因")
+        self.assertEqual(other_arm["monitorEvidence"]["samples"][0]["feedback"], "其他臂反馈")
+
+    def test_candidate_read_monitor_evidence_reports_conflict_without_side(self):
+        bundle = self.base / "workspace" / "prep" / "demo"
+        bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "manifest.json").write_text(json.dumps({"id": "demo"}), encoding="utf-8")
+        text = "候选正文\n"
+        state = {
+            "arm_results": [{
+                "arm": "first",
+                "candidates": [{"id": "c1", "text": text, "parent": "seed",
+                                "scores": {"S-1": 0.5}}],
+                "candidate_records": [
+                    {"candidate": "c1", "accepted": True, "reason": "原因一"},
+                    {"candidate": "c1", "accepted": False, "reason": "原因二"},
+                ],
+            }],
+        }
+        (bundle / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        data = prep.action_candidate_read(self.root, self.base, {
+            "experimentId": "demo", "candidateId": "c1", "arm": "first",
+            "target": "skill", "component": "diagnose.routing_hints",
+            "textDigest": prep.sha256_text(text), "monitor": True,
+        })
+        self.assertTrue(data["ok"])
+        acceptance = data["monitorEvidence"]["acceptance"]
+        self.assertFalse(acceptance["recorded"])
+        self.assertTrue(acceptance["conflict"])
+        self.assertIsNone(acceptance["accepted"])
+        self.assertEqual(acceptance["reason"], "原因一；原因二")
 
     def test_validation_save_writes_proposal_and_instruction(self):
         self._state(text=BIG_SKILL)
