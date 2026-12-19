@@ -1,0 +1,8 @@
+Command: python -X utf8 -m unittest tests.self_evolution.test_rsi_prep
+Working directory: D:\Record\wt-workbench-ux
+
+Result: Ran 196 tests in 66.398s
+OK
+Exit code: 0
+
+Note: Python unittest progress dots were written to stderr; PowerShell wrapped them in NativeCommandError. The run completed with the result above; this is a cleaned summary from that run log.

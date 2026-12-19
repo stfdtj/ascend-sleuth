@@ -1,0 +1,487 @@
+{
+  "url": "http://127.0.0.1:8784/",
+  "environment": "dev/serve.mjs 端口 8784，--root 指向隔离 clone ux-f21；浏览器加载 worktree lib/client.js 与 host/index.js，Python 由 clone 执行且临时换入本轮 scripts/rsi_prep.py。夹具 fm-lineage-run 为真实 arms CLI 驱动的合成顺序臂运行；没有真实模型、DSH 会话、Agent 或正式验证。验收结束已还原 clone 的 state.json 与 decisions 文件。",
+  "checks": [
+    {
+      "name": "F20/F22 初始：真实运行加载四节点、1960 Token 与事件并写入浏览器快照",
+      "ok": true,
+      "detail": {
+        "treeCount": 4,
+        "timelineCount": 31,
+        "tokenTotal": "1960"
+      }
+    },
+    {
+      "name": "F22：真实轮询成功后，候选选择、逐次评估页签、差异折叠状态与滚动位置保持不变",
+      "ok": true,
+      "detail": {
+        "selected": "first:c1",
+        "tab": "逐次评估",
+        "folds": [
+          false
+        ],
+        "scrollBefore": 850,
+        "scrollAfter": 850,
+        "pollAt": "2026-12-19T15:16:06.829Z"
+      }
+    },
+    {
+      "name": "F22：候选详情在轮询中没有卸载，也没有闪回读取提示",
+      "ok": true,
+      "detail": {
+        "changesLost": 0,
+        "loadingSeen": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "F20：轮询返回错误时保留旧树/指标/事件与界面状态，明确保留上次结果和多久未更新",
+      "ok": true,
+      "detail": {
+        "statuses": [
+          "轮询读取失败，保留上次结果：state 文件读不出：Expecting value: line 1 column 11 (char 10) · 最近一次成功刷新在 5 秒前（2026-12-19 23:16） · 本次失败于 2026-12-19 23:16"
+        ],
+        "treeCount": 4,
+        "tokenTotal": "1960",
+        "timeline": 31,
+        "selected": "first:c1",
+        "folds": [
+          false
+        ],
+        "scrollY": 2323
+      }
+    },
+    {
+      "name": "F20：源恢复后下一轮成功刷新并清除失败提示，选择、折叠和滚动仍未重置",
+      "ok": true,
+      "detail": {
+        "treeCount": 4,
+        "tokenTotal": "1960",
+        "selected": "first:c1",
+        "tab": "执行记录",
+        "folds": [
+          false
+        ],
+        "scrollY": 2300
+      }
+    },
+    {
+      "name": "F20：截断 JSONL 尾行未写完时保留完整旧数据、不把它计入事件或 Token",
+      "ok": true,
+      "detail": {
+        "before": {
+          "timeline": 31,
+          "total": "1960"
+        },
+        "after": {
+          "timeline": 31,
+          "total": "1960",
+          "statuses": [
+            "决策日志最后一行尚未写完，暂不计入事件、评估与 Token；下一轮会重新读取。"
+          ]
+        }
+      }
+    },
+    {
+      "name": "F20：尾行补全换行后被下一轮读取一次，事件加一且 Token 不重复累计",
+      "ok": true,
+      "detail": {
+        "timeline": 32,
+        "tokenTotal": "1960",
+        "recovered": true
+      }
+    },
+    {
+      "name": "F20：日志还原后游标内容令牌不匹配，轮询整份重建而不遗漏或叠加事件",
+      "ok": true,
+      "detail": {
+        "timeline": 31,
+        "tokenTotal": "1960"
+      }
+    },
+    {
+      "name": "F23：关闭/刷新页面且实时源不可读时，从浏览器快照恢复候选树、指标和事件",
+      "ok": true,
+      "detail": {
+        "treeCount": 4,
+        "timeline": 31,
+        "tokenTotal": "1960",
+        "statuses": [
+          "实时读取尚未完成或失败；当前显示本浏览器 2026-12-19 23:16 保存的快照，历史候选、指标与事件可能过期。"
+        ],
+        "alerts": [
+          "state 文件读不出：Expecting value: line 1 column 11 (char 10) · 已显示本浏览器上次成功读取的快照，实时数据仍不可读。"
+        ]
+      }
+    },
+    {
+      "name": "F23：数据源缺失显示读取错误与快照时间，不被当成 Agent 失联状态",
+      "ok": true,
+      "detail": {
+        "statuses": [
+          "实时读取尚未完成或失败；当前显示本浏览器 2026-12-19 23:16 保存的快照，历史候选、指标与事件可能过期。"
+        ],
+        "snapshotAt": "2026-12-19T15:16:32.647Z"
+      }
+    },
+    {
+      "name": "F23：源恢复并再次刷新后回到实时读取，快照说明消失，历史树与指标仍在",
+      "ok": true,
+      "detail": {
+        "treeCount": 4,
+        "timeline": 31,
+        "tokenTotal": "1960"
+      }
+    },
+    {
+      "name": "验收页面控制台无错误",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "observed": {
+    "syntheticData": true,
+    "realModel": false,
+    "realDshSession": false,
+    "realValidation": false,
+    "checkedAt": "2026-12-19T15:15:27.302Z",
+    "initial": {
+      "treeCount": 4,
+      "timelineCount": 31,
+      "tokenTotal": "1960"
+    },
+    "f22": {
+      "before": {
+        "text": "实验监控\nf01-running-run · f01-running-run\nfm-lineage-run · fm-lineage-run\nf21-new-run · f21-new-run\nf21-old-run · f21-old-run\n已完成\n\nGEPA · 候选池与反思改进 · 人工执行 · Agent 会话 fm-synthetic… · 最近更新 1 分钟前\n\n目标 诊断说明与流程 · 范围 diagnose.routing_hints · 开始时间 2026-12-19 16:10\n\nAgent 会话状态不可读：当前 DSH 未提供会话状态接口\n\n打开会话\n\n会话状态不可读：当前 DSH 未提供会话状态接口\n\n实验停止原因：complete\n\n算法终止原因：population\n\n当前阶段\n运行已收尾\n当前最优评分（探索样本）\n0.575\n同臂初始 0.365 · 提高 0.21 · 差值 +0.21 · 越高越好\n已记录 Token 总计\n2K\n搜索 1204 + 臂后复评 756 = 1960\n候选方案\n2\n不含初始版本；共 4 个\n评估次数\n12 / 24\n实际执行的评估调用；包含各臂复评\n预算与用量\n\n仅探索样本评分；评分范围 0–1，指标方向越高越好。预算按运行记录的口径分开显示。\n\n评估调用\n已用 12 / 上限 24 · 剩余 12\n包含各臂的搜索评估与臂后复评。\nWorker 调用\n已用 2 · 未设置上限\n未设置上限与已用未记录分开显示。\n搜索 Token（预算口径）\n已用 1.2K · 未设置上限\n后评不计入搜索预算；两种评估的已记录消耗在下方 Token 图单列。\n实验墙钟（开始到当前或最后记录）\n已用 7 小时 5 分 · 未设置上限\n这是实验墙钟，不是诊断耗时。逐样本耗时与单动作等待时长尚未采集。\n候选关系\n\n父子关系只取记录里的真实 parent 与显式跨臂来源 inheritedFrom；没有记录的节点不会被推断，缺失边不丢弃。\n\nseed\nfirst\n初始版本\n已评估\n0.365\nc1\nfirst\n当前最优\n已评估\n0.575\nseed\nsecond\n初始版本\n已评估\n0.365\n继承自 first / c1\nc1\nsecond\n当前最优\n已评估\n0.575\nc1 · 候选详情\n评分\n0.575\n状态\n已评估 · 当前最优\n所属臂\nfirst\n评估样本\n2 / 2\n父候选\nfirst:seed\n内容摘要\ne4ed862fc0857c1eed3b9d3b…\n\n这条候选记录包含与父候选的差异。\n\n候选 c1\narm first\n修改内容\n评估结果\n关联 Trace\n对比版本 \n父候选（父候选未记录）\n初始版本（初始版本未记录）\n候选文本差异\n\n仅有候选文本片段，不能确认为文件实际修改；这里展示的是候选文本差异。\n\n初始版本未记录\n\n查看完整原文\n实验指标变化\n\n这里只画探索样本评分（越高越好），按候选记录顺序而不是完成时间；正式验证结论在提案与交付中查看。实线连接各候选均分，虚线连接到当前为止的历史最优。\n\nfirst · C0 0.365 · 历史最优 0.575 · 较 C0 +0.21\n0\n0.5\n1\n● 各候选均分（实线）\n┄ 历史最优（虚线）\n┄ C0 初始（横向虚线）\nsecond · C0 0.365 · 历史最优 0.575 · 较 C0 +0.21\n0\n0.5\n1\n● 各候选均分（实线）\n┄ 历史最优（虚线）\n┄ C0 初始（横向虚线）\nToken 用量\n\n搜索 Token 取运行预算记录；臂后复评从逐次评估事件另算，不混入搜索预算。\n\n已记录合计 1960 Token：搜索 1204 + 臂后复评 756\n\n0\n980\n2K\n█ 单次搜索评估\n▦ 单次臂后复评\n— 累计已记录 Token\n\n柱是逐次评估事件，线把已记录的搜索与臂后复评累加。当前记录只带评估 Token，优化 Worker、诊断 Agent、judge 未单独记录；也没有 billed 口径，未记录的消耗不按 0 处理。\n\n运行记录\n执行记录\n逐次评估\n候选方案\n关联提案\n\n表中 12 条按候选×样本×范围去重；Token 图按逐次评估事件计数。“记录时间”来自评估事件写入时刻，不是诊断耗时；逐样本耗时与单动作等待时长尚未采集。\n\n范围\t候选\t样本\t评分\tToken\t记录时间\n臂后复评\tseed\tS-F22\t0.39\t233\t2026-12-19 21:02\n臂后复评\tseed\tS-F21\t0.34\t222\t2026-12-19 21:02\n搜索\tc1\tS-F22\t0.65\t211\t2026-12-19 21:02\n搜索\tc1\tS-F21\t0.5\t200\t2026-12-19 21:02\n搜索\tseed\tS-F22\t0.39\t178\t2026-12-19 21:02\n搜索\tseed\tS-F21\t0.34\t167\t2026-12-19 21:02\n臂后复评\tseed\tS-F22\t0.39\t156\t2026-12-19 21:02\n臂后复评\tseed\tS-F21\t0.34\t145\t2026-12-19 21:02\n搜索\tc1\tS-F22\t0.55\t134\t2026-12-19 21:02\n搜索\tc1\tS-F21\t0.6\t123\t2026-12-19 21:02\n搜索\tseed\tS-F22\t0.39\t101\t2026-12-19 21:02\n搜索\tseed\tS-F21\t0.34\t90\t2026-12-19 21:02",
+        "statuses": [],
+        "alerts": [
+          "初始版本未记录"
+        ],
+        "treeCount": 4,
+        "selectedKey": "first:c1",
+        "detailTab": "逐次评估",
+        "folds": [
+          false
+        ],
+        "hasChanges": true,
+        "timelineCount": 0,
+        "tokenTotal": "1960",
+        "tokenSearch": "1204",
+        "tokenEval": "756",
+        "scrollY": 850,
+        "storage": [
+          {
+            "key": "rsi-monitor-snapshot-v1::fm-lineage-run",
+            "capturedAt": "2026-12-19T15:16:01.602Z",
+            "runId": "fm-lineage-run",
+            "eventCount": 31,
+            "nextCursor": "31",
+            "incomplete": false,
+            "cursorReset": false
+          }
+        ],
+        "mutation": null
+      },
+      "after": {
+        "text": "实验监控\nf01-running-run · f01-running-run\nfm-lineage-run · fm-lineage-run\nf21-new-run · f21-new-run\nf21-old-run · f21-old-run\n已完成\n\nGEPA · 候选池与反思改进 · 人工执行 · Agent 会话 fm-synthetic… · 最近更新 1 分钟前\n\n目标 诊断说明与流程 · 范围 diagnose.routing_hints · 开始时间 2026-12-19 16:10\n\nAgent 会话状态不可读：当前 DSH 未提供会话状态接口\n\n打开会话\n\n会话状态不可读：当前 DSH 未提供会话状态接口\n\n实验停止原因：complete\n\n算法终止原因：population\n\n当前阶段\n运行已收尾\n当前最优评分（探索样本）\n0.575\n同臂初始 0.365 · 提高 0.21 · 差值 +0.21 · 越高越好\n已记录 Token 总计\n2K\n搜索 1204 + 臂后复评 756 = 1960\n候选方案\n2\n不含初始版本；共 4 个\n评估次数\n12 / 24\n实际执行的评估调用；包含各臂复评\n预算与用量\n\n仅探索样本评分；评分范围 0–1，指标方向越高越好。预算按运行记录的口径分开显示。\n\n评估调用\n已用 12 / 上限 24 · 剩余 12\n包含各臂的搜索评估与臂后复评。\nWorker 调用\n已用 2 · 未设置上限\n未设置上限与已用未记录分开显示。\n搜索 Token（预算口径）\n已用 1.2K · 未设置上限\n后评不计入搜索预算；两种评估的已记录消耗在下方 Token 图单列。\n实验墙钟（开始到当前或最后记录）\n已用 7 小时 5 分 · 未设置上限\n这是实验墙钟，不是诊断耗时。逐样本耗时与单动作等待时长尚未采集。\n候选关系\n\n父子关系只取记录里的真实 parent 与显式跨臂来源 inheritedFrom；没有记录的节点不会被推断，缺失边不丢弃。\n\nseed\nfirst\n初始版本\n已评估\n0.365\nc1\nfirst\n当前最优\n已评估\n0.575\nseed\nsecond\n初始版本\n已评估\n0.365\n继承自 first / c1\nc1\nsecond\n当前最优\n已评估\n0.575\nc1 · 候选详情\n评分\n0.575\n状态\n已评估 · 当前最优\n所属臂\nfirst\n评估样本\n2 / 2\n父候选\nfirst:seed\n内容摘要\ne4ed862fc0857c1eed3b9d3b…\n\n这条候选记录包含与父候选的差异。\n\n候选 c1\narm first\n修改内容\n评估结果\n关联 Trace\n对比版本 \n父候选（父候选未记录）\n初始版本（初始版本未记录）\n候选文本差异\n\n仅有候选文本片段，不能确认为文件实际修改；这里展示的是候选文本差异。\n\n初始版本未记录\n\n查看完整原文\n实验指标变化\n\n这里只画探索样本评分（越高越好），按候选记录顺序而不是完成时间；正式验证结论在提案与交付中查看。实线连接各候选均分，虚线连接到当前为止的历史最优。\n\nfirst · C0 0.365 · 历史最优 0.575 · 较 C0 +0.21\n0\n0.5\n1\n● 各候选均分（实线）\n┄ 历史最优（虚线）\n┄ C0 初始（横向虚线）\nsecond · C0 0.365 · 历史最优 0.575 · 较 C0 +0.21\n0\n0.5\n1\n● 各候选均分（实线）\n┄ 历史最优（虚线）\n┄ C0 初始（横向虚线）\nToken 用量\n\n搜索 Token 取运行预算记录；臂后复评从逐次评估事件另算，不混入搜索预算。\n\n已记录合计 1960 Token：搜索 1204 + 臂后复评 756\n\n0\n980\n2K\n█ 单次搜索评估\n▦ 单次臂后复评\n— 累计已记录 Token\n\n柱是逐次评估事件，线把已记录的搜索与臂后复评累加。当前记录只带评估 Token，优化 Worker、诊断 Agent、judge 未单独记录；也没有 billed 口径，未记录的消耗不按 0 处理。\n\n运行记录\n执行记录\n逐次评估\n候选方案\n关联提案\n\n表中 12 条按候选×样本×范围去重；Token 图按逐次评估事件计数。“记录时间”来自评估事件写入时刻，不是诊断耗时；逐样本耗时与单动作等待时长尚未采集。\n\n范围\t候选\t样本\t评分\tToken\t记录时间\n臂后复评\tseed\tS-F22\t0.39\t233\t2026-12-19 21:02\n臂后复评\tseed\tS-F21\t0.34\t222\t2026-12-19 21:02\n搜索\tc1\tS-F22\t0.65\t211\t2026-12-19 21:02\n搜索\tc1\tS-F21\t0.5\t200\t2026-12-19 21:02\n搜索\tseed\tS-F22\t0.39\t178\t2026-12-19 21:02\n搜索\tseed\tS-F21\t0.34\t167\t2026-12-19 21:02\n臂后复评\tseed\tS-F22\t0.39\t156\t2026-12-19 21:02\n臂后复评\tseed\tS-F21\t0.34\t145\t2026-12-19 21:02\n搜索\tc1\tS-F22\t0.55\t134\t2026-12-19 21:02\n搜索\tc1\tS-F21\t0.6\t123\t2026-12-19 21:02\n搜索\tseed\tS-F22\t0.39\t101\t2026-12-19 21:02\n搜索\tseed\tS-F21\t0.34\t90\t2026-12-19 21:02",
+        "statuses": [],
+        "alerts": [
+          "初始版本未记录"
+        ],
+        "treeCount": 4,
+        "selectedKey": "first:c1",
+        "detailTab": "逐次评估",
+        "folds": [
+          false
+        ],
+        "hasChanges": true,
+        "timelineCount": 0,
+        "tokenTotal": "1960",
+        "tokenSearch": "1204",
+        "tokenEval": "756",
+        "scrollY": 850,
+        "storage": [
+          {
+            "key": "rsi-monitor-snapshot-v1::fm-lineage-run",
+            "capturedAt": "2026-12-19T15:16:06.829Z",
+            "runId": "fm-lineage-run",
+            "eventCount": 31,
+            "nextCursor": "31",
+            "incomplete": false,
+            "cursorReset": false
+          }
+        ],
+        "mutation": {
+          "changesLost": 0,
+          "loadingSeen": 0,
+          "updates": 0
+        }
+      },
+      "poll": {
+        "key": "rsi-monitor-snapshot-v1::fm-lineage-run",
+        "capturedAt": "2026-12-19T15:16:06.829Z",
+        "runId": "fm-lineage-run",
+        "eventCount": 31,
+        "nextCursor": "31",
+        "incomplete": false,
+        "cursorReset": false
+      }
+    },
+    "pollFailure": {
+      "text": "实验监控\nf01-running-run · f01-running-run\nfm-lineage-run · fm-lineage-run\nf21-new-run · f21-new-run\nf21-old-run · f21-old-run\n已完成\n\nGEPA · 候选池与反思改进 · 人工执行 · Agent 会话 fm-synthetic… · 最近更新 1 分钟前\n\n目标 诊断说明与流程 · 范围 diagnose.routing_hints · 开始时间 2026-12-19 16:10\n\nAgent 会话状态不可读：当前 DSH 未提供会话状态接口\n\n打开会话\n\n轮询读取失败，保留上次结果：state 文件读不出：Expecting value: line 1 column 11 (char 10) · 最近一次成功刷新在 5 秒前（2026-12-19 23:16） · 本次失败于 2026-12-19 23:16\n\n会话状态不可读：当前 DSH 未提供会话状态接口\n\n实验停止原因：complete\n\n算法终止原因：population\n\n当前阶段\n运行已收尾\n当前最优评分（探索样本）\n0.575\n同臂初始 0.365 · 提高 0.21 · 差值 +0.21 · 越高越好\n已记录 Token 总计\n2K\n搜索 1204 + 臂后复评 756 = 1960\n候选方案\n2\n不含初始版本；共 4 个\n评估次数\n12 / 24\n实际执行的评估调用；包含各臂复评\n预算与用量\n\n仅探索样本评分；评分范围 0–1，指标方向越高越好。预算按运行记录的口径分开显示。\n\n评估调用\n已用 12 / 上限 24 · 剩余 12\n包含各臂的搜索评估与臂后复评。\nWorker 调用\n已用 2 · 未设置上限\n未设置上限与已用未记录分开显示。\n搜索 Token（预算口径）\n已用 1.2K · 未设置上限\n后评不计入搜索预算；两种评估的已记录消耗在下方 Token 图单列。\n实验墙钟（开始到当前或最后记录）\n已用 7 小时 5 分 · 未设置上限\n这是实验墙钟，不是诊断耗时。逐样本耗时与单动作等待时长尚未采集。\n候选关系\n\n父子关系只取记录里的真实 parent 与显式跨臂来源 inheritedFrom；没有记录的节点不会被推断，缺失边不丢弃。\n\nseed\nfirst\n初始版本\n已评估\n0.365\nc1\nfirst\n当前最优\n已评估\n0.575\nseed\nsecond\n初始版本\n已评估\n0.365\n继承自 first / c1\nc1\nsecond\n当前最优\n已评估\n0.575\nc1 · 候选详情\n评分\n0.575\n状态\n已评估 · 当前最优\n所属臂\nfirst\n评估样本\n2 / 2\n父候选\nfirst:seed\n内容摘要\ne4ed862fc0857c1eed3b9d3b…\n\n这条候选记录包含与父候选的差异。\n\n候选 c1\narm first\n修改内容\n评估结果\n关联 Trace\n对比版本 \n父候选（父候选未记录）\n初始版本（初始版本未记录）\n候选文本差异\n\n仅有候选文本片段，不能确认为文件实际修改；这里展示的是候选文本差异。\n\n初始版本未记录\n\n查看完整原文\n实验指标变化\n\n这里只画探索样本评分（越高越好），按候选记录顺序而不是完成时间；正式验证结论在提案与交付中查看。实线连接各候选均分，虚线连接到当前为止的历史最优。\n\nfirst · C0 0.365 · 历史最优 0.575 · 较 C0 +0.21\n0\n0.5\n1\n● 各候选均分（实线）\n┄ 历史最优（虚线）\n┄ C0 初始（横向虚线）\nsecond · C0 0.365 · 历史最优 0.575 · 较 C0 +0.21\n0\n0.5\n1\n● 各候选均分（实线）\n┄ 历史最优（虚线）\n┄ C0 初始（横向虚线）\nToken 用量\n\n搜索 Token 取运行预算记录；臂后复评从逐次评估事件另算，不混入搜索预算。\n\n已记录合计 1960 Token：搜索 1204 + 臂后复评 756\n\n0\n980\n2K\n█ 单次搜索评估\n▦ 单次臂后复评\n— 累计已记录 Token\n\n柱是逐次评估事件，线把已记录的搜索与臂后复评累加。当前记录只带评估 Token，优化 Worker、诊断 Agent、judge 未单独记录；也没有 billed 口径，未记录的消耗不按 0 处理。\n\n运行记录\n执行记录\n逐次评估\n候选方案\n关联提案\n记录于 2026-12-19 21:02复评完成：seed · 样本 S-F22 · 评分 0.39\n记录于 2026-12-19 21:02复评动作：动作 evaluate · seed · 样本 S-F22\n记录于 2026-12-19 21:02复评完成：seed · 样本 S-F21 · 评分 0.34\n记录于 2026-12-19 21:02复评动作：动作 evaluate · seed · 样本 S-F21\n记录于 2026-12-19 21:02评估完成：c1 · 样本 S-F22 · 评分 0.65\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · c1 · 样本 S-F22\n记录于 2026-12-19 21:02评估完成：c1 · 样本 S-F21 · 评分 0.5\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · c1 · 样本 S-F21\n记录于 2026-12-19 21:02生成候选：c1\n记录于 2026-12-19 21:02生成候选：c1 · reflection\n记录于 2026-12-19 21:02等待执行下一动作：动作 reflect · seed\n记录于 2026-12-19 21:02评估完成：seed · 样本 S-F22 · 评分 0.39\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · seed · 样本 S-F22\n记录于 2026-12-19 21:02评估完成：seed · 样本 S-F21 · 评分 0.34\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · seed · 样本 S-F21\n记录于 2026-12-19 21:02复评完成：seed · 样本 S-F22 · 评分 0.39\n记录于 2026-12-19 21:02复评动作：动作 evaluate · seed · 样本 S-F22\n记录于 2026-12-19 21:02复评完成：seed · 样本 S-F21 · 评分 0.34\n记录于 2026-12-19 21:02复评动作：动作 evaluate · seed · 样本 S-F21\n记录于 2026-12-19 21:02评估完成：c1 · 样本 S-F22 · 评分 0.55\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · c1 · 样本 S-F22\n记录于 2026-12-19 21:02评估完成：c1 · 样本 S-F21 · 评分 0.6\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · c1 · 样本 S-F21\n记录于 2026-12-19 21:02生成候选：c1\n记录于 2026-12-19 21:02生成候选：c1 · reflection\n记录于 2026-12-19 21:02等待执行下一动作：动作 reflect · seed\n记录于 2026-12-19 21:02评估完成：seed · 样本 S-F22 · 评分 0.39\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · seed · 样本 S-F22\n记录于 2026-12-19 21:02评估完成：seed · 样本 S-F21 · 评分 0.34\n记录于 2026-12-19 21:02等待执行下一动作：动作 evaluate · seed · 样本 S-F21\n记录于 2026-12-19 21:02运行开始：sequential",
+      "statuses": [
+        "轮询读取失败，保留上次结果：state 文件读不出：Expecting value: line 1 column 11 (char 10) · 最近一次成功刷新在 5 秒前（2026-12-19 23:16） · 本次失败于 2026-12-19 23:16"
+      ],
+      "alerts": [
+        "初始版本未记录"
+      ],
+      "treeCount": 4,
+      "selectedKey": "first:c1",
+      "detailTab": "执行记录",
+      "folds": [
+        false
+      ],
+      "hasChanges": true,
+      "timelineCount": 31,
+      "tokenTotal": "1960",
+      "tokenSearch": "1204",
+      "tokenEval": "756",
+      "scrollY": 2323,
+      "storage": [
+        {
+          "key": "rsi-monitor-snapshot-v1::fm-lineage-run",
+          "capturedAt": "2026-12-19T15:16:06.829Z",
+          "runId": "fm-lineage-run",
+          "eventCount": 31,
+          "nextCursor": "31",
+          "incomplete": false,
+          "cursorReset": false
+        }
+      ],
+      "mutation": {
+        "changesLost": 0,
+        "loadingSeen": 0,
+        "updates": 2
+      }
+    },
+    "truncated": {
+      "before": {
+        "timeline": 31,
+        "total": "1960"
+      },
+      "after": {
+        "timeline": 31,
+        "total": "1960",
+        "statuses": [
+          "决策日志最后一行尚未写完，暂不计入事件、评估与 Token；下一轮会重新读取。"
+        ]
+      }
+    },
+    "refreshed": {
+      "treeCount": 4,
+      "timelineCount": 31,
+      "tokenTotal": "1960",
+      "statuses": [
+        "实时读取尚未完成或失败；当前显示本浏览器 2026-12-19 23:16 保存的快照，历史候选、指标与事件可能过期。"
+      ],
+      "alerts": [
+        "state 文件读不出：Expecting value: line 1 column 11 (char 10) · 已显示本浏览器上次成功读取的快照，实时数据仍不可读。"
+      ],
+      "snapshot": {
+        "key": "rsi-monitor-snapshot-v1::fm-lineage-run",
+        "capturedAt": "2026-12-19T15:16:32.647Z",
+        "runId": "fm-lineage-run",
+        "eventCount": 31,
+        "nextCursor": "31",
+        "incomplete": false,
+        "cursorReset": true
+      }
+    },
+    "checkedAtEnd": "2026-12-19T15:16:35.457Z"
+  },
+  "uiLogs": [],
+  "monitorResponses": [
+    {
+      "at": "2026-12-19T15:16:01.582Z",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId"
+      ],
+      "sentToken": "",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "6",
+      "events": 6,
+      "evaluations": 2
+    },
+    {
+      "at": "2026-12-19T15:16:01.608Z",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId"
+      ],
+      "sentToken": "",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "31",
+      "events": 31,
+      "evaluations": 12
+    },
+    {
+      "at": "2026-12-19T15:16:06.830Z",
+      "sentCursor": "31",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId",
+        "cursor",
+        "cursorToken"
+      ],
+      "sentToken": "70c2b88a28f1a0a5",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "31",
+      "events": 0,
+      "evaluations": 0
+    },
+    {
+      "at": "2026-12-19T15:16:12.024Z",
+      "sentCursor": "31",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId",
+        "cursor",
+        "cursorToken"
+      ],
+      "sentToken": "70c2b88a28f1a0a5",
+      "ok": false,
+      "error": [
+        "state 文件读不出：Expecting value: line 1 column 11 (char 10)"
+      ]
+    },
+    {
+      "at": "2026-12-19T15:16:17.033Z",
+      "sentCursor": "31",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId",
+        "cursor",
+        "cursorToken"
+      ],
+      "sentToken": "70c2b88a28f1a0a5",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "31",
+      "events": 0,
+      "evaluations": 0
+    },
+    {
+      "at": "2026-12-19T15:16:22.239Z",
+      "sentCursor": "31",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId",
+        "cursor",
+        "cursorToken"
+      ],
+      "sentToken": "70c2b88a28f1a0a5",
+      "ok": true,
+      "incomplete": true,
+      "reset": false,
+      "nextCursor": "31",
+      "events": 0,
+      "evaluations": 0
+    },
+    {
+      "at": "2026-12-19T15:16:27.448Z",
+      "sentCursor": "31",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId",
+        "cursor",
+        "cursorToken"
+      ],
+      "sentToken": "70c2b88a28f1a0a5",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "32",
+      "events": 1,
+      "evaluations": 0
+    },
+    {
+      "at": "2026-12-19T15:16:32.650Z",
+      "sentCursor": "32",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId",
+        "cursor",
+        "cursorToken"
+      ],
+      "sentToken": "2233a5804cc6becd",
+      "ok": true,
+      "incomplete": false,
+      "reset": true,
+      "nextCursor": "31",
+      "events": 31,
+      "evaluations": 12
+    },
+    {
+      "at": "2026-12-19T15:16:33.767Z",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId"
+      ],
+      "sentToken": "",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "6",
+      "events": 6,
+      "evaluations": 2
+    },
+    {
+      "at": "2026-12-19T15:16:33.781Z",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId"
+      ],
+      "sentToken": "",
+      "ok": false,
+      "error": [
+        "state 文件读不出：Expecting value: line 1 column 11 (char 10)"
+      ]
+    },
+    {
+      "at": "2026-12-19T15:16:35.159Z",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId"
+      ],
+      "sentToken": "",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "6",
+      "events": 6,
+      "evaluations": 2
+    },
+    {
+      "at": "2026-12-19T15:16:35.174Z",
+      "sentPayloadKeys": [
+        "prepId",
+        "runId"
+      ],
+      "sentToken": "",
+      "ok": true,
+      "incomplete": false,
+      "reset": false,
+      "nextCursor": "31",
+      "events": 31,
+      "evaluations": 12
+    }
+  ]
+}
