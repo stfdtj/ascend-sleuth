@@ -86,6 +86,9 @@ function makeReact() {
 
 function loadPlugin(services = {}, reactOverride = null, globals = null) {
   let definition = null
+  const extraGlobals = Object.assign({}, globals || {})
+  const windowExtras = extraGlobals.window || {}
+  delete extraGlobals.window
   const documentStub = {
     head: { appendChild() {} },
     createElement() {
@@ -93,13 +96,13 @@ function loadPlugin(services = {}, reactOverride = null, globals = null) {
     },
   }
   const context = vm.createContext(Object.assign({
-    window: { __ModuleLoader__: { load(value) { definition = value } } },
+    window: Object.assign({ __ModuleLoader__: { load(value) { definition = value } } }, windowExtras),
     document: documentStub,
     navigator: { clipboard: { writeText() { return Promise.resolve() } } },
     console,
     setInterval() { return 1 },
     clearInterval() {},
-  }, globals || {}))
+  }, extraGlobals))
   vm.runInContext(src, context, { filename: 'client.js' })
   assert.ok(definition, 'client.js 应调用 window.__ModuleLoader__.load')
   assert.equal(definition.id, 'dsh-rsi-observatory')
@@ -624,14 +627,16 @@ test('跨臂继承只连显式来源；缺失父边与多父边都保留，全�
   assert.deepEqual(buttons.map((node) => node.props['data-candidate-key']), ['loop:x', 'loop:y'])
 })
 
-test('监控增量按事件序号与评估编号去重合并', () => {
+test('监控增量按事件序号保留首次值，评估按编号与来源合并', () => {
   const { plugin } = loadPlugin()
   const t = plugin.__test
   const events = t.mergeMonitorEvents(
     [{ seq: 1, kind: 'evaluate' }, { seq: 2, kind: 'action_issued' }],
     [{ seq: 2, kind: 'evaluate' }, { seq: 3, kind: 'reflect' }])
   assert.equal(JSON.stringify(events.map((item) => item.seq)), JSON.stringify([1, 2, 3]))
-  assert.equal(events[1].kind, 'evaluate')
+  // 序号 2 已在旧数据里出现过：重放的副本不得替换首次收到的动作，
+  // 否则由事件派生的 Token 会跟着重放内容变化。
+  assert.equal(events[1].kind, 'action_issued')
   const evaluations = t.mergeMonitorEvaluations(
     [{ evaluationId: 'x', source: 'candidate_scores', score: 0.1 }],
     [{ evaluationId: 'x', source: 'decision_log', score: 0.2 }])
@@ -973,6 +978,150 @@ test('监控轮询在上一轮未返回时不叠加请求，失败后下一轮�
   assert.equal(polls, 4, '成功结束后下一轮应能继续')
   settle.resolve(Object.assign({}, base, { full: false, nextCursor: '2' }))
   await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
+test('监控轮询失败保留旧数据并显示未更新时长，重放事件不重复累计 Token', async () => {
+  const intervals = []
+  const timers = {
+    setInterval(fn, ms) { intervals.push({ fn, ms }); return intervals.length },
+    clearInterval(id) { const item = intervals[id - 1]; if (item) item.cleared = true },
+  }
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React, timers)
+  const firstEvent = { seq: 1, kind: 'evaluate', eval: true, arm: 'gepa',
+    candidateId: 'c1', sampleId: 's1', score: 0.75, tokens: 20,
+    at: '2026-12-18T02:00:00+00:00' }
+  const base = {
+    ok: true, experimentId: 'EX-1', runId: 'EX-1', prepId: 'EX-1', name: 'EX-1',
+    status: 'completed', phase: 'done', stage: 'done', automationMode: 'manual',
+    loop: 'gepa', arm: 'gepa', agentSessionId: null, waitingApproval: false, paused: false,
+    budget: { totals: { tokens: { used: 10, limit: 100 } } },
+    candidates: [{ arm: 'gepa', candidateId: 'c1', parentIds: ['seed'], meanScore: 0.75,
+      evaluated: 1, total: 1, status: 'evaluated', isInitial: false, isBest: true }],
+    evaluations: [{ evaluationId: 'eval:gepa:c1:s1', scope: 'eval', candidateId: 'c1',
+      sampleId: 's1', score: 0.75, tokens: 20, at: firstEvent.at }],
+    events: [firstEvent], eventCount: 1,
+    nextCursor: '1', cursorToken: 'hash-line-1', full: true, cursorReset: false,
+  }
+  let polls = 0
+  let settle = null
+  const payloads = []
+  const prep = (action, payload) => {
+    if (action !== 'run-monitor') return Promise.resolve({ ok: true })
+    polls += 1
+    payloads.push(payload)
+    if (polls === 1) return Promise.resolve(base)
+    return new Promise((resolve, reject) => { settle = { resolve, reject } })
+  }
+  const props = {
+    sessionId: 's-1', prep, runs: [{ prepId: 'EX-1', name: 'EX-1' }], initialRun: 'EX-1',
+  }
+  let tree = await runtime.render(plugin.__test.MonitorPanel, props, 5)
+  assert.ok(runtimeText(tree).includes('复评完成：c1 · 样本 s1 · 评分 0.75'))
+  const activeTimer = () => intervals.filter((item) => item.ms === 5000 && !item.cleared).pop()
+  activeTimer().fn()
+  assert.equal(payloads[polls - 1].cursor, '1')
+  assert.equal(payloads[polls - 1].cursorToken, 'hash-line-1')
+  settle.reject(new Error('网络超时'))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  tree = await runtime.render(plugin.__test.MonitorPanel, props, 2)
+  let text = runtimeText(tree)
+  assert.ok(text.includes('轮询读取失败，保留上次结果：网络超时'))
+  assert.ok(text.includes('最近一次成功刷新在'))
+  assert.ok(text.includes('复评完成：c1 · 样本 s1 · 评分 0.75'), '失败后旧事件仍在')
+  assert.ok(text.includes('已记录合计 30 Token：搜索 10 + 臂后复评 20'))
+
+  activeTimer().fn()
+  settle.resolve({ ok: false, errors: ['state 文件读不出：权限不足'] })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  tree = await runtime.render(plugin.__test.MonitorPanel, props, 2)
+  text = runtimeText(tree)
+  assert.ok(text.includes('轮询读取失败，保留上次结果：state 文件读不出：权限不足'))
+  assert.ok(text.includes('已连续失败 2 次'))
+  assert.ok(text.includes('复评完成：c1 · 样本 s1 · 评分 0.75'))
+  assert.equal(polls, 3, '返回 ok:false 也按失败处理，不推进游标')
+  const recovered = Object.assign({}, base, {
+    full: false, nextCursor: '2', cursorToken: 'hash-line-2', eventCount: 2,
+    events: [firstEvent, { seq: 2, kind: 'evaluate', eval: true, arm: 'gepa',
+      candidateId: 'c1', sampleId: 's2', score: 0.5, tokens: 5,
+      at: '2026-12-18T02:00:05+00:00' }],
+  })
+  activeTimer().fn()
+  assert.equal(payloads[polls - 1].cursor, '1', '失败没有消耗游标')
+  assert.equal(payloads[polls - 1].cursorToken, 'hash-line-1')
+  settle.resolve(recovered)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  tree = await runtime.render(plugin.__test.MonitorPanel, props, 4)
+  text = runtimeText(tree)
+  assert.ok(!text.includes('轮询读取失败'), '成功轮询后清除失败提示')
+  assert.ok(text.includes('已记录合计 35 Token：搜索 10 + 臂后复评 25'),
+    '重放的第 1 条事件不重复累计 Token')
+  let timeline = null
+  let tokenChart = null
+  walkRuntime(tree, (node) => {
+    if (!node.$$el) return
+    if (node.props && node.props.className === 'rsi-timeline') timeline = node
+    if (node.props && node.props['data-monitor-token-chart'] === 'true') tokenChart = node
+  })
+  assert.equal((timeline.props.children || []).length, 2, '重放事件只保留一份')
+  assert.equal(tokenChart.props['data-token-total'], '35')
+  const installed = intervals.filter((item) => item.ms === 5000 && !item.cleared).pop()
+  installed.fn()
+  assert.equal(payloads[polls - 1].cursor, '2', '成功后才推进游标')
+  assert.equal(payloads[polls - 1].cursorToken, 'hash-line-2')
+  settle.resolve(Object.assign({}, recovered, { nextCursor: '2', events: [] }))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
+test('刷新页面后从本浏览器快照恢复历史监控，并单列日志截断告警', async () => {
+  const values = new Map()
+  const storageWindow = {
+    localStorage: {
+      getItem(key) { return values.has(key) ? values.get(key) : null },
+      setItem(key, value) { values.set(key, String(value)) },
+    },
+  }
+    const monitor = {
+      ok: true, experimentId: 'EX-1', runId: 'EX-1', prepId: 'EX-1', name: 'EX-1',
+      status: 'completed', phase: 'done', stage: 'done', automationMode: 'manual',
+      loop: 'gepa', arm: 'gepa', agentSessionId: null, waitingApproval: false, paused: false,
+      budget: { totals: { tokens: { used: 10, limit: 100 } } },
+      candidates: [{ arm: 'gepa', candidateId: 'c1', parentIds: ['seed'], meanScore: 0.75,
+        evaluated: 1, total: 1, status: 'evaluated', isInitial: false, isBest: true }],
+      evaluations: [{ evaluationId: 'eval:gepa:c1:s1', scope: 'eval', candidateId: 'c1',
+        sampleId: 's1', score: 0.75, tokens: 20, at: '2026-12-18T02:00:00+00:00' }],
+      events: [{ seq: 1, kind: 'evaluate', eval: true, arm: 'gepa', candidateId: 'c1',
+        sampleId: 's1', score: 0.75, tokens: 20, at: '2026-12-18T02:00:00+00:00' }],
+      eventCount: 1, nextCursor: '4', cursorToken: 'hash-4', full: false, cursorReset: false,
+      incomplete: true, skipped: 2, warnings: ['含有非 UTF-8 字节'],
+    }
+    const runtime = makeStatefulRuntime()
+    const { plugin } = loadPlugin({}, runtime.React, { window: storageWindow })
+    const props = (prep) => ({
+      sessionId: 's-snapshot', prep, runs: [{ prepId: 'EX-1', name: 'EX-1' }], initialRun: 'EX-1',
+    })
+    let tree = await runtime.render(plugin.__test.MonitorPanel,
+      props(async () => monitor), 5)
+    let text = runtimeText(tree)
+    assert.ok(text.includes('决策日志最后一行尚未写完'))
+    assert.ok(text.includes('有 2 条完整记录无法解析'))
+    assert.ok(text.includes('含有非 UTF-8 字节'))
+    assert.ok(values.size > 0, '成功后写入本浏览器快照')
+    const saved = JSON.parse(values.values().next().value)
+    assert.equal(saved.data.events.length, 1)
+    assert.equal(saved.data.nextCursor, '4')
+
+    const refreshedRuntime = makeStatefulRuntime()
+    const refreshed = loadPlugin({}, refreshedRuntime.React, { window: storageWindow })
+    tree = await refreshedRuntime.render(refreshed.plugin.__test.MonitorPanel,
+      props(async () => { throw new Error('状态文件不存在') }), 8)
+    text = runtimeText(tree)
+    assert.ok(text.includes('状态文件不存在'))
+    assert.ok(text.includes('已显示本浏览器上次成功读取的快照，实时数据仍不可读'))
+    assert.ok(text.includes('实时读取尚未完成或失败'))
+    assert.ok(text.includes('复评完成：c1 · 样本 s1 · 评分 0.75'), '刷新后恢复事件')
+    assert.ok(text.includes('已记录合计 30 Token：搜索 10 + 臂后复评 20'), '刷新后恢复指标')
+    assert.ok(text.includes('c1'), '刷新后恢复候选树与选择入口')
 })
 
 test('一键启动在保存会话关联失败后可以只修复关联', async () => {

@@ -1153,7 +1153,10 @@ window.__ModuleLoader__.load({
       const merged = new Map()
       ;[].concat(existing || [], incoming || []).forEach(function (event) {
         if (!event || event.seq === null || event.seq === undefined) return
-        merged.set(String(event.seq), event)
+        const key = String(event.seq)
+        // A replayed sequence number must not replace or add to the first
+        // delivered copy: token usage is derived from these rows.
+        if (!merged.has(key)) merged.set(key, event)
       })
       return Array.from(merged.values()).sort(function (left, right) {
         return Number(left.seq || 0) - Number(right.seq || 0)
@@ -1170,6 +1173,33 @@ window.__ModuleLoader__.load({
         }
       })
       return Array.from(merged.values())
+    }
+
+    function monitorSnapshotKey(sessionId, runId) {
+      return 'rsi-monitor-snapshot-v1:' + asText(sessionId) + ':' + asText(runId)
+    }
+
+    function readMonitorSnapshot(sessionId, runId) {
+      if (runId === null || runId === undefined || typeof window === 'undefined' || !window.localStorage) return null
+      try {
+        const parsed = JSON.parse(window.localStorage.getItem(monitorSnapshotKey(sessionId, runId)) || 'null')
+        if (!parsed || !parsed.data || typeof parsed.data !== 'object'
+            || asText(parsed.runId) !== asText(runId)) return null
+        return parsed
+      } catch (_) {
+        return null
+      }
+    }
+
+    function writeMonitorSnapshot(sessionId, runId, data) {
+      if (!runId || !data || typeof window === 'undefined' || !window.localStorage) return
+      try {
+        window.localStorage.setItem(monitorSnapshotKey(sessionId, runId), JSON.stringify({
+          runId: asText(runId), capturedAt: new Date().toISOString(), data: data,
+        }))
+      } catch (_) {
+        // A full or disabled localStorage must not break live monitoring.
+      }
     }
 
     function traceTitle(item) {
@@ -7198,9 +7228,15 @@ window.__ModuleLoader__.load({
       const [events, setEvents] = React.useState([])
       const [evaluations, setEvaluations] = React.useState([])
       const [cursor, setCursor] = React.useState('')
+      const [cursorToken, setCursorToken] = React.useState('')
       const [phase, setPhase] = React.useState('idle')
       const [error, setError] = React.useState('')
       const [pollError, setPollError] = React.useState('')
+      const [pollFailedAt, setPollFailedAt] = React.useState(null)
+      const [pollFailures, setPollFailures] = React.useState(0)
+      const [lastPollOkAt, setLastPollOkAt] = React.useState(null)
+      const [clock, setClock] = React.useState(Date.now())
+      const [snapshotAt, setSnapshotAt] = React.useState('')
       const [reloadTick, setReloadTick] = React.useState(0)
       const [detailTab, setDetailTab] = React.useState('events')
       const [selectedCandidate, setSelectedCandidate] = React.useState('')
@@ -7221,14 +7257,34 @@ window.__ModuleLoader__.load({
       React.useEffect(function () {
         if (!selected) return undefined
         let alive = true
+        function hydrate(snapshot) {
+          const cached = snapshot && snapshot.data
+          if (!cached || typeof cached !== 'object') return false
+          setData(cached)
+          setEvents(Array.isArray(cached.events) ? cached.events : [])
+          setEvaluations(Array.isArray(cached.evaluations) ? cached.evaluations : [])
+          setCursor(cached.nextCursor === undefined || cached.nextCursor === null
+            ? '' : String(cached.nextCursor))
+          setCursorToken(asText(cached.cursorToken))
+          setSnapshotAt(snapshot.capturedAt || '')
+          return true
+        }
         setPhase('loading')
         setError('')
         setPollError('')
         setControlError('')
-        setData(null)
-        setEvents([])
-        setEvaluations([])
-        setCursor('')
+        const cached = readMonitorSnapshot(props.sessionId, selected)
+        if (!hydrate(cached)) {
+          setData(null)
+          setEvents([])
+          setEvaluations([])
+          setCursor('')
+          setCursorToken('')
+          setSnapshotAt('')
+        }
+        setPollFailedAt(null)
+        setPollFailures(0)
+        setLastPollOkAt(null)
         setSelectedCandidate('')
         setCandidateDetail(null)
         setCandidateError('')
@@ -7238,13 +7294,20 @@ window.__ModuleLoader__.load({
           setData(result)
           setEvents(Array.isArray(result.events) ? result.events : [])
           setEvaluations(Array.isArray(result.evaluations) ? result.evaluations : [])
+          setSnapshotAt('')
           setCursor(result.nextCursor === undefined || result.nextCursor === null
             ? '' : String(result.nextCursor))
+          setCursorToken(asText(result.cursorToken))
+          setLastPollOkAt(Date.now())
+          writeMonitorSnapshot(props.sessionId, selected, result)
           setPhase('ready')
         }).catch(function (failure) {
           if (!alive) return
           setPhase('error')
-          setError(String(failure.message || failure))
+          const fallback = readMonitorSnapshot(props.sessionId, selected)
+          const restored = hydrate(fallback)
+          setError(String(failure.message || failure)
+            + (restored ? ' · 已显示本浏览器上次成功读取的快照，实时数据仍不可读。' : ''))
         })
         return function () { alive = false }
       }, [selected, props.sessionId, props.refreshKey, reloadTick])
@@ -7254,38 +7317,58 @@ window.__ModuleLoader__.load({
         let alive = true
         let inFlight = false
         const timer = setInterval(function () {
+          setClock(Date.now())
           if (!alive || inFlight) return
           inFlight = true
           props.prep('run-monitor', {
             prepId: selected, runId: selected,
             cursor: cursor === '' ? undefined : cursor,
+            cursorToken: cursorToken === '' ? undefined : cursorToken,
           }, true).then(function (result) {
-            if (!alive || !result || result.ok === false) return
-            const reset = Boolean(result.cursorReset) || Boolean(result.full)
-            setData(result)
-            if (reset) {
-              setEvents(Array.isArray(result.events) ? result.events : [])
-              setEvaluations(Array.isArray(result.evaluations) ? result.evaluations : [])
-            } else {
-              setEvents(function (current) {
-                return mergeMonitorEvents(current, result.events || [])
-              })
-              setEvaluations(function (current) {
-                return mergeMonitorEvaluations(current, result.evaluations || [])
-              })
+            if (!alive) return
+            if (!result || result.ok === false) {
+              throw new Error(errorText(result, '运行详情读取失败'))
             }
+            const reset = Boolean(result.cursorReset) || Boolean(result.full)
+            const nextEvents = reset
+              ? (Array.isArray(result.events) ? result.events : [])
+              : mergeMonitorEvents(events, result.events || [])
+            const nextEvaluations = reset
+              ? (Array.isArray(result.evaluations) ? result.evaluations : [])
+              : mergeMonitorEvaluations(evaluations, result.evaluations || [])
+            const nextCursorValue = result.nextCursor !== undefined && result.nextCursor !== null
+              ? String(result.nextCursor) : cursor
+            const nextTokenValue = result.cursorToken !== undefined && result.cursorToken !== null
+              ? String(result.cursorToken) : cursorToken
+            setData(result)
+            setEvents(nextEvents)
+            setEvaluations(nextEvaluations)
             if (result.nextCursor !== undefined && result.nextCursor !== null) {
               setCursor(String(result.nextCursor))
             }
+            if (result.cursorToken !== undefined && result.cursorToken !== null) {
+              setCursorToken(String(result.cursorToken))
+            }
+            setLastPollOkAt(Date.now())
+            setPollFailedAt(null)
+            setPollFailures(0)
             setPollError('')
+            setSnapshotAt('')
+            writeMonitorSnapshot(props.sessionId, selected, Object.assign({}, result, {
+              events: nextEvents, evaluations: nextEvaluations,
+              nextCursor: nextCursorValue, cursorToken: nextTokenValue,
+            }))
           }).catch(function (failure) {
-            if (alive) setPollError(String(failure.message || failure))
+            if (!alive) return
+            setPollFailedAt(Date.now())
+            setPollFailures(function (value) { return value + 1 })
+            setPollError(String(failure.message || failure))
           }).finally(function () {
             inFlight = false
           })
         }, 5000)
         return function () { alive = false; clearInterval(timer) }
-      }, [selected, phase, cursor, props.sessionId])
+      }, [selected, phase, cursor, cursorToken, props.sessionId, events, evaluations])
 
       React.useEffect(function () {
         if (!selectedCandidate || !data || !data.experimentId) {
@@ -7433,9 +7516,25 @@ window.__ModuleLoader__.load({
                   onClick: function () { controlRun('stop') } }, '停止') : null)),
           phase === 'loading' ? h('p', { className: 'rsi-loading' }, '正在读取运行详情…') : null,
           phase === 'error' ? h(ErrorBox, { message: error || '运行详情读取失败' }) : null,
-          pollError ? h('p', { className: 'rsi-hint', role: 'status' }, '轮询读取失败，保留上次结果：' + pollError) : null,
+          pollError ? h('p', { className: 'rsi-hint', role: 'status' },
+            '轮询读取失败，保留上次结果：' + pollError
+            + (lastPollOkAt
+              ? ' · 最近一次成功刷新在 ' + formatAge(Math.max(0, (clock - lastPollOkAt) / 1000))
+                + '（' + formatAt(new Date(lastPollOkAt).toISOString()) + '）'
+              : '')
+            + (pollFailures > 1 ? ' · 已连续失败 ' + pollFailures + ' 次' : '')
+            + (pollFailedAt ? ' · 本次失败于 ' + formatAt(new Date(pollFailedAt).toISOString()) : '')) : null,
+          data && data.warnings && data.warnings.length ? h('p', { className: 'rsi-hint', role: 'status' },
+            '决策记录读取告警：' + data.warnings.join('；')) : null,
+          data && data.incomplete ? h('p', { className: 'rsi-hint', role: 'status' },
+            '决策日志最后一行尚未写完，暂不计入事件、评估与 Token；下一轮会重新读取。') : null,
+          data && data.skipped ? h('p', { className: 'rsi-hint', role: 'status' },
+            '决策日志有 ' + data.skipped + ' 条完整记录无法解析，已跳过且不会计入事件或 Token。') : null,
           controlError ? h(ErrorBox, { message: controlError }) : null,
           data && data.stateError ? h(ErrorBox, { message: '运行状态不可读：' + data.stateError }) : null,
+          data && snapshotAt ? h('p', { className: 'rsi-hint', role: 'status' },
+            '实时读取尚未完成或失败；当前显示本浏览器 ' + formatAt(snapshotAt)
+            + ' 保存的快照，历史候选、指标与事件可能过期。') : null,
           data && data.executionError ? h(ErrorBox, { message: '执行错误：' + data.executionError }) : null,
           data && (data.updateDelayed || data.stale) ? h('div', { className: 'rsi-monitor-note', role: 'status' },
             '最近一次实验记录更新于 ' + formatAge(data.secondsSinceUpdate) + '。') : null,
