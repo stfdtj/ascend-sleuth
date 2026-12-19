@@ -10,6 +10,8 @@ E09 修复的交付提交为 `18d6a6ed`，单测提交为 `7244c765`。验收用
 
 F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的 worktree 代码验收：dev 宿主 8784 从 worktree 读取 `client.js` 与 `host/index.js`，Python 由隔离 clone `D:\Record\ux-f21`（检出 `87c4093b`，保留既有临时改动，未提交）执行，新 Chromium 上下文（1440×1000、zh-CN）加载页面。运行时夹具 `fm-lineage-run` 由真实 `experiment arms` CLI 处理合成顺序臂文本到完成（两臂 gepa，各 population=2、target_runs=12；14 步、31 事件、12 条 evaluate），`arm_seed_sources.second` 显式指向 `first:c1`。合成 `started_at` 与文件 mtime 由种子脚本设置，约 4 小时 53 分的墙钟是夹具值。没有真实 DSH 会话、模型、Agent、评估器或正式提案验证。修复前浏览器记录 9 项失败、控制台无错误通过（`artifacts/test-results/fm-before.json`）；最终代码浏览器 **10 passed / 0 failed、uiLogs 为空**（`fm-after.json`、`fm-browser.txt`）。验收后 dev 宿主已停止。产品修复提交 `b5c6e4ec`、单测 `9071f6f0`、验收与回归日志 `90e649b8`、两张压缩截图 `14750e7b` 与 `6805d954`。
 
+第 24 轮 F20/F22/F23 验收仍用 dev 宿主 8784 与隔离 clone `D:\Record\ux-f21`（`fm-lineage-run`），但把验收时尚未提交的 worktree `scripts/rsi_prep.py` 复制到 clone；浏览器真实读取 worktree 未提交的 `client.js` 与 `host/index.js`。夹具由真实 CLI 处理合成文本写入，展示时间与跨臂来源由种子数据设置。状态不可读、半行写入与同长度改写都是验收脚本在夹具上注入并在 finally 中还原的故障，不是实际 DSH/Agent/模型故障。修复与单测提交为 `65e7f2ed`、`002f91da`，验收和日志 `0491255a`，截图 `19f776f4`；验收后 clone 的 prep 已还原为原备份哈希 `53B3479d…`，dev 宿主已停止，8784 无监听。
+
 ## 已修复
 
 ### UX-01 P0：首次打开没有默认范围和样本，点“开始实验”后才发现缺样本
@@ -738,6 +740,23 @@ F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的
 
 **已验证**：浏览器最终 4 个点 key 为 `first:seed`、`first:c1`、`second:seed`、`second:c1`，点击 `second:c1` 后详情标题仍为该候选，控制台无错误或 key 警告；单测覆盖唯一 key、role/tabIndex、title 内容、click/Enter/Space 选中。**限定**：仅 SVG 原生 `<title>`，没有自定义浮层；未显示真实时间、目标线未浏览器验收、暗色主题对比度未验，F19 只部分通过。**本轮截图与 before/after JSON**：`artifacts/fm-after-monitor.jpg`、`artifacts/fm-after-evaluations.jpg`、`artifacts/test-results/fm-before.json`、`fm-after.json`、`fm-browser.txt`。
 
+### UX-41 P0/P1：监视被半行日志打断，轮询失败或刷新后又看不清历史数据
+
+**用户操作**：在隔离 clone 的合成运行 `fm-lineage-run` 上持续看候选树、选中的 `first:c1`、详情页签、折叠区和滚动位置；分别让 state 暂时不可读、让决策日志最后一行只写一半再补全换行、把日志整份还原为同长度的旧内容、让轮询请求报错或返回 `ok:false`，以及刷新页面后让 state 不可读。
+
+**预期**：失败不能抹掉正在看的结果，也不能推进游标让下一轮漏数据；半行不算事件、不改变 Token，补全后才读一次；写入器轮转或还原导致同长度重写时，应识别内容变化并重建整份事件；刷新后即使实时源不可读，也应能用本浏览器上次成功读取的副本看懂历史，同时明确它已过期、不是 Agent 失联。
+
+**实际缺陷**：
+- 真实桥里，轮询入口 `action_run_monitor` 先调用 `_run_row` 生成运行摘要，它直接调用严格的 `DecisionLog.last(100)`；日志尾行写了一半时这里抛出的 `RecordError` 不在捕获列表里，整个请求返回 `E_INTERNAL`，根本没走到 `_read_decisions_cursor` 已有的半行容错。浏览器原先把这种失败显示为笼统读取错误，无法区分“日志尚在写入”与“运行状态坏了”。
+- 增量游标只记行号。日志被轮转或整份还原后，如果新文件行数恰好超过旧游标，客户端会以为已消费而漏掉新内容，且界面没有整份重建。旧客户端合并增量时用同一 `seq` 的最后副本覆盖首次值，重放改变内容时由事件派生的 Token 也会跟着变。
+- 轮询异常时旧代码虽没有清掉内存数据，但只显示一条“保留上次结果”，没有上次成功刷新时间、连续失败次数和失败时刻；`ok:false` 被直接忽略，界面像是还在正常刷新；初始读取失败或刷新页面时旧历史会被清空，源损坏期间无法看回上次内容，也没有决策日志截断、跳过或告警的中文说明。
+
+**修复**：摘要读取捕获 `RecordError` 并写 `decisionLogError`，只影响运行列表摘要，不再打断监视。`_read_decisions_cursor` 返回每条完整行内容 hash 与最后消费行的 `token`；监视响应带 `cursorToken`，客户端每轮回传，服务端发现旧游标所指行 hash 不匹配就返回 `cursorReset/full` 重建，客户端用整份替换事件与评估。同一 `seq` 只留首次值，评估仍按编号与来源合并且允许来源升级。客户端把请求异常和 `ok:false` 都当失败：不推进游标、不替换数据，保留候选树、详情选择/页签/折叠/滚动，显示连续失败次数、最近成功刷新在多久前及其时刻、失败时刻；成功后清错。阶段读取失败或刷新后，从 `localStorage` 的 `rsi-monitor-snapshot-v1:<sessionId>:<runId>` 快照恢复历史数据与游标，并在红色错误框和状态区标明快照保存时间；源恢复刷新后回到实时读取并清掉快照说明。半行、跳过数、非 UTF-8 等告警分列说明，半行不计事件/评估/Token，下轮从原游标重读。
+
+**已验证**：真实浏览器最终 **12 passed / 0 failed、控制台无错误**，记录了 F22 轮询前后选中候选、页签、折叠与 `850` 滚动位置不变，详情未卸载或闪回；F20 的 state 错误保留四节点、1960 Token、31 条事件，恢复后清错，半行时仍 31 条、补全后 32 条且 Token 不重复，日志还原后 hash 不匹配整份重建回 31 条、1960 Token；F23 刷新时由快照恢复四节点、31 条事件和 1960 Token，源恢复并刷新后历史内容仍在。client **117 pass / 0 fail** 覆盖轮询超时、`ok:false` 不推进、重放加新事件后总 Token 为 35、刷新快照恢复及截断/跳过/告警显示；host **33 pass / 0 fail**、smoke **120 passed / 0 failed**、`test_rsi_prep` **196 tests OK**，Python 新增半行 action 级回归在摘要捕获修复前会失败。证据 `artifacts/test-results/fm24-browser.json`、`fm24-client.txt`、`fm24-host.txt`、`fm24-smoke.txt`、`fm24-python.txt` 与截图 `fm24-monitor-f23-restored.png`。
+
+**限定**：全部是隔离 clone、dev 宿主、新 Chromium 上下文上的单个合成运行与主动故障注入，不表示真实模型、DSH 会话、Agent、评估器、正式验证、长时轮询或进程崩溃恢复通过。半行与还原通过直接改写夹具日志模拟，没有与真实写线程竞争；快照只验同浏览器上下文与单个运行，未验跨设备、隐私清除、禁用或写满 `localStorage`、多标签页同时写入及过期策略；未携带 `cursorToken` 的旧调用仍只按行号增量。重放事件保留首次值是该轮定的口径，若上游会合法修正同一 `seq` 的事件内容，需要另设显式替换动作而不是依赖重放覆盖。
+
 ## 仅重验通过（未改产品代码）
 
 ### B11 P1：单文件种子可读取和手工改写，清空后回到自动基线，变更范围清掉旧种子
@@ -759,7 +778,7 @@ F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的
 | 编号 | 优先级 | 现象/缺口 | 证据或原因 | 建议下一步 |
 |---|---|---|---|---|
 | R-06 | P0（宿主阻塞） | dev 替身不创建真实会话，但提示写“已新建对话 Session…按 Enter 发送”；真实 DSH 桌面 profile 仍指向主检出 0.29.0，本任务的 0.30.0 只在 worktree 的 dev 宿主 | E02/E03 BLOCKED；A01 NOT RUN | 在隔离真实 DSH profile 用真实 Agent 复验 A01/E02–E04；不要让真实安装替身完成/记录伪成功 |
-| R-07 | P0（外部阻塞） | 没有真实 Agent/模型的多轮搜索、停止、恢复、监控读图与收益证据；监控 F 的通过仍都限于真实 CLI 驱动的合成运行：F06/F08/F12/F17 在该数据上通过，F05/F11/F13/F19 部分通过，F07 仍是缩进树未做图形 DAG；其余交互、交付 H、正式验证 I 未验 | F01/F21 与 F05/F06/F08/F11/F12/F13/F17/F19 已按 UX-34–UX-40 限定；其余 F 与 G/H/I/K02–K06 仍为 NOT RUN/BLOCKED；真实逐样本诊断耗时、模型用量分账未采集 | 在获准模型和临时 profile 上跑小预算 GEPA 多文件实验，并补真实耗时/用量采集；在此之前 Sunday 验收须标“真实链路未验” |
+| R-07 | P0（外部阻塞） | 没有真实 Agent/模型的多轮搜索、停止、恢复、监控读图与收益证据；监控 F 的通过仍都限于真实 CLI 驱动或夹具注入的合成运行：F06/F08/F12/F17 在双臂数据上通过，F20/F22/F23 在轮询与故障注入上通过，F05/F11/F13/F19 部分通过，F07 仍是缩进树未做图形 DAG；其余交互、交付 H、正式验证 I 未验 | F01/F21 与 F05/F06/F08/F11/F12/F13/F17/F19 已按 UX-34–UX-40 限定，F20/F22/F23 见 UX-41；其余 F 与 G/H/I/K02–K06 仍为 NOT RUN/BLOCKED；真实逐样本诊断耗时、模型用量分账、长时轮询与进程崩溃恢复未验 | 在获准模型和临时 profile 上跑小预算 GEPA 多文件实验，并补真实耗时/用量采集；在此之前 Sunday 验收须标“真实链路未验” |
 | R-08 | P1 | 高级范围没有目录树/可搜索路径，只有预览列表与手输 | B05 NOT IMPLEMENTED | 复用 host 已有 seedFiles/清单做只读文件浏览器，保持授权边界不变 |
 | R-09 | P1 | 默认推荐只能用 regression，缺少 eval/dev/train 样本；ReAPO/RRSI 当前根目录无 train 样本可用 | 03-initial-state.json 中 3 条全 regression；17 切 ReAPO 后无可见样本 | 在隔离测试数据补充合法用途样本；界面已说明回归不代表独立验证 |
 | R-10 | P1 | 自动推荐、半选、scope-preview、预算校验、冲突按钮等主要靠 Playwright/既有回归，未各自新增专项单测 | K08 FAIL；client 新增单测覆盖用途隔离、固定角色清理、重复提交、参数来源、独立全局保存、B04 变更说明、E07 启动/重试导航、C05 提示覆盖审计、J07 样本角色/失效选择/旧错清除、C02/C03/C04 对照枚举与折叠呈现、D04 紧凑行、详情不显示受保护内容、读取竞态/重试/探索页接线、A05 两级实验导航、验证分区拍平与分析页仅一级导航，以及 C06/C07/C08/E12/J03 的参数六段/枚举、默认来源、配方覆盖、预算口径、40 项缺口、Tip 状态与真实 React 清空 `currentTarget` 回归、D05 的候选/已退休/未知样本提示与草稿原因，Python 覆盖 D05 的未启用、哈希变化、缺失和固定角色启动拒绝，其余仍主要靠 Playwright | 抽纯函数（recommendedEvalSamples、budgetErrors、冲突判断）补 node 单测并保持 Playwright 路径 |
