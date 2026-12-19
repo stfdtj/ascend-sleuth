@@ -563,6 +563,67 @@ test('候选树只按记录中的父节点建树，缺失关系不推断', () =>
   }), '复评完成：seed · 评分 1')
 })
 
+test('跨臂继承只连显式来源；缺失父边与多父边都保留，全环时停止展开', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const t = plugin.__test
+  const tree = t.buildCandidateTree([
+    { arm: 'first', candidateId: 'seed', parentIds: [], isInitial: true },
+    { arm: 'first', candidateId: 'c1', parentIds: ['seed'] },
+    { arm: 'second', candidateId: 'seed', parentIds: [],
+      inheritedFrom: { arm: 'first', candidateId: 'c1' } },
+    { arm: 'second', candidateId: 'c1', parentIds: ['seed'] },
+    { arm: 'third', candidateId: 'c2', inheritedFrom: { arm: 'gone', candidateId: 'x' } },
+    { arm: 'fourth', candidateId: 'seed', parentIds: [], isInitial: true },
+    { arm: 'fourth', candidateId: 'c3', parentIds: ['seed', 'ghost'],
+      inheritedFrom: { arm: 'second', candidateId: 'c1' } },
+    { arm: 'fifth', candidateId: 'seed', parentIds: [], isInitial: true },
+    { arm: 'fifth', candidateId: 'c4', parentIds: ['seed'],
+      inheritedFrom: { arm: 'first', candidateId: 'ghost' } },
+  ])
+  assert.deepEqual(Array.from(tree.byKey['second:seed'].parentKeys), ['first:c1'])
+  assert.equal(tree.byKey['second:seed'].inheritance, 'recorded')
+  assert.deepEqual(Array.from(tree.byKey['second:seed'].unresolvedParentKeys), [])
+  assert.ok(tree.byKey['first:c1'].children.some((node) => node.key === 'second:seed'))
+  assert.deepEqual(Array.from(tree.byKey['second:c1'].parentKeys), ['second:seed'])
+  assert.equal(tree.byKey['third:c2'].inheritance, 'missing')
+  assert.deepEqual(Array.from(tree.byKey['third:c2'].parentKeys), [])
+  assert.deepEqual(Array.from(tree.byKey['third:c2'].unresolvedParentKeys), ['gone:x'])
+  assert.equal(tree.byKey['fourth:c3'].inheritance, 'partial')
+  assert.deepEqual(Array.from(tree.byKey['fourth:c3'].parentKeys), ['fourth:seed', 'second:c1'])
+  assert.deepEqual(Array.from(tree.byKey['fourth:c3'].unresolvedParentKeys), ['fourth:ghost'])
+  assert.ok(tree.byKey['fourth:seed'].children.some((node) => node.key === 'fourth:c3'))
+  assert.ok(tree.byKey['second:c1'].children.some((node) => node.key === 'fourth:c3'))
+  assert.equal(tree.byKey['fifth:c4'].inheritance, 'partial')
+  assert.deepEqual(Array.from(tree.byKey['fifth:c4'].unresolvedParentKeys), ['first:ghost'])
+  assert.deepEqual(Array.from(tree.roots).map((node) => node.key), ['first:seed', 'third:c2', 'fourth:seed', 'fifth:seed'])
+
+  const missing = await runtime.render(t.CandidateTreeNode, {
+    node: tree.byKey['third:c2'], selectedKey: '', onSelect() {}, showArm: true,
+  }, 1)
+  assert.match(runtimeText(missing), /记录的父候选 gone \/ x 不在候选记录中/)
+  assert.match(runtimeText(missing), /继承自 gone \/ x/)
+
+  const cyclic = t.buildCandidateTree([
+    { arm: 'loop', candidateId: 'x', parentIds: ['y'] },
+    { arm: 'loop', candidateId: 'y', parentIds: ['x'] },
+  ])
+  assert.equal(cyclic.roots.length, 2, '没有自然根时交给渲染层截断，不误报空候选')
+  assert.deepEqual(Array.from(cyclic.byKey['loop:x'].children).map((node) => node.key), ['loop:y'])
+  assert.deepEqual(Array.from(cyclic.byKey['loop:y'].children).map((node) => node.key), ['loop:x'])
+  const rendered = await runtime.render(t.CandidateTreeNode, {
+    node: cyclic.byKey['loop:x'], selectedKey: '', onSelect() {}, showArm: true,
+  }, 1)
+  const nodes = []
+  walkRuntime(rendered, (node) => nodes.push(node))
+  const stops = nodes.filter((node) => node.$$el && node.type === 'span'
+    && typeof node.props.children === 'string' && node.props.children.startsWith('循环父关系'))
+  const buttons = nodes.filter((node) => node.$$el && node.type === 'button' && node.props['data-candidate-key'])
+  assert.equal(stops.length, 1)
+  assert.match(runtimeText(stops[0]), /循环父关系，停止展开：x/)
+  assert.deepEqual(buttons.map((node) => node.props['data-candidate-key']), ['loop:x', 'loop:y'])
+})
+
 test('监控增量按事件序号与评估编号去重合并', () => {
   const { plugin } = loadPlugin()
   const t = plugin.__test
@@ -576,6 +637,217 @@ test('监控增量按事件序号与评估编号去重合并', () => {
     [{ evaluationId: 'x', source: 'decision_log', score: 0.2 }])
   assert.equal(evaluations.length, 1)
   assert.equal(evaluations[0].score, 0.2)
+})
+
+function tokenUsageFixture() {
+  const rows = [
+    [false, 'seed', 'S-F22', 90], [false, 'c1', 'S-F21', 101],
+    [false, 'c1', 'S-F22', 123], [false, 'seed', 'S-F21', 134],
+    [true, 'c1', 'S-F22', 145], [true, 'c1', 'S-F21', 156],
+    [false, 'c1', 'S-F22', 167], [false, 'c1', 'S-F21', 178],
+    [false, 'seed', 'S-F22', 200], [false, 'seed', 'S-F21', 211],
+    [true, 'c1', 'S-F22', 222], [true, 'c1', 'S-F21', 233],
+  ]
+  const events = rows.map((row, index) => ({
+    seq: index + 1, kind: 'evaluate', eval: row[0], candidateId: row[1],
+    sampleId: row[2], tokens: row[3],
+  }))
+  for (let seq = 13; seq <= 31; seq += 1) {
+    events.push({ seq, kind: 'action_issued', actionKind: 'evaluate', tokens: seq === 13 ? 999 : undefined })
+  }
+  return { events, totals: { tokens: { used: 1204, limit: null } }, eventCount: 31 }
+}
+
+test('Token 口径把搜索预算与臂后复评分开，缺失或截断不按 0 计', () => {
+  const { plugin } = loadPlugin()
+  const usageOf = plugin.__test.monitorTokenUsage
+  const fixture = tokenUsageFixture()
+  const usage = usageOf(fixture.events, fixture.totals, fixture.eventCount)
+  assert.equal(usage.search, 1204)
+  assert.equal(usage.eval, 756)
+  assert.equal(usage.total, 1960)
+  assert.equal(usage.evaluateRows, 12)
+  assert.equal(usage.missingTokens, 0)
+  assert.equal(usage.evalMissing, 0)
+  assert.equal(usage.clipped, false)
+  assert.deepEqual(Array.from(usage.bars).map((bar) => bar.tokens),
+    [90, 101, 123, 134, 145, 156, 167, 178, 200, 211, 222, 233])
+  assert.deepEqual(Array.from(usage.bars).map((bar) => bar.scope), [
+    'search', 'search', 'search', 'search', 'eval', 'eval',
+    'search', 'search', 'search', 'search', 'eval', 'eval',
+  ])
+  assert.equal(usage.bars.reduce((sum, bar) => sum + bar.tokens, 0), 1960)
+  assert.equal(usage.bars.some((bar) => bar.tokens === 999), false, '非评估事件上的字段不进入图')
+
+  const missingEval = fixture.events.map((event, index) => (
+    index === 4 ? Object.assign({}, event, { tokens: undefined }) : event))
+  const partial = usageOf(missingEval, fixture.totals, fixture.eventCount)
+  assert.equal(partial.search, 1204)
+  assert.equal(partial.eval, null)
+  assert.equal(partial.total, null)
+  assert.equal(partial.missingTokens, 1)
+  assert.equal(partial.evalMissing, 1)
+  assert.equal(partial.bars.length, 11)
+  assert.equal(partial.bars.reduce((sum, bar) => sum + bar.tokens, 0), 1815)
+
+  const noSearch = usageOf(fixture.events, { tokens: { used: null, limit: 1000 } }, fixture.eventCount)
+  assert.equal(noSearch.search, null)
+  assert.equal(noSearch.eval, 756)
+  assert.equal(noSearch.total, null)
+
+  const withoutEvalRows = fixture.events.filter((event) => !(event.kind === 'evaluate' && event.eval === true))
+  const noEval = usageOf(withoutEvalRows, fixture.totals, withoutEvalRows.length)
+  assert.equal(noEval.eval, 0)
+  assert.equal(noEval.total, 1204)
+  assert.equal(noEval.bars.length, 8)
+  assert.equal(noEval.bars.every((bar) => bar.scope === 'search'), true)
+  assert.equal(noEval.clipped, false)
+
+  const clipped = usageOf(fixture.events, fixture.totals, 40)
+  assert.equal(clipped.clipped, true)
+  assert.equal(clipped.search, 1204)
+  assert.equal(clipped.eval, null)
+  assert.equal(clipped.total, null)
+  assert.equal(clipped.bars.length, 12)
+
+  const empty = usageOf([], {}, undefined)
+  assert.equal(empty.search, null)
+  assert.equal(empty.eval, 0)
+  assert.equal(empty.total, null)
+  assert.equal(empty.bars.length, 0)
+})
+
+test('评分图按臂画候选点、初始/历史最优/目标线，点可点击或键盘选中候选', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const picked = []
+  const candidates = [
+    { arm: 'first', candidateId: 'seed', meanScore: 0.365, isInitial: true, evaluated: 2, total: 2 },
+    { arm: 'first', candidateId: 'c1', meanScore: 0.575, evaluated: 2, total: 2 },
+    { arm: 'second', candidateId: 'seed', meanScore: 0.365, isInitial: true, evaluated: 2, total: 2,
+      inheritedFrom: { arm: 'first', candidateId: 'c1' } },
+    { arm: 'second', candidateId: 'c1', meanScore: 0.575, evaluated: 2, total: 2 },
+  ]
+  const tree = await runtime.render(plugin.__test.MonitorTrend, {
+    candidates, targetScore: 0.8, onSelect: (key) => picked.push(key),
+  }, 1)
+  const nodes = []
+  walkRuntime(tree, (node) => nodes.push(node))
+  const panels = nodes.filter((node) => node.$$el && node.props['data-monitor-trend'] === 'true')
+  assert.deepEqual(panels.map((node) => node.props['data-arm']), ['first', 'second'])
+  const circles = nodes.filter((node) => node.$$el && node.type === 'circle' && node.props['data-trend-point'])
+  assert.deepEqual(circles.map((node) => node.props['data-trend-point']),
+    ['first:seed', 'first:c1', 'second:seed', 'second:c1'])
+  const point = circles.find((node) => node.props['data-trend-point'] === 'second:c1')
+  assert.equal(point.props.role, 'button')
+  assert.equal(point.props.tabIndex, 0)
+  assert.match(runtimeText(point), /c1 · 评分 0\.575 · 较 C0 \+0\.21 · 样本 2 \/ 2 · 臂 second/)
+  point.props.onClick({})
+  point.props.onKeyDown({ key: 'Enter' })
+  point.props.onKeyDown({ key: ' ' })
+  point.props.onKeyDown({ key: 'Tab' })
+  assert.deepEqual(picked, ['second:c1', 'second:c1', 'second:c1'])
+  assert.equal(nodes.filter((node) => node.$$el && node.props['data-trend-history'] === 'true').length, 2)
+  assert.equal(nodes.filter((node) => node.$$el && node.props['data-trend-initial'] === 'true').length, 2)
+  assert.equal(nodes.filter((node) => node.$$el && node.props['data-trend-target'] === 'true').length, 2)
+  const text = runtimeText(tree)
+  assert.match(text, /first · C0 0\.365 · 历史最优 0\.575 · 较 C0 \+0\.21/)
+  assert.match(text, /second · C0 0\.365 · 历史最优 0\.575 · 较 C0 \+0\.21/)
+  assert.match(text, /目标线 0\.8/)
+})
+
+test('预算条区分已用、上限、未设置上限；墙钟按分钟小时显示', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const render = (props) => runtime.render(plugin.__test.MonitorBudgetMeter, props, 1)
+  const nodesOf = (tree) => { const nodes = []; walkRuntime(tree, (node) => nodes.push(node)); return nodes }
+  const rootOf = (tree, name) => nodesOf(tree).find((node) => node.$$el && node.props['data-monitor-meter'] === name)
+
+  const budgeted = await render({ name: 'target_runs', label: '评估调用', used: 12, limit: 24, hint: '包含各臂复评。' })
+  const budgetedRoot = rootOf(budgeted, 'target_runs')
+  assert.equal(budgetedRoot.props['data-used'], '12')
+  assert.equal(budgetedRoot.props['data-limit'], '24')
+  assert.equal(budgetedRoot.props['data-remaining'], '12')
+  const bars = nodesOf(budgeted).filter((node) => node.$$el && node.props.role === 'progressbar')
+  assert.equal(bars.length, 1)
+  assert.equal(bars[0].props['aria-valuemin'], '0')
+  assert.equal(bars[0].props['aria-valuenow'], '12')
+  assert.equal(bars[0].props['aria-valuemax'], '24')
+  assert.equal(bars[0].props.style.width, '50%')
+  assert.match(runtimeText(budgeted), /已用 12 \/ 上限 24 · 剩余 12/)
+  assert.match(runtimeText(budgeted), /包含各臂复评。/)
+
+  const unlimited = await render({ name: 'worker_calls', label: 'Worker 调用', used: 2, limit: null })
+  assert.equal(rootOf(unlimited, 'worker_calls').props['data-limit'], '')
+  assert.equal(nodesOf(unlimited).filter((node) => node.$$el && node.props.role === 'progressbar').length, 0)
+  assert.match(runtimeText(unlimited), /已用 2 · 未设置上限/)
+
+  const missingUsed = await render({ name: 'tokens', label: '搜索 Token', used: null, limit: 24 })
+  assert.equal(rootOf(missingUsed, 'tokens').props['data-used'], '')
+  assert.equal(nodesOf(missingUsed).filter((node) => node.$$el && node.props.role === 'progressbar').length, 0)
+  assert.match(runtimeText(missingUsed), /已用未记录 · 上限 24 · 剩余未记录（缺已用）/)
+
+  const exceeded = await render({ name: 'target_runs', label: '评估调用', used: 30, limit: 24 })
+  assert.equal(rootOf(exceeded, 'target_runs').props['data-remaining'], '0')
+  const exceededBar = nodesOf(exceeded).find((node) => node.$$el && node.props.role === 'progressbar')
+  assert.equal(exceededBar.props['aria-valuenow'], '30')
+  assert.equal(exceededBar.props['aria-valuemax'], '30')
+  assert.equal(exceededBar.props.style.width, '100%')
+  assert.match(exceededBar.props.className, /rsi-meter-over/)
+  assert.match(runtimeText(exceeded), /已用 30 \/ 上限 24 · 剩余 0（已超出）/)
+
+  const wall = await render({
+    name: 'wall_time', label: '实验墙钟', used: 17559, limit: null, format: plugin.__test.formatDuration,
+  })
+  assert.equal(nodesOf(wall).filter((node) => node.$$el && node.props.role === 'progressbar').length, 0)
+  assert.match(runtimeText(wall), /已用 4 小时 53 分 · 未设置上限/)
+  assert.equal(runtimeText(wall).includes('K'), false)
+})
+
+test('Token 图逐次画搜索与臂后复评柱，显示精确合计及未记录/截断提示', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const t = plugin.__test
+  const render = (usage) => runtime.render(t.MonitorTokenChart, { usage }, 1)
+  const nodesOf = (tree) => { const nodes = []; walkRuntime(tree, (node) => nodes.push(node)); return nodes }
+  const fixture = tokenUsageFixture()
+  const usage = t.monitorTokenUsage(fixture.events, fixture.totals, fixture.eventCount)
+  const tree = await render(usage)
+  const nodes = nodesOf(tree)
+  const chart = nodes.find((node) => node.$$el && node.props['data-monitor-token-chart'] === 'true')
+  assert.equal(chart.props['data-token-total'], '1960')
+  assert.equal(chart.props['data-token-search'], '1204')
+  assert.equal(chart.props['data-token-eval'], '756')
+  const rects = nodes.filter((node) => node.$$el && node.type === 'rect' && node.props['data-token-scope'])
+  assert.equal(rects.length, 12)
+  assert.equal(rects.filter((node) => node.props['data-token-scope'] === 'search').length, 8)
+  assert.equal(rects.filter((node) => node.props['data-token-scope'] === 'eval').length, 4)
+  assert.equal(rects.reduce((sum, node) => sum + Number(node.props['data-tokens']), 0), 1960)
+  assert.match(runtimeText(rects[0]), /第 1 条评估事件 · 搜索 · 候选 seed · 样本 S-F22 · 90 Token/)
+  assert.match(runtimeText(rects[4]), /第 5 条评估事件 · 臂后复评 · 候选 c1 · 样本 S-F22 · 145 Token/)
+  const text = runtimeText(tree)
+  assert.match(text, /已记录合计 1960 Token：搜索 1204 \+ 臂后复评 756/)
+  assert.match(text, /逐次评估事件/)
+  assert.match(text, /累计已记录 Token/)
+  assert.match(text, /优化 Worker、诊断 Agent、judge 未单独记录/)
+  assert.match(text, /也没有 billed 口径/)
+
+  const partialEvents = fixture.events.map((event, index) => (
+    index === 4 ? Object.assign({}, event, { tokens: undefined }) : event))
+  const partial = await render(t.monitorTokenUsage(partialEvents, fixture.totals, fixture.eventCount))
+  const partialText = runtimeText(partial)
+  const partialChart = nodesOf(partial).find((node) => node.$$el && node.props['data-monitor-token-chart'] === 'true')
+  assert.equal(partialChart.props['data-token-total'], '')
+  assert.equal(partialChart.props['data-token-eval'], '')
+  assert.match(partialText, /未完整记录/)
+  assert.match(partialText, /有 1 条评估事件没有 Token/)
+  assert.equal(partialText.includes('已记录合计'), false)
+
+  const clipped = await render(t.monitorTokenUsage(fixture.events, fixture.totals, 40))
+  const clippedText = runtimeText(clipped)
+  assert.match(clippedText, /未完整记录/)
+  assert.match(clippedText, /本地事件已截断到最近部分/)
+  assert.match(clippedText, /搜索 Token 仍取运行预算记录/)
 })
 
 test('实验监控展示候选树、缺失指标与候选正文', async () => {
@@ -628,6 +900,14 @@ test('实验监控展示候选树、缺失指标与候选正文', async () => {
   assert.ok(text.includes('c1'))
   assert.ok(text.includes('评估完成：c1 · 样本 s1 · 评分 0.75'))
   assert.ok(text.includes('未记录'))
+  assert.match(text, /同臂初始 0\.5 · 提高 0\.25 · 差值 \+0\.25 · 越高越好/)
+  assert.match(text, /已记录 Token 总计 未完整记录 搜索 未记录 · 臂后复评 0/)
+  assert.match(text, /已用未记录 · 上限 1K · 剩余未记录（缺已用）/)
+  assert.ok(text.includes('实验墙钟'))
+  assert.ok(text.includes('这是实验墙钟，不是诊断耗时'))
+  assert.match(text, /gepa · C0 0\.5 · 历史最优 0\.75 · 较 C0 \+0\.25/)
+  assert.ok(text.includes('还没有带 Token 的评估记录。'))
+  assert.match(text, /有 1 条评估事件没有 Token/)
   const candidate = findRuntimeButton(tree, 'c1')
   assert.ok(candidate)
   candidate.props.onClick()
