@@ -722,8 +722,28 @@ window.__ModuleLoader__.load({
 .rsi-timeline-time{color:var(--rsi-muted);font-size:11px;white-space:nowrap;margin-right:8px}
 .rsi-kpi-warn{color:var(--rsi-warn)}
 .rsi-monitor-note{border-left:3px solid var(--rsi-warn);padding:6px 10px;margin:8px 0;font-size:12px;line-height:1.55;color:var(--rsi-warn);background:color-mix(in srgb,var(--rsi-warn) 5%,transparent);border-radius:0 6px 6px 0}
+.rsi-meters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;margin-top:10px}
+.rsi-meter{border:1px solid var(--rsi-border);border-radius:8px;padding:9px 10px;min-width:0}
+.rsi-meter-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;align-items:baseline;font-size:12px;line-height:1.45}
+.rsi-meter-track{height:7px;border-radius:99px;background:var(--rsi-soft);overflow:hidden;margin:6px 0 3px}
+.rsi-meter-fill{height:100%;border-radius:99px;background:var(--rsi-run)}
+.rsi-meter-over{background:var(--rsi-warn)}
+.rsi-trend-panel{margin-top:10px}
+.rsi-trend-svg,.rsi-token-svg{display:block;width:100%;max-width:600px;height:auto;margin-top:4px;overflow:visible}
+.rsi-chart-grid{stroke:var(--rsi-border);stroke-width:1}
+.rsi-chart-axis{fill:var(--rsi-muted);font-size:10px}
+.rsi-chart-reference{stroke:var(--rsi-muted);stroke-width:1.4}
+.rsi-chart-target{stroke:#d97706;stroke-width:1.6}
+.rsi-trend-score{stroke:var(--rsi-run);stroke-width:2.2}
+.rsi-trend-history{stroke:currentColor;stroke-width:2;opacity:.72}
+.rsi-trend-point{fill:var(--rsi-run);stroke:var(--dsw-alias-bg-layer-1,#fff);stroke-width:2;cursor:pointer}
+.rsi-trend-point:hover,.rsi-trend-point:focus{fill:var(--rsi-warn);outline:none;stroke:currentColor;stroke-width:2.5}
+.rsi-chart-legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin:5px 0;color:var(--rsi-muted);font-size:11px;line-height:1.5}
+.rsi-token-bar-search{fill:var(--rsi-run)}
+.rsi-token-bar-eval{fill:#d97706;stroke:#78350f;stroke-width:1}
+.rsi-token-cumulative{stroke:currentColor;stroke-width:2.2}
 .rsi-loading{color:var(--rsi-muted);font-size:12px;padding:14px 0}
-@media(max-width:900px){.rsi-grid{grid-template-columns:minmax(0,1fr)}.rsi-form-grid{grid-template-columns:minmax(0,1fr)}.rsi-span2{grid-column:auto}.rsi-kv{grid-template-columns:112px minmax(0,1fr)}.rsi-monitor-grid{grid-template-columns:minmax(0,1fr)}.rsi-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.rsi-glossary-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:900px){.rsi-grid{grid-template-columns:minmax(0,1fr)}.rsi-form-grid{grid-template-columns:minmax(0,1fr)}.rsi-span2{grid-column:auto}.rsi-kv{grid-template-columns:112px minmax(0,1fr)}.rsi-monitor-grid{grid-template-columns:minmax(0,1fr)}.rsi-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.rsi-glossary-grid{grid-template-columns:minmax(0,1fr)}.rsi-meters{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:560px){.rsi-shell{padding:16px 14px 40px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `
@@ -1070,16 +1090,37 @@ window.__ModuleLoader__.load({
         const node = byKey[key]
         const parents = (Array.isArray(node.parentIds) ? node.parentIds : [])
           .map(asText).filter(Boolean)
-        const resolved = parents.map(function (id) {
-          return byKey[asText(node.arm) + ':' + id]
+        const parentKeys = parents.map(function (id) {
+          return asText(node.arm) + ':' + id
+        })
+        // 跨组继承是运行记录里的显式来源，不是按分数或名字猜出来的边。
+        const inherited = node.inheritedFrom && asText(node.inheritedFrom.candidateId)
+          ? asText(node.inheritedFrom.arm) + ':' + asText(node.inheritedFrom.candidateId)
+          : ''
+        if (inherited) parentKeys.push(inherited)
+        const uniqueParentKeys = parentKeys.filter(function (item, index, all) {
+          return item && all.indexOf(item) === index
+        })
+        const resolved = uniqueParentKeys.map(function (parentKey) {
+          return byKey[parentKey]
         }).filter(function (parent) { return parent && parent.key !== node.key })
-        node.inheritance = resolved.length ? 'recorded' : (parents.length ? 'missing' : 'none')
+        node.parentKeys = resolved.map(function (parent) { return parent.key })
+        node.unresolvedParentKeys = uniqueParentKeys.filter(function (parentKey) {
+          return parentKey !== node.key && !resolved.some(function (parent) { return parent.key === parentKey })
+        })
+        node.inheritance = resolved.length
+          ? (node.unresolvedParentKeys.length ? 'partial' : 'recorded')
+          : (uniqueParentKeys.length ? 'missing' : 'none')
         if (resolved.length) {
           resolved.forEach(function (parent) { parent.children.push(node) })
         } else {
           roots.push(node)
         }
       })
+      // 全是环时没有自然根；把节点交给渲染层逐条截断，避免误报“没有候选”。
+      if (!roots.length && Object.keys(byKey).length) {
+        Object.keys(byKey).forEach(function (key) { roots.push(byKey[key]) })
+      }
       return {
         roots: roots,
         byKey: byKey,
@@ -3672,7 +3713,7 @@ window.__ModuleLoader__.load({
                 pager.setPage(0)
               },
             }))),
-        h('p', { className: 'rsi-hint', 'data-exec-count': filtered.length + '/' + preps.length },
+          h('p', { className: 'rsi-hint', 'data-exec-count': filtered.length + '/' + preps.length },
           '显示 ' + filtered.length + ' / ' + preps.length + ' 个执行包。'
             + (prepQuery.trim() ? '多个关键词须同时命中。' : '')),
         filtered.length ? h('div', null,
@@ -6882,6 +6923,9 @@ window.__ModuleLoader__.load({
 
     function MonitorTrend(props) {
       const candidates = Array.isArray(props.candidates) ? props.candidates : []
+      const targetScore = Number(props.targetScore)
+      const hasTarget = props.targetScore !== null && props.targetScore !== undefined
+        && props.targetScore !== '' && Number.isFinite(targetScore)
       const arms = []
       candidates.forEach(function (item) {
         const arm = asText(item && item.arm)
@@ -6895,25 +6939,103 @@ window.__ModuleLoader__.load({
         if (!rows.length) {
           return h('p', { key: 'trend-' + arm, className: 'rsi-hint' }, arm + '：还没有完整评分。')
         }
-        const points = rows.map(function (item, index) {
-          return (10 + index * 280 / Math.max(1, rows.length - 1)) + ',' + (90 - item.meanScore * 80)
-        }).join(' ')
-        const first = rows[0].meanScore
+        const initialRow = rows.find(function (item) { return item.isInitial }) || rows[0]
+        const initial = initialRow.meanScore
         const best = Math.max.apply(null, rows.map(function (item) { return item.meanScore }))
-        return h('div', { key: 'trend-' + arm },
-          h('div', { className: 'rsi-meta' }, arm + ' · 初始 ' + formatScore(first) + ' · 最高 ' + formatScore(best)),
-          h('svg', { viewBox: '0 0 300 100', role: 'img', 'aria-label': arm + ' 探索评分趋势',
-            style: { width: '300px', height: '100px', maxWidth: '100%' } },
-            h('polyline', { fill: 'none', stroke: 'currentColor', strokeWidth: 2, points: points })))
+        const domain = Math.max(1, best, ...(hasTarget ? [targetScore] : []))
+        const left = 40
+        const right = 352
+        const top = 16
+        const bottom = 122
+        const plotWidth = right - left
+        const plotHeight = bottom - top
+        const xAt = function (index) {
+          return rows.length === 1 ? left + plotWidth / 2 : left + index * plotWidth / (rows.length - 1)
+        }
+        const yAt = function (score) {
+          return top + (domain - Math.max(0, Math.min(domain, Number(score)))) / domain * plotHeight
+        }
+        const scorePoints = rows.map(function (item, index) {
+          return xAt(index) + ',' + yAt(item.meanScore)
+        }).join(' ')
+        let historical = -Infinity
+        const bestPoints = rows.map(function (item, index) {
+          historical = Math.max(historical, item.meanScore)
+          return xAt(index) + ',' + yAt(historical)
+        }).join(' ')
+        const delta = best - initial
+        return h('div', {
+          key: 'trend-' + arm, 'data-monitor-trend': 'true', 'data-arm': arm,
+          className: 'rsi-trend-panel',
+        },
+          h('div', { className: 'rsi-meta' },
+            arm + ' · C0 ' + formatScore(initial) + ' · 历史最优 ' + formatScore(best)
+            + ' · 较 C0 ' + (delta >= 0 ? '+' : '') + formatScore(Number(delta.toFixed(6)))),
+          h('svg', {
+            viewBox: '0 0 360 140', role: 'img', 'aria-label': arm + ' 探索评分趋势（0 到 ' + formatScore(domain) + '）',
+            className: 'rsi-trend-svg',
+          },
+            [0, domain / 2, domain].map(function (tick) {
+              return h('g', { key: 'tick-' + tick },
+                h('line', { x1: left, x2: right, y1: yAt(tick), y2: yAt(tick),
+                  className: 'rsi-chart-grid', vectorEffect: 'non-scaling-stroke' }),
+                h('text', { x: left - 5, y: yAt(tick) + 4, textAnchor: 'end', className: 'rsi-chart-axis' },
+                  formatScore(tick)))
+            }),
+            h('line', {
+              x1: left, x2: right, y1: yAt(initial), y2: yAt(initial), 'data-trend-initial': 'true',
+              className: 'rsi-chart-reference', strokeDasharray: '3 3', vectorEffect: 'non-scaling-stroke',
+            }),
+            hasTarget ? h('line', {
+              x1: left, x2: right, y1: yAt(targetScore), y2: yAt(targetScore), 'data-trend-target': 'true',
+              className: 'rsi-chart-target', strokeDasharray: '6 3', vectorEffect: 'non-scaling-stroke',
+            }) : null,
+            h('polyline', { points: scorePoints, fill: 'none', className: 'rsi-trend-score',
+              vectorEffect: 'non-scaling-stroke' }),
+            h('polyline', { points: bestPoints, fill: 'none', className: 'rsi-trend-history',
+              'data-trend-history': 'true', strokeDasharray: '5 4', vectorEffect: 'non-scaling-stroke' }),
+            rows.map(function (item, index) {
+              const rowKey = candidateKey(item)
+              const change = item.meanScore - initial
+              const samples = String(item.evaluated || 0) + ' / '
+                + (item.total === null || item.total === undefined ? '未记录' : String(item.total))
+              const label = item.candidateId + ' · 评分 ' + formatScore(item.meanScore)
+                + ' · 较 C0 ' + (change >= 0 ? '+' : '') + formatScore(Number(change.toFixed(6)))
+                + ' · 样本 ' + samples + ' · 臂 ' + arm
+              return h('circle', {
+                key: 'point-' + rowKey, cx: xAt(index), cy: yAt(item.meanScore), r: 5,
+                className: 'rsi-trend-point', 'data-trend-point': rowKey,
+                role: 'button', tabIndex: 0, 'aria-label': label, onClick: function () {
+                  if (typeof props.onSelect === 'function') props.onSelect(rowKey)
+                }, onKeyDown: function (event) {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    if (typeof props.onSelect === 'function') props.onSelect(rowKey)
+                  }
+                },
+              }, h('title', null, label))
+            })),
+          h('div', { className: 'rsi-chart-legend' },
+            h('span', null, '● 各候选均分（实线）'), h('span', null, '┄ 历史最优（虚线）'),
+            h('span', null, '┄ C0 初始（横向虚线）'),
+            hasTarget ? h('span', null, '目标线 ' + formatScore(targetScore)) : null))
       }))
     }
 
     function CandidateTreeNode(props) {
       const node = props.node
       const selected = props.selectedKey === node.key
+      const ancestry = props.ancestry || []
+      const cyclic = ancestry.indexOf(node.key) >= 0
+      const path = ancestry.concat([node.key])
+      if (cyclic) {
+        return h('li', { className: 'rsi-tree-node', 'data-candidate-key': node.key },
+          h('span', { className: 'rsi-pill warn' }, '循环父关系，停止展开：' + node.candidateId))
+      }
+      const unresolved = Array.isArray(node.unresolvedParentKeys) ? node.unresolvedParentKeys : []
       return h('li', { className: 'rsi-tree-node' },
         h('button', {
           className: 'rsi-cand-btn', type: 'button', 'aria-pressed': selected ? 'true' : 'false',
+          'data-candidate-key': node.key,
           onClick: function () { props.onSelect(node.key) },
         },
           h('span', { className: 'rsi-cand-id' }, node.candidateId),
@@ -6927,7 +7049,12 @@ window.__ModuleLoader__.load({
               : (node.evaluated + '/' + (node.total === null || node.total === undefined ? '?' : node.total)))),
         node.inheritance === 'missing'
           ? h('div', { className: 'rsi-hint' },
-            '列出的父候选 ' + node.parentIds.join('、') + ' 不在本臂候选记录中') : null,
+            '记录的父候选 ' + (node.parentIds || []).concat(
+              node.inheritedFrom ? [node.inheritedFrom.arm + ' / ' + node.inheritedFrom.candidateId] : []
+            ).join('、') + ' 不在候选记录中') : null,
+        node.inheritance === 'partial'
+          ? h('div', { className: 'rsi-hint' },
+            '部分父候选不在候选记录中：' + unresolved.join('、') + '；已记录的边保留。') : null,
         node.inheritance === 'none' && !node.isInitial
           ? h('div', { className: 'rsi-hint' }, '继承关系未记录') : null,
         node.inheritedFrom
@@ -6937,9 +7064,130 @@ window.__ModuleLoader__.load({
           ? h('ul', { className: 'rsi-tree' }, node.children.map(function (child) {
             return h(CandidateTreeNode, {
               key: child.key, node: child, selectedKey: props.selectedKey,
-              onSelect: props.onSelect, showArm: props.showArm,
+              onSelect: props.onSelect, showArm: props.showArm, ancestry: path,
             })
           })) : null)
+    }
+
+    function monitorTokenUsage(events, totals, eventCount) {
+      const rows = (Array.isArray(events) ? events : []).filter(function (event) {
+        return event && event.kind === 'evaluate'
+      })
+      const budgetTokens = totals && totals.tokens ? totals.tokens.used : null
+      const search = typeof budgetTokens === 'number' && Number.isFinite(budgetTokens) ? budgetTokens : null
+      const evalRows = rows.filter(function (event) { return event.eval === true })
+      const missingEval = evalRows.filter(function (event) {
+        return typeof event.tokens !== 'number' || !Number.isFinite(event.tokens)
+      })
+      const clipped = typeof eventCount === 'number' && eventCount > rows.length + (Array.isArray(events) ? events.filter(function (event) {
+        return event && event.kind !== 'evaluate'
+      }).length : 0)
+      const evalUsed = clipped || missingEval.length ? null : evalRows.reduce(function (sum, event) {
+        return sum + event.tokens
+      }, 0)
+      const total = search !== null && evalUsed !== null ? search + evalUsed : null
+      const bars = rows.filter(function (event) {
+        return typeof event.tokens === 'number' && Number.isFinite(event.tokens)
+      }).map(function (event) {
+        return { seq: event.seq, scope: event.eval === true ? 'eval' : 'search', tokens: event.tokens,
+          candidateId: event.candidateId, sampleId: event.sampleId, at: event.at }
+      })
+      return { search: search, eval: evalUsed, total: total, bars: bars, evaluateRows: rows.length,
+        missingTokens: rows.filter(function (event) {
+          return typeof event.tokens !== 'number' || !Number.isFinite(event.tokens)
+        }).length, evalMissing: missingEval.length, clipped: clipped }
+    }
+
+    function MonitorBudgetMeter(props) {
+      const used = typeof props.used === 'number' && Number.isFinite(props.used) ? props.used : null
+      const limit = typeof props.limit === 'number' && Number.isFinite(props.limit) ? props.limit : null
+      const format = typeof props.format === 'function' ? props.format : formatTokens
+      const bar = used !== null && limit !== null && limit > 0
+      const remaining = bar ? Math.max(0, limit - used) : null
+      let text = used === null ? '已用未记录' : '已用 ' + format(used)
+      if (limit === null) text += ' · 未设置上限'
+      else if (used === null) text += ' · 上限 ' + format(limit) + ' · 剩余未记录（缺已用）'
+      else text += ' / 上限 ' + format(limit) + ' · 剩余 ' + format(remaining)
+        + (used > limit ? '（已超出）' : '')
+      return h('div', { className: 'rsi-meter', 'data-monitor-meter': props.name,
+        'data-used': used === null ? '' : String(used), 'data-limit': limit === null ? '' : String(limit),
+        'data-remaining': remaining === null ? '' : String(remaining) },
+        h('div', { className: 'rsi-meter-head' },
+          h('strong', null, props.label), h('span', { className: 'rsi-meta' }, text)),
+        bar ? h('div', { className: 'rsi-meter-track' },
+          h('div', {
+            className: 'rsi-meter-fill' + (used > limit ? ' rsi-meter-over' : ''),
+            role: 'progressbar', 'aria-label': props.label + ' 预算', 'aria-valuemin': '0',
+            'aria-valuemax': String(Math.max(limit, used)), 'aria-valuenow': String(used),
+            style: { width: Math.min(100, used / limit * 100) + '%' },
+          })) : null,
+        props.hint ? h('div', { className: 'rsi-hint' }, props.hint) : null)
+    }
+
+    function MonitorTokenChart(props) {
+      const usage = props.usage
+      const bars = usage.bars
+      const totalText = usage.total === null ? '未完整记录'
+        : ('已记录合计 ' + usage.total + ' Token：搜索 ' + usage.search + ' + 臂后复评 ' + usage.eval)
+      const width = 420
+      const height = 158
+      const left = 44
+      const right = 408
+      const top = 12
+      const bottom = 122
+      const plotWidth = right - left
+      const plotHeight = bottom - top
+      let cumulative = 0
+      const cumulativeRows = bars.map(function (bar, index) {
+        cumulative += bar.tokens
+        return { bar: bar, index: index, cumulative: cumulative }
+      })
+      const maxValue = Math.max(1, cumulative)
+      const xAt = function (index) {
+        return left + (index + 0.5) * plotWidth / Math.max(1, bars.length)
+      }
+      const yAt = function (value) { return top + (maxValue - value) / maxValue * plotHeight }
+      return h('div', { 'data-monitor-token-chart': 'true', 'data-token-total': usage.total === null ? '' : String(usage.total),
+        'data-token-search': usage.search === null ? '' : String(usage.search),
+        'data-token-eval': usage.eval === null ? '' : String(usage.eval) },
+        h('p', { className: 'rsi-sub' }, totalText),
+        bars.length ? h('div', null,
+          h('svg', { viewBox: '0 0 420 150', role: 'img',
+            'aria-label': '评估 Token 逐次柱与累计曲线，合计 ' + (usage.total === null ? '未完整记录' : String(usage.total)),
+            className: 'rsi-token-svg' },
+            [0, maxValue / 2, maxValue].map(function (tick) {
+              return h('g', { key: 'token-tick-' + tick },
+                h('line', { x1: left, x2: right, y1: yAt(tick), y2: yAt(tick),
+                  className: 'rsi-chart-grid', vectorEffect: 'non-scaling-stroke' }),
+                h('text', { x: left - 5, y: yAt(tick) + 4, textAnchor: 'end', className: 'rsi-chart-axis' },
+                  formatTokens(tick)))
+            }),
+            bars.map(function (bar, index) {
+              const barHeight = bar.tokens / maxValue * plotHeight
+              const title = '第 ' + (bar.seq === undefined ? index + 1 : bar.seq) + ' 条评估事件 · '
+                + (bar.scope === 'eval' ? '臂后复评' : '搜索') + ' · 候选 ' + (bar.candidateId || '未记录')
+                + ' · 样本 ' + (bar.sampleId || '未记录') + ' · ' + bar.tokens + ' Token'
+              return h('rect', {
+                key: 'token-bar-' + index, x: xAt(index) - Math.max(2, Math.min(9, plotWidth / Math.max(1, bars.length) * 0.28)),
+                y: bottom - barHeight, width: Math.max(4, Math.min(18, plotWidth / Math.max(1, bars.length) * 0.56)),
+                height: Math.max(0, barHeight), className: 'rsi-token-bar rsi-token-bar-' + bar.scope,
+                'data-token-scope': bar.scope, 'data-tokens': String(bar.tokens),
+              }, h('title', null, title))
+            }),
+            h('polyline', { points: cumulativeRows.map(function (row) {
+              return xAt(row.index) + ',' + yAt(row.cumulative)
+            }).join(' '), fill: 'none', className: 'rsi-token-cumulative',
+            vectorEffect: 'non-scaling-stroke' })) ) : h(Empty, { text: '还没有带 Token 的评估记录。' }),
+        h('div', { className: 'rsi-chart-legend' },
+          h('span', null, '█ 单次搜索评估'), h('span', null, '▦ 单次臂后复评'),
+          h('span', null, '— 累计已记录 Token')),
+        h('p', { className: 'rsi-hint' },
+          '柱是逐次评估事件，线把已记录的搜索与臂后复评累加。当前记录只带评估 Token，'
+          + '优化 Worker、诊断 Agent、judge 未单独记录；也没有 billed 口径，未记录的消耗不按 0 处理。'),
+        usage.missingTokens ? h('p', { className: 'rsi-hint' },
+          '有 ' + usage.missingTokens + ' 条评估事件没有 Token；合计与曲线只覆盖已记录部分。') : null,
+        usage.clipped ? h('p', { className: 'rsi-hint' },
+          '本地事件已截断到最近部分，臂后复评 Token 合计记为未完整记录；搜索 Token 仍取运行预算记录。') : null)
     }
 
     function MonitorPanel(props) {
@@ -7106,8 +7354,24 @@ window.__ModuleLoader__.load({
       })
       const showArm = candidateArms.length > 1
       const totals = ((data && data.budget) || {}).totals || {}
+      const budgetLimits = ((data && data.budget) || {}).limits || {}
+      const tokenUsage = monitorTokenUsage(events, totals, data && data.eventCount)
       const baseStatus = asText(data && data.status) || 'unknown'
       const initial = ((data && data.candidates) || []).find(function (item) { return item.isInitial })
+      const bestNode = ((data && data.candidates) || []).find(function (item) { return item.isBest })
+      const bestArmInitial = bestNode
+        ? ((data && data.candidates) || []).find(function (item) {
+          return item.arm === bestNode.arm && item.isInitial
+        }) || initial : initial
+      const scoreDelta = bestNode && bestArmInitial && typeof bestNode.meanScore === 'number'
+        && typeof bestArmInitial.meanScore === 'number'
+        ? bestNode.meanScore - bestArmInitial.meanScore : null
+      const wallStarted = data && data.startedAt ? new Date(data.startedAt).getTime() : NaN
+      const wallFallback = data && data.updatedAt ? new Date(data.updatedAt).getTime() : NaN
+      const wallEnd = ['completed', 'stopped', 'failed', 'unknown'].indexOf(baseStatus) >= 0
+        ? wallFallback : Date.now()
+      const wallSeconds = Number.isFinite(wallStarted) && Number.isFinite(wallEnd)
+        ? Math.max(0, Math.floor((wallEnd - wallStarted) / 1000)) : null
       const action = data && data.currentAction
       const actionText = action
         ? ({ evaluate: '正在评估', reflect: '正在生成候选', merge: '正在合并候选',
@@ -7203,13 +7467,20 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'rsi-kpi-label' }, '当前最优评分（探索样本）'),
                 h('div', { className: 'rsi-kpi-value' }, formatScore(data.bestScore)),
                 h('div', { className: 'rsi-kpi-sub' },
-                  '初始 ' + (initial ? formatScore(initial.meanScore) : '未记录'))),
+                  '同臂初始 ' + (bestArmInitial ? formatScore(bestArmInitial.meanScore) : '未记录')
+                  + (scoreDelta === null ? '' : ' · ' + (scoreDelta >= 0 ? '提高 ' : '降低 ')
+                    + formatScore(Number(Math.abs(scoreDelta).toFixed(6))) + ' · 差值 '
+                    + (scoreDelta >= 0 ? '+' : '') + formatScore(Number(scoreDelta.toFixed(6))))
+                  + ' · 越高越好')),
               h('div', { className: 'rsi-kpi' },
-                h('div', { className: 'rsi-kpi-label' }, '累计 Token'),
-                h('div', { className: 'rsi-kpi-value' }, formatTokens((totals.tokens || {}).used)),
+                h('div', { className: 'rsi-kpi-label' }, '已记录 Token 总计'),
+                h('div', { className: 'rsi-kpi-value' }, tokenUsage.total === null
+                  ? '未完整记录' : formatTokens(tokenUsage.total)),
                 h('div', { className: 'rsi-kpi-sub' },
-                  '预算 ' + ((totals.tokens || {}).limit === null || (totals.tokens || {}).limit === undefined
-                    ? '未记录' : formatTokens(totals.tokens.limit)))),
+                  tokenUsage.total === null
+                    ? '搜索 ' + (tokenUsage.search === null ? '未记录' : String(tokenUsage.search))
+                      + ' · 臂后复评 ' + (tokenUsage.eval === null ? '未记录' : String(tokenUsage.eval))
+                    : '搜索 ' + tokenUsage.search + ' + 臂后复评 ' + tokenUsage.eval + ' = ' + tokenUsage.total)),
               h('div', { className: 'rsi-kpi' },
                 h('div', { className: 'rsi-kpi-label' }, '候选方案'),
                 h('div', { className: 'rsi-kpi-value' }, String(((data.candidates || []).filter(function (item) {
@@ -7223,10 +7494,28 @@ window.__ModuleLoader__.load({
                   + ' / ' + ((totals.target_runs || {}).limit === null || (totals.target_runs || {}).limit === undefined
                     ? '未记录' : String(totals.target_runs.limit))),
                 h('div', { className: 'rsi-kpi-sub' }, '实际执行的评估调用；包含各臂复评')))),
+          h('div', { className: 'rsi-card' },
+            h('h3', { className: 'rsi-h3' }, '预算与用量'),
+            h('p', { className: 'rsi-hint' },
+              '仅探索样本评分；评分范围 0–' + formatScore(Math.max(1, Number(budgetLimits.target_score) || 0, data.bestScore || 0))
+              + '，指标方向越高越好。预算按运行记录的口径分开显示。'),
+            h('div', { className: 'rsi-meters' },
+              h(MonitorBudgetMeter, { name: 'target_runs', label: '评估调用',
+                used: (totals.target_runs || {}).used, limit: (totals.target_runs || {}).limit,
+                hint: '包含各臂的搜索评估与臂后复评。' }),
+              h(MonitorBudgetMeter, { name: 'worker_calls', label: 'Worker 调用',
+                used: (totals.worker_calls || {}).used, limit: (totals.worker_calls || {}).limit,
+                hint: '未设置上限与已用未记录分开显示。' }),
+              h(MonitorBudgetMeter, { name: 'tokens', label: '搜索 Token（预算口径）',
+                used: (totals.tokens || {}).used, limit: (totals.tokens || {}).limit,
+                hint: '后评不计入搜索预算；两种评估的已记录消耗在下方 Token 图单列。' }),
+              h(MonitorBudgetMeter, { name: 'wall_time', label: '实验墙钟（开始到当前或最后记录）',
+                used: wallSeconds, limit: budgetLimits.max_seconds, format: formatDuration,
+                hint: '这是实验墙钟，不是诊断耗时。逐样本耗时与单动作等待时长尚未采集。' }))),
           h('div', { className: 'rsi-monitor-grid' },
             h('div', { className: 'rsi-card' },
               h('h3', { className: 'rsi-h3' }, '候选关系'),
-              h('p', { className: 'rsi-hint' }, '父子关系只取记录里的真实 parent；没有记录的节点不会被推断。'),
+              h('p', { className: 'rsi-hint' }, '父子关系只取记录里的真实 parent 与显式跨臂来源 inheritedFrom；没有记录的节点不会被推断，缺失边不丢弃。'),
               tree.roots.length
                 ? h('ul', { className: 'rsi-tree', style: { borderLeft: '0', paddingLeft: '0' } },
                   tree.roots.map(function (node) {
@@ -7251,10 +7540,13 @@ window.__ModuleLoader__.load({
                     + (selectedNode.total === null || selectedNode.total === undefined
                       ? '未记录' : String(selectedNode.total))),
                   h('dt', null, '父候选'), h('dd', null,
-                    (selectedNode.parentIds || []).length
-                      ? selectedNode.parentIds.join('、')
-                        + (selectedNode.inheritance === 'missing' ? '（不在本臂记录中）' : '')
-                      : (selectedNode.isInitial ? '初始版本' : '继承关系未记录')),
+                    (selectedNode.parentKeys || []).length
+                      ? selectedNode.parentKeys.join('、')
+                        + (selectedNode.inheritance === 'partial'
+                          ? '；另缺失 ' + (selectedNode.unresolvedParentKeys || []).join('、') : '')
+                      : ((selectedNode.parentIds || []).length || selectedNode.inheritedFrom
+                        ? '不在候选记录中：' + (selectedNode.unresolvedParentKeys || []).join('、')
+                        : (selectedNode.isInitial ? '初始版本' : '继承关系未记录'))),
                   h('dt', null, '内容摘要'), h('dd', null,
                     selectedNode.textDigest ? shortId(selectedNode.textDigest, 24) : '未记录')),
                 selectedNode.inheritedFrom ? h('dl', { className: 'rsi-kv' },
@@ -7269,8 +7561,16 @@ window.__ModuleLoader__.load({
                 : h(Empty, { text: '在左侧选择一条候选查看评分、来源与正文。' }))),
           h('div', { className: 'rsi-card' },
             h('h3', { className: 'rsi-h3' }, '实验指标变化'),
-            h('p', { className: 'rsi-hint' }, '这里只画探索样本评分；正式验证结论在提案与交付中查看。'),
-            h(MonitorTrend, { candidates: (data && data.candidates) || [] })),
+            h('p', { className: 'rsi-hint' },
+              '这里只画探索样本评分（越高越好），按候选记录顺序而不是完成时间；正式验证结论在提案与交付中查看。'
+              + '实线连接各候选均分，虚线连接到当前为止的历史最优。'),
+            h(MonitorTrend, { candidates: (data && data.candidates) || [],
+              targetScore: budgetLimits.target_score, onSelect: setSelectedCandidate })),
+          h('div', { className: 'rsi-card' },
+            h('h3', { className: 'rsi-h3' }, 'Token 用量'),
+            h('p', { className: 'rsi-hint' },
+              '搜索 Token 取运行预算记录；臂后复评从逐次评估事件另算，不混入搜索预算。'),
+            h(MonitorTokenChart, { usage: tokenUsage })),
           h('div', { className: 'rsi-card' },
             h('h3', { className: 'rsi-h3' }, '运行记录'),
             h('div', { className: 'rsi-subtabs' },
@@ -7287,18 +7587,22 @@ window.__ModuleLoader__.load({
                 }).map(function (event) {
                   return h('li', { key: String(event.seq) },
                     h('span', { className: 'rsi-timeline-time' },
-                      event.at ? formatAt(event.at) : '时间未记录'),
+                      event.at ? '记录于 ' + formatAt(event.at) : '记录时间未记录'),
                     monitorEventText(event))
                 }))
                 : h(Empty, { text: '还没有执行事件记录。' }))
               : detailTab === 'evaluations'
                 ? (evaluations.length
-                  ? h('table', { className: 'rsi-table' },
+                  ? h('div', null,
+                    h('p', { className: 'rsi-hint' },
+                      '表中 ' + evaluations.length + ' 条按候选×样本×范围去重；Token 图按逐次评估事件计数。'
+                      + '“记录时间”来自评估事件写入时刻，不是诊断耗时；逐样本耗时与单动作等待时长尚未采集。'),
+                    h('table', { className: 'rsi-table' },
                     h('thead', null, h('tr', null,
                       h('th', { scope: 'col' }, '范围'), h('th', { scope: 'col' }, '候选'),
                       h('th', { scope: 'col' }, '样本'),
                       h('th', { scope: 'col' }, '评分'), h('th', { scope: 'col' }, 'Token'),
-                      h('th', { scope: 'col' }, '时间'))),
+                      h('th', { scope: 'col' }, '记录时间'))),
                     h('tbody', null, evaluations.slice().reverse().map(function (item) {
                       return h('tr', { key: String(item.evaluationId) },
                         h('td', null, item.scope === 'eval' ? '臂后复评' : '搜索'),
@@ -7308,7 +7612,7 @@ window.__ModuleLoader__.load({
                         h('td', null, item.tokens === null || item.tokens === undefined
                           ? '未记录' : formatTokens(item.tokens)),
                         h('td', null, item.at ? formatAt(item.at) : '未记录'))
-                    })))
+                    }))))
                   : h(Empty, { text: '还没有逐次评估记录。' }))
                 : detailTab === 'candidates'
                   ? ((data.candidates || []).length
@@ -7318,11 +7622,17 @@ window.__ModuleLoader__.load({
                         h('th', { scope: 'col' }, '父候选'), h('th', { scope: 'col' }, '状态'),
                         h('th', { scope: 'col' }, '探索均分'))),
                       h('tbody', null, (data.candidates || []).map(function (item) {
+                        const candidateTreeNode = tree.byKey[candidateKey(item)]
+                        const resolvedParents = candidateTreeNode ? candidateTreeNode.parentKeys || [] : []
+                        const missingParents = candidateTreeNode ? candidateTreeNode.unresolvedParentKeys || [] : []
                         return h('tr', { key: candidateKey(item) },
                           h('td', null, item.candidateId),
                           h('td', null, dash(item.arm)),
-                          h('td', null, (item.parentIds || []).length ? item.parentIds.join('、')
-                            : (item.isInitial ? '初始版本' : '继承关系未记录')),
+                          h('td', null, resolvedParents.length ? resolvedParents.join('、')
+                            + (missingParents.length ? '；另缺失 ' + missingParents.join('、') : '')
+                            : ((item.parentIds || []).length || item.inheritedFrom
+                              ? '缺失 ' + missingParents.join('、')
+                              : (item.isInitial ? '初始版本' : '继承关系未记录'))),
                           h('td', null, candidateStatusLabel(item.status)
                             + (item.isBest ? ' · 当前最优' : '')),
                           h('td', null, formatScore(item.meanScore)))
@@ -7747,7 +8057,7 @@ window.__ModuleLoader__.load({
       TABS, Page, ExplorePanel, AlgorithmGuide, LOOP_GUIDE, loopGuideRows,
       ExecPackages, prepMatchesQuery, restoreVersionNotice,
       AttributionPanel, ProposalPanel, ValidationPanel, ResourcesPanel,
-      MonitorPanel, MonitorTrend, CandidateTreeNode,
+      MonitorPanel, MonitorTrend, CandidateTreeNode, MonitorBudgetMeter, MonitorTokenChart, monitorTokenUsage,
       AttributionResult, TraceEvidence,
       ConfigPanel, ConfigFields, VersionTree, ProposalList, ProposalDetail, PRTracking, CandidateSource, SearchCandidates, DiffView, CandidateChanges, diffFiles, SampleChecks,
       AgentAction, AgentStatus, ScoringCard, Tip, Field, deliveryValidationText,
