@@ -1,0 +1,206 @@
+{
+  "url": "http://127.0.0.1:8784/",
+  "environment": "dev/serve.mjs 端口 8784，--root 指向隔离 clone ux-f21；浏览器加载 worktree 的 lib/client.js 与 host/index.js，Python 由 clone 的 scripts/rsi_prep.py 执行。合成顺序臂运行由真实 arms CLI 驱动，不含真实模型、DSH 会话或正式提案验证。",
+  "checks": [
+    {
+      "name": "F08：跨臂继承把 second 的 seed 连到 first 的 c1；second c1 仍在 seed 之下",
+      "ok": false,
+      "detail": [
+        {
+          "key": "first:seed",
+          "parent": null,
+          "text": "seed first 初始版本 已评估 0.365"
+        },
+        {
+          "key": "first:c1",
+          "parent": "first:seed",
+          "text": "c1 first 当前最优 已评估 0.575"
+        },
+        {
+          "key": "second:seed",
+          "parent": null,
+          "text": "seed second 初始版本 已评估 0.365"
+        },
+        {
+          "key": "second:c1",
+          "parent": "second:seed",
+          "text": "c1 second 当前最优 已评估 0.575"
+        }
+      ]
+    },
+    {
+      "name": "F06：首屏并列当前最优、同臂初始与差值，并标明方向和探索样本",
+      "ok": false,
+      "detail": [
+        "当前最优评分（探索样本） 0.575 初始 0.365",
+        "累计 Token 1.2K 预算 未记录",
+        "候选方案 2 不含初始版本；共 4 个",
+        "评估次数 12 / 24 实际执行的评估调用；包含各臂复评"
+      ]
+    },
+    {
+      "name": "F05：评估、Worker、Token、墙钟预算以进度条给出已用/剩余/上限，未设置上限不写 0",
+      "ok": false,
+      "detail": []
+    },
+    {
+      "name": "F12/F17：累计已记录 Token 为 1960（搜索 1204 + 臂后复评 756），不把后评并入搜索预算",
+      "ok": false,
+      "detail": [
+        "当前最优评分（探索样本） 0.575 初始 0.365",
+        "累计 Token 1.2K 预算 未记录",
+        "候选方案 2 不含初始版本；共 4 个",
+        "评估次数 12 / 24 实际执行的评估调用；包含各臂复评"
+      ]
+    },
+    {
+      "name": "F12：Token 图同时有逐次评估柱和累计曲线，并把搜索与臂后复评分色、文字图例并标注未分账",
+      "ok": false,
+      "detail": {
+        "tokenTotal": "",
+        "bars": 0,
+        "head": [
+          "累计 Token",
+          "逐次评估"
+        ]
+      }
+    },
+    {
+      "name": "F11：每个臂的评分图含候选点、历史最优线、C0 参照线，图点带样本数与变化量",
+      "ok": false,
+      "detail": []
+    },
+    {
+      "name": "F13：把“时间”改为“记录时间”，明确它来自评估事件写入时刻、不是诊断耗时",
+      "ok": false,
+      "detail": {
+        "tableHeaders": [],
+        "hasNote": false
+      }
+    },
+    {
+      "name": "F19（部分）：点击 second c1 图点选中同候选，详情不丢臂归属",
+      "ok": false,
+      "detail": "页面还没有可点击图点"
+    },
+    {
+      "name": "F17：页面 1960 与 decisions 实际累计 1960 一致，搜索预算仍为 1204",
+      "ok": false,
+      "detail": {
+        "total": "",
+        "search": "",
+        "eval": "",
+        "bars": []
+      }
+    },
+    {
+      "name": "浏览器控制台没有错误",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "observed": {
+    "phase": "before",
+    "syntheticData": true,
+    "realModel": false,
+    "checkedAt": "2026-12-19T13:05:54.528Z",
+    "fixture": "fm-lineage-run：顺序臂 first → second；second 的 seed 记录 inheritedFrom=first/c1；真实 arms CLI 驱动，12 条 evaluate 事件。",
+    "initial": {
+      "value": "fm-lineage-run",
+      "kpis": [
+        "当前最优评分（探索样本） 0.575 初始 0.365",
+        "累计 Token 1.2K 预算 未记录",
+        "候选方案 2 不含初始版本；共 4 个",
+        "评估次数 12 / 24 实际执行的评估调用；包含各臂复评"
+      ],
+      "treeNodes": [
+        {
+          "key": "first:seed",
+          "parent": null,
+          "text": "seed first 初始版本 已评估 0.365"
+        },
+        {
+          "key": "first:c1",
+          "parent": "first:seed",
+          "text": "c1 first 当前最优 已评估 0.575"
+        },
+        {
+          "key": "second:seed",
+          "parent": null,
+          "text": "seed second 初始版本 已评估 0.365"
+        },
+        {
+          "key": "second:c1",
+          "parent": "second:seed",
+          "text": "c1 second 当前最优 已评估 0.575"
+        }
+      ],
+      "meters": [],
+      "trend": [],
+      "tokenTotal": "",
+      "tokenBars": [],
+      "mainHead": [
+        "实验监控",
+        "f01-running-run · f01-running-run",
+        "fm-lineage-run · fm-lineage-run",
+        "f21-new-run · f21-new-run",
+        "f21-old-run · f21-old-run",
+        "已完成",
+        "GEPA · 候选池与反思改进 · 人工执行 · Agent 会话 fm-synthetic… · 最近更新 3 分钟前",
+        "目标 诊断说明与流程 · 范围 diagnose.routing_hints · 开始时间 2026-12-19 16:10",
+        "Agent 会话状态不可读：当前 DSH 未提供会话状态接口",
+        "打开会话",
+        "会话状态不可读：当前 DSH 未提供会话状态接口",
+        "实验停止原因：complete",
+        "算法终止原因：population",
+        "当前阶段",
+        "运行已收尾",
+        "当前最优评分（探索样本）",
+        "0.575",
+        "初始 0.365",
+        "累计 Token",
+        "1.2K",
+        "预算 未记录",
+        "候选方案",
+        "2",
+        "不含初始版本；共 4 个",
+        "评估次数",
+        "12 / 24",
+        "实际执行的评估调用；包含各臂复评",
+        "候选关系",
+        "父子关系只取记录里的真实 parent；没有记录的节点不会被推断。",
+        "seed",
+        "first",
+        "初始版本",
+        "已评估",
+        "0.365",
+        "c1",
+        "first",
+        "当前最优",
+        "已评估",
+        "0.575",
+        "seed",
+        "second",
+        "初始版本",
+        "已评估",
+        "0.365",
+        "继承自 first / c1"
+      ]
+    },
+    "afterEvaluationClick": {
+      "evaluationText": "运行记录\n执行记录\n逐次评估\n候选方案\n关联提案\n范围\t候选\t样本\t评分\tToken\t时间\n臂后复评\tseed\tS-F22\t0.39\t233\t2026-12-19 21:02\n臂后复评\tseed\tS-F21\t0.34\t222\t2026-12-19 21:02\n搜索\tc1\tS-F22\t0.65\t211\t2026-12-19 21:02\n搜索\tc1\tS-F21\t0.5\t200\t2026-12-19 21:02\n搜索\tseed\tS-F22\t0.39\t178\t2026-12-19 21:02\n搜索\tseed\tS-F21\t0.34\t167\t2026-12-19 21:02\n臂后复评\tseed\tS-F22\t0.39\t156\t2026-12-19 21:02\n臂后复评\tseed\tS-F21\t0.34\t145\t2026-12-19 21:02\n搜索\tc1\tS-F22\t0.55\t134\t2026-12-19 21:02\n搜索\tc1\tS-F21\t0.6\t123\t2026-12-19 21:02\n搜索\tseed\tS-F22\t0.39\t101\t2026-12-19 21:02\n搜索\tseed\tS-F21\t0.34\t90\t2026-12-19 21:02",
+      "tableHeaders": [
+        "范围",
+        "候选",
+        "样本",
+        "评分",
+        "Token",
+        "时间"
+      ],
+      "tokenTotal": "",
+      "tokenBars": 0
+    },
+    "uiLogs": [],
+    "checkedAtEnd": "2026-12-19T13:06:06.188Z"
+  }
+}
