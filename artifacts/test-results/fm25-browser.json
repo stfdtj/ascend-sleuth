@@ -1,0 +1,505 @@
+{
+  "url": "http://127.0.0.1:8784/",
+  "environment": "dev/serve.mjs 端口 8784，--root 指向隔离 clone ux-f21；浏览器加载 worktree lib/client.js 与 host/index.js，Python 由 clone 执行且临时换入本轮 scripts/rsi_prep.py。夹具 fm-lineage-run 为既有合成 GEPA 文本候选运行，state 仅含 seed/c1 文本与逐样本探索评分、反馈，没有 accepted/reason 判定记录。没有真实模型、DSH 会话、Agent、正式 Proposal 验证，也没有候选文本落盘修改证据。验收结束已还原 clone 的 state.json 与 decisions 文件。",
+  "checks": [
+    {
+      "name": "F09：点击 first:c1 后显示逐样本探索评分与反馈，而不是臂汇总",
+      "ok": true,
+      "detail": {
+        "records": "1",
+        "rows": [
+          {
+            "id": "S-F21",
+            "score": "0.6",
+            "cells": [
+              "S-F21",
+              "0.6",
+              "合成评估反馈"
+            ],
+            "text": "S-F21\t0.6\t合成评估反馈"
+          },
+          {
+            "id": "S-F22",
+            "score": "0.55",
+            "cells": [
+              "S-F22",
+              "0.55",
+              "合成评估反馈"
+            ],
+            "text": "S-F22\t0.55\t合成评估反馈"
+          }
+        ]
+      }
+    },
+    {
+      "name": "F09：夹具没有接受/拒绝记录时明确说明未记录，不按高分推断接受",
+      "ok": true,
+      "detail": {
+        "verdictValue": "not_recorded",
+        "verdictText": "接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。",
+        "header": [
+          "候选 c1",
+          "arm first",
+          "修改内容",
+          "评估结果",
+          "关联 Trace",
+          "对比版本 ",
+          "父候选 seed",
+          "初始版本 seed",
+          "候选文本差异",
+          "",
+          "仅有候选文本片段，不能确认为文件实际修改；这里展示的是候选文本差异。",
+          ""
+        ],
+        "detailScoring": "c1 · 候选详情\n评分\n0.575\n状态\n已评估 · 当前最优\n所属臂\nfirst\n评估样本\n2 / 2\n父候选\nfirst:seed\n内容摘要\ne4ed862fc0857c1"
+      }
+    },
+    {
+      "name": "F09：候选详情给出中文文本改动摘要，明确是文本差异而非落盘文件修改",
+      "ok": true,
+      "detail": {
+        "summary": {
+          "basis": "candidate-text",
+          "files": "1",
+          "added": "3",
+          "deleted": "0",
+          "text": "中文改动摘要：候选文本有 1 处差异，新增 3 行、删除 0 行；对照位置 skills/diagnose/SKILL.md（修改，+3 / -0）。这是候选全文差异，不是已确认落盘的文件修改。"
+        },
+        "hasDiff": true,
+        "hasFullText": true
+      }
+    },
+    {
+      "name": "F09：父候选与初始 C0 的 Diff 都可选，默认对比父候选 seed",
+      "ok": true,
+      "detail": {
+        "value": "parent",
+        "options": [
+          {
+            "value": "parent",
+            "text": "父候选 seed",
+            "disabled": false
+          },
+          {
+            "value": "initial",
+            "text": "初始版本 seed",
+            "disabled": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "F09：切换初始版本 C0 后显示的文本 Diff 与摘要仍明确其口径",
+      "ok": true,
+      "detail": {
+        "value": "initial",
+        "summary": {
+          "basis": "candidate-text",
+          "files": "1",
+          "added": "3",
+          "deleted": "0",
+          "text": "中文改动摘要：候选文本有 1 处差异，新增 3 行、删除 0 行；对照位置 skills/diagnose/SKILL.md（修改，+3 / -0）。这是候选全文差异，不是已确认落盘的文件修改。"
+        },
+        "parentBasis": "candidate-text"
+      }
+    },
+    {
+      "name": "F09：切换 second:c1 后只显示该臂该候选的两条样本，不沿用 first 的结果",
+      "ok": true,
+      "detail": {
+        "selectedKey": "second:c1",
+        "evidence": {
+          "records": "1",
+          "rows": [
+            {
+              "id": "S-F21",
+              "score": "0.5",
+              "cells": [
+                "S-F21",
+                "0.5",
+                "合成评估反馈"
+              ],
+              "text": "S-F21\t0.5\t合成评估反馈"
+            },
+            {
+              "id": "S-F22",
+              "score": "0.65",
+              "cells": [
+                "S-F22",
+                "0.65",
+                "合成评估反馈"
+              ],
+              "text": "S-F22\t0.65\t合成评估反馈"
+            }
+          ],
+          "verdictValue": "not_recorded",
+          "verdictText": "接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。",
+          "text": "样本结果与接受/拒绝判定\n\n只取搜索 state 中这条候选的逐样本记录与判定；不是正式 Proposal 验证结果。\n\n样本\t探索评分\t评估反馈\nS-F21\t0.5\t合成评估反馈\nS-F22\t0.65\t合成评估反馈\n\n接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。"
+        },
+        "summary": {
+          "basis": "candidate-text",
+          "files": "1",
+          "added": "1",
+          "deleted": "1",
+          "text": "中文改动摘要：候选文本有 1 处差异，新增 1 行、删除 1 行；对照位置 skills/diagnose/SKILL.md（修改，+1 / -1）。这是候选全文差异，不是已确认落盘的文件修改。"
+        }
+      }
+    },
+    {
+      "name": "F09：查看初始候选 seed 时显示其自己的样本结果，判定仍未记录，初始候选本身不被当作接受",
+      "ok": true,
+      "detail": {
+        "selectedKey": "first:seed",
+        "summary": {
+          "basis": "candidate-text",
+          "files": "0",
+          "added": "0",
+          "deleted": "0",
+          "text": "与对比版本相同，没有待展示的改动。"
+        },
+        "evidence": {
+          "records": "1",
+          "rows": [
+            {
+              "id": "S-F21",
+              "score": "0.34",
+              "cells": [
+                "S-F21",
+                "0.34",
+                "合成评估反馈"
+              ],
+              "text": "S-F21\t0.34\t合成评估反馈"
+            },
+            {
+              "id": "S-F22",
+              "score": "0.39",
+              "cells": [
+                "S-F22",
+                "0.39",
+                "合成评估反馈"
+              ],
+              "text": "S-F22\t0.39\t合成评估反馈"
+            }
+          ],
+          "verdictValue": "not_recorded",
+          "verdictText": "接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。",
+          "text": "样本结果与接受/拒绝判定\n\n只取搜索 state 中这条候选的逐样本记录与判定；不是正式 Proposal 验证结果。\n\n样本\t探索评分\t评估反馈\nS-F21\t0.34\t合成评估反馈\nS-F22\t0.39\t合成评估反馈\n\n接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。"
+        }
+      }
+    },
+    {
+      "name": "F09：浏览器发出的 candidate-read 带 monitor 标志并返回对应筛选后的证据",
+      "ok": true,
+      "detail": [
+        {
+          "candidateId": "c1",
+          "arm": "first",
+          "monitor": true,
+          "textLength": 11391,
+          "samples": 2,
+          "records": 1,
+          "error": []
+        },
+        {
+          "candidateId": "c1",
+          "arm": "second",
+          "monitor": true,
+          "textLength": 11392,
+          "samples": 2,
+          "records": 1,
+          "error": []
+        },
+        {
+          "candidateId": "seed",
+          "arm": "first",
+          "monitor": true,
+          "textLength": 11373,
+          "samples": 2,
+          "records": 1,
+          "error": []
+        }
+      ]
+    },
+    {
+      "name": "验收页面控制台无错误",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "observed": {
+    "syntheticData": true,
+    "realModel": false,
+    "realDshSession": false,
+    "realValidation": false,
+    "textCandidateOnly": true,
+    "checkedAt": "2026-12-19T16:16:14.843Z",
+    "initial": {
+      "treeCount": 4,
+      "selectedKey": ""
+    },
+    "firstCandidate": {
+      "selectedKey": "first:c1",
+      "summary": {
+        "basis": "candidate-text",
+        "files": "1",
+        "added": "3",
+        "deleted": "0",
+        "text": "中文改动摘要：候选文本有 1 处差异，新增 3 行、删除 0 行；对照位置 skills/diagnose/SKILL.md（修改，+3 / -0）。这是候选全文差异，不是已确认落盘的文件修改。"
+      },
+      "selection": {
+        "value": "parent",
+        "options": [
+          {
+            "value": "parent",
+            "text": "父候选 seed",
+            "disabled": false
+          },
+          {
+            "value": "initial",
+            "text": "初始版本 seed",
+            "disabled": false
+          }
+        ]
+      },
+      "evidence": {
+        "records": "1",
+        "rows": [
+          {
+            "id": "S-F21",
+            "score": "0.6",
+            "cells": [
+              "S-F21",
+              "0.6",
+              "合成评估反馈"
+            ],
+            "text": "S-F21\t0.6\t合成评估反馈"
+          },
+          {
+            "id": "S-F22",
+            "score": "0.55",
+            "cells": [
+              "S-F22",
+              "0.55",
+              "合成评估反馈"
+            ],
+            "text": "S-F22\t0.55\t合成评估反馈"
+          }
+        ],
+        "verdictValue": "not_recorded",
+        "verdictText": "接受/拒绝判定：记录没有写明，也没有原因；不能根据当前均分推断。"
+      },
+      "changesText": "候选 c1\narm first\n修改内容\n评估结果\n关联 Trace\n对比版本 \n父候选 seed\n初始版本 seed\n候选文本差异\n\n仅有候选文本片段，不能确认为文件实际修改；这里展示的是候选文本差异。\n\n中文改动摘要：候选文本有 1 处差异，新增 3 行、删除 0 行；对照位置 skills/diagnose/SKILL.md（修改，+3 / -0）。这是候选全文差异，不是已确认落盘的文件修改。\n\n 自动换行\n放大查看\n复制差异\nskills/diagnose/SKILL.md +3 −0\ndiff --git a/skills/diagnose/SKILL.md b/skills/diagnose/SKILL.md\n--- a/skills/diagnose/SKILL.md\n+++ b/skills/diagnose/SKILL.md\n@@ -138,3 +138,6 @@\n138\t138\t \t- 不要用 interrupt 的 grep 思路建 precision 的 quickly_check（category 形态不同）\n139\t139\t \t- **不要直接改本 skill / triage / reference 等会进诊断上下文的资产——改进动作先记录信号**：把观察交给 `python3 scripts/evolve_intake.py record …`；收尾不产 EV 卡、不跑实验。诊断中发现的流程改进（执行错/摩擦）走 `attribution`（执行错归因喂 component_tally），行为质量候选留给显式的 `/self-evolve` 分诊，**不混入本诊断 trace**。\n140\t140\t \t- 被打断 → `/resume-diagnosis`\n\t141\t+\t \n\t142\t+\t \n\t143\t+\t合成候选 -3：补充路由证据。\n查看完整原文",
+      "scrollY": 942
+    },
+    "initialComparison": {
+      "selection": {
+        "value": "initial",
+        "options": [
+          {
+            "value": "parent",
+            "text": "父候选 seed",
+            "disabled": false
+          },
+          {
+            "value": "initial",
+            "text": "初始版本 seed",
+            "disabled": false
+          }
+        ]
+      },
+      "summary": {
+        "basis": "candidate-text",
+        "files": "1",
+        "added": "3",
+        "deleted": "0",
+        "text": "中文改动摘要：候选文本有 1 处差异，新增 3 行、删除 0 行；对照位置 skills/diagnose/SKILL.md（修改，+3 / -0）。这是候选全文差异，不是已确认落盘的文件修改。"
+      }
+    },
+    "screenshot": {
+      "evidenceTop": 521,
+      "evidenceBottom": 679,
+      "scrollY": 1602,
+      "viewport": {
+        "width": 1440,
+        "height": 1200
+      }
+    },
+    "checkedAtEnd": "2026-12-19T16:16:23.488Z"
+  },
+  "uiLogs": [],
+  "candidateResponses": [
+    {
+      "at": "2026-12-19T16:16:21.336Z",
+      "request": {
+        "experimentId": "fm-lineage-run",
+        "candidateId": "c1",
+        "target": "skill",
+        "component": "diagnose.routing_hints",
+        "arm": "first",
+        "textDigest": "e4ed862fc0857c1eed3b9d3b9852a231455da8721233230e166cd08be4cbb82e",
+        "monitor": true
+      },
+      "ok": true,
+      "candidateId": "c1",
+      "arm": "first",
+      "textLength": 11391,
+      "diffsBasis": "candidate-text",
+      "parent": {
+        "available": true,
+        "files": 1,
+        "added": 3,
+        "deleted": 0,
+        "paths": [
+          "skills/diagnose/SKILL.md"
+        ]
+      },
+      "initial": {
+        "available": true,
+        "files": 1,
+        "added": 3,
+        "deleted": 0,
+        "paths": [
+          "skills/diagnose/SKILL.md"
+        ]
+      },
+      "evidence": {
+        "source": "search_state_candidates",
+        "recordCount": 1,
+        "samples": [
+          {
+            "sampleId": "S-F21",
+            "score": 0.6,
+            "feedback": "合成评估反馈"
+          },
+          {
+            "sampleId": "S-F22",
+            "score": 0.55,
+            "feedback": "合成评估反馈"
+          }
+        ],
+        "acceptance": {
+          "recorded": false,
+          "accepted": null,
+          "conflict": false,
+          "reason": "",
+          "reasonRecorded": false
+        }
+      },
+      "error": []
+    },
+    {
+      "at": "2026-12-19T16:16:22.668Z",
+      "request": {
+        "experimentId": "fm-lineage-run",
+        "candidateId": "c1",
+        "target": "skill",
+        "component": "diagnose.routing_hints",
+        "arm": "second",
+        "textDigest": "27357717c32a9c3950d26944dd45417bff489dd834f5b15043094bbbff49eb71",
+        "monitor": true
+      },
+      "ok": true,
+      "candidateId": "c1",
+      "arm": "second",
+      "textLength": 11392,
+      "diffsBasis": "candidate-text",
+      "parent": {
+        "available": true,
+        "files": 1,
+        "added": 1,
+        "deleted": 1,
+        "paths": [
+          "skills/diagnose/SKILL.md"
+        ]
+      },
+      "initial": {
+        "available": true,
+        "files": 1,
+        "added": 1,
+        "deleted": 1,
+        "paths": [
+          "skills/diagnose/SKILL.md"
+        ]
+      },
+      "evidence": {
+        "source": "search_state_candidates",
+        "recordCount": 1,
+        "samples": [
+          {
+            "sampleId": "S-F21",
+            "score": 0.5,
+            "feedback": "合成评估反馈"
+          },
+          {
+            "sampleId": "S-F22",
+            "score": 0.65,
+            "feedback": "合成评估反馈"
+          }
+        ],
+        "acceptance": {
+          "recorded": false,
+          "accepted": null,
+          "conflict": false,
+          "reason": "",
+          "reasonRecorded": false
+        }
+      },
+      "error": []
+    },
+    {
+      "at": "2026-12-19T16:16:22.965Z",
+      "request": {
+        "experimentId": "fm-lineage-run",
+        "candidateId": "seed",
+        "target": "skill",
+        "component": "diagnose.routing_hints",
+        "arm": "first",
+        "textDigest": "c7909a16e6cf9aa91ceaa75e328f7ca8caf416ce8f2bf3f2843b47681144b8b1",
+        "monitor": true
+      },
+      "ok": true,
+      "candidateId": "seed",
+      "arm": "first",
+      "textLength": 11373,
+      "diffsBasis": "candidate-text",
+      "parent": {
+        "available": false,
+        "files": 0,
+        "added": 0,
+        "deleted": 0,
+        "paths": []
+      },
+      "initial": {
+        "available": true,
+        "files": 0,
+        "added": 0,
+        "deleted": 0,
+        "paths": []
+      },
+      "evidence": {
+        "source": "search_state_candidates",
+        "recordCount": 1,
+        "samples": [
+          {
+            "sampleId": "S-F21",
+            "score": 0.34,
+            "feedback": "合成评估反馈"
+          },
+          {
+            "sampleId": "S-F22",
+            "score": 0.39,
+            "feedback": "合成评估反馈"
+          }
+        ],
+        "acceptance": {
+          "recorded": false,
+          "accepted": null,
+          "conflict": false,
+          "reason": "",
+          "reasonRecorded": false
+        }
+      },
+      "error": []
+    }
+  ]
+}
