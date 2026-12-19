@@ -2270,8 +2270,11 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any]) -> Dict[str, Any
         try:
             decisions_path.resolve().relative_to(checkout.resolve())
             from evolve.loops.decisions import DecisionLog
+            from evolve.records import RecordError
             row["decisionLog"] = DecisionLog(decisions_path).last(100)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecordError) as exc:
+            # 监视面板对仍在内核写入中的尾行单独容错；这里读取的摘要只供
+            # 运行列表使用，不能因为同一份决策日志尚未写完而让整次监视失败。
             row["decisionLogError"] = str(exc)
     manifest = _read_json(bundle / "manifest.json") or {}
     row["name"] = str(manifest.get("traceName") or row["prepId"])
@@ -2311,6 +2314,7 @@ def _read_decisions_cursor(path: Optional[Path]) -> Dict[str, Any]:
     """
     result: Dict[str, Any] = {
         "records": [], "next": 0, "incomplete": False, "skipped": 0, "error": None,
+        "lineHashes": {}, "token": "",
     }
     if path is None:
         return result
@@ -2331,8 +2335,12 @@ def _read_decisions_cursor(path: Optional[Path]) -> Dict[str, Any]:
     else:
         complete = lines
     last_seq = 0
+    line_hashes: Dict[int, str] = {}
     for index, line in enumerate(complete, start=1):
         last_seq = index
+        # The content hash at the consumed line binds a cursor to this log
+        # contents.  A same-length rewrite after rotation is still detected.
+        line_hashes[index] = hashlib.sha256(line.encode("utf-8")).hexdigest()[:16]
         stripped = line.strip()
         if not stripped:
             continue
@@ -2346,6 +2354,8 @@ def _read_decisions_cursor(path: Optional[Path]) -> Dict[str, Any]:
             continue
         result["records"].append({"seq": index, "record": record})
     result["next"] = last_seq
+    result["lineHashes"] = line_hashes
+    result["token"] = line_hashes.get(last_seq, "") if last_seq else ""
     return result
 
 
@@ -2640,6 +2650,7 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         decisions_path = base.parent.parent / decisions_path
     decisions = _read_decisions_cursor(decisions_path)
     cursor_raw = payload.get("cursor")
+    cursor_token = str(payload.get("cursorToken") or "")
     full = cursor_raw in (None, "")
     cursor = None
     reset = False
@@ -2652,6 +2663,14 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             reset = True
     if cursor is not None and cursor > decisions["next"]:
         # The log was archived, rotated or rebuilt: old cursor is meaningless.
+        full = True
+        reset = True
+        cursor = None
+    elif (cursor is not None and cursor > 0 and cursor_token
+          and decisions["lineHashes"].get(cursor) != cursor_token):
+        # Line count alone cannot tell rotation from append.  The caller also
+        # returns the content hash of the line it consumed; a mismatch means
+        # the cursor now points at different contents, so rebuild from zero.
         full = True
         reset = True
         cursor = None
@@ -2807,6 +2826,7 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         "events": events,
         "eventCount": len(all_entries),
         "nextCursor": str(decisions["next"]),
+        "cursorToken": decisions.get("token") or "",
         "cursorReset": reset,
         "full": bool(full),
         "warnings": [item for item in (decisions.get("error"),) if item],

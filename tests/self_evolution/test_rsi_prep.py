@@ -1474,11 +1474,14 @@ class PrepTest(unittest.TestCase):
         self.assertEqual(len(data["records"]), 2)
         self.assertTrue(data["incomplete"])
         self.assertEqual(data["next"], 2)
+        old_token = data["token"]
+        self.assertTrue(old_token)
         path.write_text(path.read_text(encoding="utf-8") + ',"kind":"control"}\n',
                         encoding="utf-8")
         data = prep._read_decisions_cursor(path)
         self.assertEqual(len(data["records"]), 3)
         self.assertEqual(data["next"], 3)
+        self.assertNotEqual(data["token"], old_token)
 
         generated = prep.action_generate(self.root, self.base, {"draft": self.draft()})
         self.assertTrue(generated["ok"], generated.get("errors"))
@@ -1489,6 +1492,59 @@ class PrepTest(unittest.TestCase):
                        "--state", str(state), "--root", str(self.root),
                        "--policy", str(self.root / generated["files"]["policy"]))
         self.assertEqual(init.returncode, 0, init.stderr)
+        before_rotation = prep.action_run_monitor(self.root, self.base, {
+            "prepId": "prep-gepa-test", "runId": "prep-gepa-test"})
+        self.assertTrue(before_rotation["ok"], before_rotation)
+        self.assertTrue(before_rotation["cursorToken"])
+        bundle = self.root / generated["dir"]
+        decisions_path = Path(json.loads(state.read_text(encoding="utf-8"))["decisions_path"])
+        line_count = int(before_rotation["nextCursor"])
+        self.assertGreater(line_count, 0)
+        # Rotation leaves the same line count, so a line-only cursor would
+        # silently miss the new log.  The content token must force a rebuild.
+        decisions_path.write_text(
+            "".join(json.dumps({"kind": "control", "at": f"2026-12-18T00:00:0{i}+00:00"}) + "\n"
+                    for i in range(line_count)), encoding="utf-8")
+        rotated = prep.action_run_monitor(self.root, self.base, {
+            "prepId": "prep-gepa-test", "runId": "prep-gepa-test",
+            "cursor": before_rotation["nextCursor"],
+            "cursorToken": before_rotation["cursorToken"]})
+        self.assertTrue(rotated["ok"], rotated)
+        self.assertTrue(rotated["cursorReset"])
+        self.assertTrue(rotated["full"])
+        self.assertEqual(len(rotated["events"]), line_count)
+        self.assertTrue(all(item["kind"] == "control" for item in rotated["events"]))
+        decisions_path.write_text(decisions_path.read_text(encoding="utf-8")
+                                  + '{"kind":"control","at":"2026-12-18T00:01:00+00:00"}\n',
+                                  encoding="utf-8")
+        appended = prep.action_run_monitor(self.root, self.base, {
+            "prepId": "prep-gepa-test", "runId": "prep-gepa-test",
+            "cursor": rotated["nextCursor"], "cursorToken": rotated["cursorToken"]})
+        self.assertTrue(appended["ok"], appended)
+        self.assertFalse(appended["cursorReset"])
+        self.assertEqual([item["seq"] for item in appended["events"]], [line_count + 1])
+        # A monitor poll may land while the append-only writer has written
+        # only part of the next line.  The run summary also reads this log;
+        # it must not turn the incomplete tail into a failed monitor poll.
+        partial_line = '{"kind":"control","at":"2026-12-18T00:02:00+00:00"'
+        decisions_path.write_text(decisions_path.read_text(encoding="utf-8")
+                                  + partial_line, encoding="utf-8")
+        incomplete = prep.action_run_monitor(self.root, self.base, {
+            "prepId": "prep-gepa-test", "runId": "prep-gepa-test",
+            "cursor": appended["nextCursor"], "cursorToken": appended["cursorToken"]})
+        self.assertTrue(incomplete["ok"], incomplete)
+        self.assertTrue(incomplete["incomplete"])
+        self.assertEqual(incomplete["events"], [])
+        self.assertEqual(incomplete["nextCursor"], appended["nextCursor"])
+        self.assertEqual(incomplete["cursorToken"], appended["cursorToken"])
+        decisions_path.write_text(decisions_path.read_text(encoding="utf-8")
+                                  + ',"kind":"done"}\n', encoding="utf-8")
+        completed = prep.action_run_monitor(self.root, self.base, {
+            "prepId": "prep-gepa-test", "runId": "prep-gepa-test",
+            "cursor": incomplete["nextCursor"], "cursorToken": incomplete["cursorToken"]})
+        self.assertTrue(completed["ok"], completed)
+        self.assertFalse(completed["incomplete"])
+        self.assertEqual([item["seq"] for item in completed["events"]], [line_count + 2])
         reset = prep.action_run_monitor(self.root, self.base, {
             "prepId": "prep-gepa-test", "runId": "prep-gepa-test", "cursor": "999999"})
         self.assertTrue(reset["ok"], reset)
