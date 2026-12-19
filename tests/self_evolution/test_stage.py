@@ -1,10 +1,12 @@
 """通用 stage runner：plan / run / report。"""
 
+import hashlib
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -12,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from evolve.policy import load_policy  # noqa: E402
+import evolve.stage_runner as stage_runner  # noqa: E402
 from evolve.stage_runner import StageError, judge, plan, report, run  # noqa: E402
 
 ADAPTER = ROOT / "scripts" / "agent_adapter.py"
@@ -115,8 +118,19 @@ class StageTest(unittest.TestCase):
             self.assertNotIn("expected", tasks["samples"][0])
             self.assertNotIn("path", tasks["samples"][0])
             self.assertEqual(len(tasks["samples"][0].get("digest", "")), 64)
-            judge_input = json.loads((out / "judge-input.json").read_text(encoding="utf-8"))
-            self.assertEqual(judge_input["1001"], {"resolution": "ok"})
+            self.assertFalse((out / "judge-input.json").exists())
+            from evolve.eval_boundary import sample_expected
+            self.assertEqual(sample_expected(tasks["evaluation_boundary"], tasks["samples"][0]["id"]),
+                             {"resolution": "ok"})
+
+    def test_changed_task_budget_cannot_reach_judge(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            tasks = plan(self._root(td), "regression", out, load_policy(None), limit=1)
+            tasks["budget"]["max_pairs"] = 0
+            (out / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+            with self.assertRaisesRegex(StageError, "E_EVAL_INTEGRITY"):
+                judge(out)
 
     def test_test_stage_selects_four(self):
         with tempfile.TemporaryDirectory() as td:
@@ -153,13 +167,25 @@ class StageTest(unittest.TestCase):
             out = Path(td) / "out"
             policy = load_policy(None)
             policy["samples"]["field_eval"] = 4
-            plan(root, "test", out, policy)
-            tasks = json.loads((out / "tasks.json").read_text(encoding="utf-8"))
-            tasks["candidate_id"] = "C-TEST"
-            tasks["candidate"] = {"candidate_id": "C-TEST"}
-            (out / "tasks.json").write_text(json.dumps(tasks), encoding="utf-8")
+            patch = "diff --git a/skills/diagnose/SKILL.md b/skills/diagnose/SKILL.md\n"
+            candidate = Path(td) / "candidate.json"
+            candidate.write_text(json.dumps({
+                "candidate_id": "C-TEST", "target_kind": "skill",
+                "target_component": "diagnose.verification_checklist",
+                "region": "diagnose.verification_checklist",
+                "base_rev": "a" * 40, "git_patch": patch,
+                "patch_sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(),
+            }), encoding="utf-8")
+
+            def workspace(_root, _candidate, path):
+                Path(path).mkdir(parents=True, exist_ok=True)
+                return {"workspace": str(path)}
+
+            with mock.patch.object(stage_runner, "_field_accept", return_value=True), \
+                    mock.patch.object(stage_runner, "create_workspace", side_effect=workspace):
+                plan(root, "test", out, policy, candidate_path=candidate)
             field = root / ".s2-replay" / "evolve"
-            field.mkdir(parents=True)
+            field.mkdir(parents=True, exist_ok=True)
             (field / "conclusions.jsonl").write_text(
                 json.dumps({"pool": "pilot", "decision": "accept",
                             "versions": {"candidate": "C-TEST"}}) + "\n",

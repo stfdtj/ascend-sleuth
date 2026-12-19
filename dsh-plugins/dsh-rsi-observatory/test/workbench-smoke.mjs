@@ -238,6 +238,15 @@ function findInput(tree, predicate) {
   return found
 }
 
+function findDetails(tree, text) {
+  let found = null
+  walk(tree, (node) => {
+    if (found || !node.$$el || node.type !== 'details') return
+    if (textOf(node).indexOf(text) >= 0) found = node
+  })
+  return found
+}
+
 function findAllInputs(tree, predicate) {
   const found = []
   walk(tree, (node) => {
@@ -347,7 +356,7 @@ async function main() {
   for (const label of ['实验', '实验监控', '提案与交付', '分析', '资源']) {
     check(textOf(tree).indexOf(label) >= 0, '顶部有 ' + label)
   }
-  check(textOf(tree).indexOf('新建探索实验') >= 0, '实验首页有新建探索入口')
+  check(textOf(tree).indexOf('开始优化') >= 0, '实验首页有自主优化入口')
   check(textOf(tree).indexOf('实验监控') >= 0, '实验首页有独立监控入口')
   const monitorTab = findButton(tree, '实验监控')
   check(click(monitorTab), '切到实验监控')
@@ -362,6 +371,10 @@ async function main() {
   tree = await draw()
   let exploreNav = findButton(tree, '新建与探索')
   check(click(exploreNav), '切到新建与探索')
+  tree = await draw()
+  const customTab = findButton(tree, '自定义实验')
+  check(Boolean(customTab), '新建与探索有自定义实验入口')
+  if (customTab) click(customTab)
   tree = await draw()
 
   section('探索实验：首次加载后直接生成')
@@ -412,20 +425,6 @@ async function main() {
     check(draft.seed && draft.seed.text === '首次加载后的初始正文',
       '生成请求带初始正文')
   }
-
-  section('探索实验：执行包与配置')
-  let packagesTab = findButton(tree, '执行包')
-  check(click(packagesTab), '切到执行包')
-  tree = await draw()
-  check(textOf(tree).indexOf(testPrep.traceName) >= 0, '执行包列表显示可读 Trace 短名')
-  check(textOf(tree).indexOf('恢复') >= 0, '执行包有恢复入口')
-  let configTab = findButton(tree, '配置管理')
-  check(click(configTab), '切到配置管理')
-  tree = await draw()
-  check(textOf(tree).indexOf('全局配置') >= 0, '配置管理区分全局配置')
-  check(textOf(tree).indexOf('本次实验配置') < 0, '配置管理仅保留全局配置')
-  check(textOf(tree).indexOf('evolution') >= 0 || textOf(tree).indexOf('schema') >= 0,
-    '配置字段来自真实 YAML')
 
   section('归因分析')
   let attributionTab = findButton(tree, 'Trace 归因')
@@ -656,6 +655,25 @@ async function main() {
   check(textOf(tree).indexOf('样本') >= 0, '资源管理列出样本')
   check(textOf(tree).indexOf('算法') >= 0, '资源管理列出算法')
   check(textOf(tree).indexOf('本地执行包') >= 0, '资源管理列出执行包')
+  check(textOf(tree).indexOf(testPrep.traceName) >= 0, '执行包列表显示可读 Trace 短名')
+  check(textOf(tree).indexOf('恢复') >= 0, '执行包有恢复入口')
+  check(textOf(tree).indexOf('新指标校准与申请') >= 0, '资源页提供新指标校准与申请')
+  const settingsDetails = findDetails(tree, '全局设置')
+  check(Boolean(settingsDetails), '资源页有全局设置')
+  if (settingsDetails && typeof settingsDetails.props.onToggle === 'function') {
+    settingsDetails.props.onToggle({ currentTarget: { open: true } })
+    tree = await draw()
+  }
+  check(textOf(tree).indexOf('全局配置') >= 0, '全局配置位于资源页')
+  check(textOf(tree).indexOf('本次实验配置') < 0, '全局设置只保留全局配置')
+  check(textOf(tree).indexOf('evolution') >= 0 || textOf(tree).indexOf('schema') >= 0,
+    '配置字段来自真实 YAML')
+
+  section('分析')
+  const analysisTab = findButton(tree, '分析')
+  check(click(analysisTab), '切到分析')
+  tree = await draw()
+  check(textOf(tree).indexOf('实验报告与文件收益关联') >= 0, '分析页列出实验报告与文件收益关联')
 
   process.stdout.write('\n' + String(passed) + ' passed, ' + String(failures.length) + ' failed\n')
   if (failures.length) {

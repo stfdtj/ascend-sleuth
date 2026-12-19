@@ -1,0 +1,54 @@
+"""搜索报告：只从已记录结果派生事实，按版本展示收益与文件变化。"""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from evolve.search_report import render, summarize  # noqa: E402
+
+
+class SearchReportTest(unittest.TestCase):
+    def _result(self):
+        return {
+            "experiment": "EX-1", "target": "skill", "component": "diagnose.routing_hints",
+            "stop_reason": "complete",
+            "arms": [{
+                "arm": "gepa", "loop": "gepa", "stop_reason": "complete",
+                "best_id": "c1", "best_score": 1.0, "search_samples": ["S-1"],
+                "candidates": [
+                    {"id": "seed", "scores": {"S-1": 0.0}, "files": {"a.md": "old"}},
+                    {"id": "c1", "parent": "seed", "scores": {"S-1": 1.0},
+                     "files": {"a.md": "new"}},
+                ],
+            }],
+        }
+
+    def _rows(self, arm):
+        return [
+            {"candidate_id": "seed", "scores": {"S-1": 0.0}, "parent": None,
+             "files": ["a.md"], "text_digest": "seed-digest"},
+            {"candidate_id": "c1", "scores": {"S-1": 1.0}, "parent": "seed",
+             "files": ["a.md"], "text_digest": "c1-digest",
+             "decision": {"accepted": False}},
+        ]
+
+    def test_summarizes_version_level_change_and_file_diff(self):
+        facts = summarize(self._result(), self._rows, "路由实验", "E-1")
+        arm = facts["arms"][0]
+        self.assertEqual(arm["delta"], 1.0)
+        self.assertEqual(arm["up"], ["S-1"])
+        self.assertEqual(arm["down"], [])
+        self.assertEqual(arm["changes"][0]["files"], ["a.md"])
+        self.assertEqual(arm["changes"][0]["delta"], 1.0)
+        self.assertEqual(arm["rejected"], ["c1"])
+        text = render(facts)
+        self.assertIn("# 实验结果 · 路由实验", text)
+        self.assertIn("不能据此归因到某个文件", text)
+        self.assertIn("未记录", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

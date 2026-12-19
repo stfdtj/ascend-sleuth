@@ -9,7 +9,7 @@ from ..pilot import (PilotError, checkpoint as pilot_checkpoint,
                      collect as pilot_collect, decide as pilot_decide,
                      prepare as pilot_prepare)
 from ..policy import PolicyError
-from .common import policy_for
+from .common import evolve_base, policy_for
 
 
 def cmd_pilot_prepare(args: argparse.Namespace) -> int:
@@ -17,7 +17,8 @@ def cmd_pilot_prepare(args: argparse.Namespace) -> int:
         result = pilot_prepare(Path(args.root), Path(args.candidate), args.samples,
                                Path(args.output), policy=policy_for(args),
                                baseline_traces=(Path(args.baseline_traces)
-                                                if args.baseline_traces else None))
+                                                if args.baseline_traces else None),
+                               base=evolve_base(args))
     except (OSError, ValueError, PilotError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -38,7 +38,7 @@ const PREP_ACTIONS = new Set([
   'bootstrap', 'read', 'validate', 'save', 'seed-files', 'seed-slice',
   'mount', 'explore-state',
   'effective', 'materials', 'protocol', 'generate', 'preps', 'prep-load',
-  'runs', 'run-monitor', 'run-start', 'run-control', 'run-session', 'run-session-bind',
+  'report-history', 'metric-review', 'runs', 'run-monitor', 'run-start', 'run-control', 'run-session', 'run-session-bind',
   'candidate-read', 'candidate-fork', 'candidate-proposal', 'proposal-candidate', 'validation-save', 'validation-task',
   'validation-read', 'judge-preview', 'validation-finalize',
 ])
@@ -48,7 +48,7 @@ const READ_PREP_ACTIONS = new Set([
   'bootstrap', 'preps', 'validation-packages', 'validation-package-load', 'prep-load',
   'traces', 'attributions', 'proposal-tasks', 'proposal-refs',
   'effective', 'seed-files', 'read', 'config-render', 'validate',
-  'materials', 'protocol', 'scenario-files', 'runs', 'run-monitor',
+  'materials', 'protocol', 'scenario-files', 'runs', 'run-monitor', 'report-history',
   'candidate-read', 'proposal-candidate', 'proposal-compare', 'validation-read',
   'judge-preview',
   'proposal-prs', 'proposal-pr-defaults', 'proposal-pr-preview',
@@ -484,10 +484,10 @@ export function apply(ctx, config) {
     }
   }
 
-  async function startRunSession(paneSessionId, body) {
+  async function startRunSession(paneSessionId, body, planning = false) {
     const prepId = body && typeof body.prepId === 'string' ? body.prepId : ''
     const instruction = body && typeof body.instruction === 'string' ? body.instruction : ''
-    if (!ID_RE.test(prepId)) throw codedError('E_ARGS', '实验标识形状不对')
+    if (!planning && !ID_RE.test(prepId)) throw codedError('E_ARGS', '实验标识形状不对')
     if (!instruction.trim() || instruction.length > 200000) {
       throw codedError('E_ARGS', '实验指令为空或超过 200000 个字符')
     }
@@ -502,6 +502,7 @@ export function apply(ctx, config) {
     if (!agentSessionId && resume) {
       throw codedError('E_ARGS', '恢复会话操作需要提供已有 sessionId')
     }
+    if (planning && (resume || agentSessionId)) throw codedError('E_ARGS', '自主优化需要新会话')
     const canCreate = Boolean(controller && typeof controller.create === 'function')
     const canPrompt = Boolean(controller && typeof controller.prompt === 'function')
     if ((!agentSessionId && !canCreate) || (resume !== 'bind' && !canPrompt)) {
@@ -540,7 +541,9 @@ export function apply(ctx, config) {
           requestId: randomUUID(),
           sessionId: agentSessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: instruction }],
+          content: [{ type: 'text', text: planning
+            ? instruction + '\n登记时 agentSessionId 使用 ' + JSON.stringify(agentSessionId)
+            : instruction }],
         }, new AbortController().signal)
       } catch (error) {
         throw codedError('E_SESSION_PROMPT',
@@ -549,6 +552,7 @@ export function apply(ctx, config) {
           { sessionId: agentSessionId, stage: 'prompt' })
       }
     }
+    if (planning) return { ok: true, sessionId: agentSessionId }
     let bound
     try {
       bound = await runPrep(paneSessionId, 'run-session-bind', { prepId, agentSessionId })
@@ -573,6 +577,7 @@ export function apply(ctx, config) {
     const action = payload && typeof payload.action === 'string' ? payload.action : ''
     const body = payload && payload.payload && typeof payload.payload === 'object'
       ? payload.payload : {}
+    if (action === 'design-session') return startRunSession(sessionId, body, true)
     if (action === 'run-session') {
       return startRunSession(sessionId, body)
     }

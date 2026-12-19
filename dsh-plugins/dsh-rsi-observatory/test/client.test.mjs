@@ -322,11 +322,11 @@ test('模块形态与三个注册面', () => {
   dispose()
 })
 
-test('一级入口按实验、实验监控、提案、分析和资源组织', () => {
+test('一级入口按实验、实验监控、分析、提案和资源组织', () => {
   const { plugin } = loadPlugin()
   const labels = plugin.__test.TABS.map((item) => item.label)
   assert.equal(JSON.stringify(labels),
-    JSON.stringify(['实验', '实验监控', '提案与交付', '分析', '资源']))
+    JSON.stringify(['实验', '实验监控', '分析', '提案与交付', '资源']))
   const text = visibleTextOf(panel('Page', { sessionId: '' }))
   for (const label of labels) assert.ok(text.includes(label), label)
   assert.ok(!text.includes('开始页'))
@@ -509,15 +509,20 @@ test('实验监控展示候选树、缺失指标与候选正文', async () => {
   assert.ok(text.includes('c1'))
   assert.ok(text.includes('评估完成：c1 · 样本 s1 · 评分 0.75'))
   assert.ok(text.includes('未记录'))
-  const candidate = findRuntimeButton(tree, 'c1')
+  const candidate = findRuntimeInput(tree,node=>node.props['aria-label']==='候选')
   assert.ok(candidate)
-  candidate.props.onClick()
+  candidate.props.onChange({target:{value:'gepa:c1'}})
+  tree = await runtime.render(plugin.__test.MonitorPanel, {
+    sessionId: 's-1', prep, runs: [{ prepId: 'EX-1', name: 'EX-1' }], initialRun: 'EX-1',
+  }, 5)
+  assert.ok(!calls.some(call=>call.action==='candidate-read'))
+  findRuntimeButton(tree,'查看修改').props.onClick()
   tree = await runtime.render(plugin.__test.MonitorPanel, {
     sessionId: 's-1', prep, runs: [{ prepId: 'EX-1', name: 'EX-1' }], initialRun: 'EX-1',
   }, 5)
   assert.ok(calls.some((call) => call.action === 'candidate-read'
     && call.payload.candidateId === 'c1' && call.payload.arm === 'gepa'))
-  assert.ok(runtimeText(tree).includes('候选正文'))
+  assert.ok(runtimeText(tree).includes('修改内容'))
 })
 
 test('一键启动在保存会话关联失败后可以只修复关联', async () => {
@@ -553,6 +558,7 @@ test('一键启动在保存会话关联失败后可以只修复关联', async ()
   const props = { boot: BOOT, prep, preps: [], list: { searches: [] },
     source: { root: '/repo', base: '/repo/.s2-replay/evolve' },
     onOpenMonitor: function (id) { monitorOpened.push(id) } }
+  props.initialView = 'new'
   let tree = await runtime.render(plugin.__test.ExplorePanel, props, 4)
   toggleRuntimeCheckbox(findRuntimeInput(tree,
     (node) => node.props['aria-label'] === '选择修改范围 diagnose.routing_hints'))
@@ -718,6 +724,7 @@ test('首次异步加载配置后保留默认配方，直接生成会带上算�
     return { ok: true }
   }
   const props = { boot: null, prep, preps: [], list: { searches: [] }, source: { root: '/repo', base: '/repo/.s2-replay/evolve' } }
+  props.initialView = 'new'
   await runtime.render(plugin.__test.ExplorePanel, props, 2)
   let tree = await runtime.render(plugin.__test.ExplorePanel, Object.assign({}, props, { boot }), 3)
   toggleRuntimeCheckbox(findRuntimeInput(tree,
@@ -778,6 +785,7 @@ test('半自动一键生成执行包、建立状态并提交会话指令', async
   }
   const props = { boot: BOOT, prep, preps: [], list: { searches: [] },
     source: { root: '/repo', base: '/repo/.s2-replay/evolve' } }
+  props.initialView = 'new'
   let tree = await runtime.render(plugin.__test.ExplorePanel, props, 4)
   toggleRuntimeCheckbox(findRuntimeInput(tree,
     (node) => node.props['aria-label'] === '选择修改范围 diagnose.routing_hints'))
@@ -1041,9 +1049,18 @@ test('从资源管理恢复验证包时保留模型、环境、重复次数与�
   assert.equal(values['验收说明'], 'my-policy')
 })
 
-test('探索实验首屏保留配置能力并说明 Trace 短名', () => {
+test('默认自主优化，手动配置和历史记录分开', () => {
   const text = visibleTextOf(panel('ExplorePanel', {
-    boot: BOOT, prep: async () => ({}), preps: [], list: { searches: [] }, source: {},
+    boot: BOOT, prep: async () => ({}), list: { searches: [] }, source: {},
+  }))
+  for (const label of ['自主优化','自定义实验','实验记录']) assert.ok(text.includes(label))
+  assert.ok(!text.includes('高级算法设置'))
+  assert.ok(!text.includes('最近产出的 Trace'))
+})
+
+test('自定义实验保留单次配置能力', () => {
+  const text = visibleTextOf(panel('ExplorePanel', {
+    initialView: 'new', boot: BOOT, prep: async () => ({}), preps: [], list: { searches: [] }, source: {},
   }))
   assert.ok(text.includes('新建探索实验'))
   assert.ok(text.includes('优化对象'))
@@ -1053,9 +1070,7 @@ test('探索实验首屏保留配置能力并说明 Trace 短名', () => {
   assert.ok(text.includes('05 运行预算'))
   assert.ok(text.includes('高级算法设置'))
   assert.ok(text.includes('其他操作'))
-  assert.ok(text.includes('最近产出的 Trace'))
-  assert.ok(text.includes('短名'))
-  assert.ok(text.includes('唯一 ID'))
+  assert.ok(!text.includes('最近产出的 Trace'))
   assert.ok(text.includes('开始实验'))
 })
 
@@ -1734,6 +1749,7 @@ test('归因建议带入来源、目标和初始版本，不把 Trace 当评估�
   })
   const calls = []
   const explore = await runtime.render(loaded.plugin.__test.ExplorePanel, {
+    initialView: 'new',
     boot: BOOT, prep: async (action, payload) => {
       calls.push({ action, payload })
       if (action === 'explore-state') {
@@ -1769,6 +1785,7 @@ test('归因建议带入来源、目标和初始版本，不把 Trace 当评估�
   assert.ok(!calls.some((call) => call.action === 'seed-slice'))
   findRuntimeButton(explore, '生成执行包').props.onClick()
   const generated = await runtime.render(loaded.plugin.__test.ExplorePanel, {
+    initialView: 'new',
     boot: BOOT, prep: async (action, payload) => {
       calls.push({ action, payload })
       if (action === 'explore-state') {
@@ -2015,6 +2032,7 @@ test('归因建议的初始版本可留空由固定基线建立，不自动套�
   }
   const calls = []
   const tree = await runtime.render(plugin.__test.ExplorePanel, {
+    initialView: 'new',
     boot, prep: async (action, payload) => {
       calls.push({ action, payload })
       if (action === 'explore-state') {
@@ -2345,6 +2363,7 @@ test('最长运行时间按分钟小时换算，空值不产生上限', async ()
   const runtime = makeStatefulRuntime()
   const { plugin: hooked } = loadPlugin({}, runtime.React)
   const tree = await runtime.render(hooked.__test.ExplorePanel, {
+    initialView: 'new',
     boot: BOOT, preps: [], list: { searches: [] },
     prep: async () => ({ ok: true, seedFiles: [], effective: { ok: true, params: {}, budget: {} } }),
   }, 4)
@@ -2372,6 +2391,7 @@ test('探索实验按资产类别跨类别选择，算法与配方分层', async
       ? { ok: true, seedFiles: [], effective: { ok: true, params: { population: 4 }, budget: {} } }
       : { ok: true },
   }
+  props.initialView = 'new'
   let tree = await runtime.render(plugin.__test.ExplorePanel, props, 4)
   assert.ok(!runtimeText(tree).includes('Analyzers'))
   assert.ok(runtimeText(tree).includes('工具脚本、分析器与数据处理逻辑'))

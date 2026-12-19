@@ -18,6 +18,7 @@ from .store import RSIStore, sha256_text
 from .proposal_engine import (Proposal, ProposalArchive,
                               proposal_candidate, materialize_proposal)
 from .errors import EvolveError
+from . import eval_boundary
 
 
 class FlowError(EvolveError, ValueError):
@@ -49,9 +50,16 @@ def run_proposal(root: Path, proposal: Proposal, samples: List[str], output: Pat
                           baseline_traces=baseline_traces)
     if validation_config is not None:
         tasks["validation"] = validation_config
-        (output / "tasks.json").write_text(json.dumps(tasks, ensure_ascii=False, indent=2), encoding="utf-8")
     tasks["proposal"] = {"id": proposal.id, "base_rev": candidate["base_rev"],
                          "patch_sha256": candidate["patch_sha256"]}
+    boundary = None
+    if not dry_run:
+        boundary = _freeze_validation_boundary(root, archive.path.parent, proposal,
+                                               candidate, tasks, samples, policy,
+                                               validation_config)
+        tasks["evaluation_boundary"] = boundary
+    (output / "tasks.json").write_text(json.dumps(tasks, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
     if dry_run:
         return {"dry_run": True, "candidate": candidate, "tasks": tasks,
                 "workspace": tasks.get("workspace"), "output": str(output)}
@@ -72,9 +80,13 @@ def run_proposal(root: Path, proposal: Proposal, samples: List[str], output: Pat
     if (git(baseline_root, "rev-parse", "HEAD").decode().strip() != candidate["base_rev"]
             or git(baseline_root, "status", "--porcelain")):
         raise FlowError("runner changed the fixed baseline")
+    if boundary is not None:
+        _ensure_boundary(boundary)
     reject_fallback(tasks)
     judge_data = load_judge(judge, tasks)
     collected = pilot_collect(output, judge=judge)
+    if boundary is not None:
+        _ensure_boundary(boundary)
     result = pilot_decide(output, judge, policy, reuse_index=reuse_index,
                           proposal=proposal.id, card=card, exploratory=exploratory)
     decision = (result.get("conclusion") or {}).get("decision") or "unknown"
@@ -89,7 +101,7 @@ def run_proposal(root: Path, proposal: Proposal, samples: List[str], output: Pat
     experiment = _experiment_record(proposal, tasks, judge, decision,
                                     result.get("conclusion") or {}, collected,
                                     exploratory=exploratory, card=card,
-                                    provenance=provenance)
+                                    provenance=provenance, boundary=boundary)
     experiment["validation"] = {"input": validation_config, "budget": tasks.get("budget"),
         "sample_digests": {str(row["short_id"]): row.get("digest") for row in tasks["samples"]}}
     event = RSIStore(archive.path.parent).record_experiment(
@@ -212,11 +224,51 @@ def _sample_context(tasks: Dict[str, Any]) -> List[Dict[str, Any]]:
     return context
 
 
+def _freeze_validation_boundary(root: Path, base: Path, proposal: Proposal,
+                                candidate: Dict[str, Any], tasks: Dict[str, Any],
+                                samples: List[str], policy: Dict[str, Any],
+                                validation_config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """冻结一次正式验证的评分器、样本与判定条件，供执行和交付前复核。"""
+    definition = {
+        "proposalRef": {"id": proposal.id,
+                        "base_rev": proposal.artifact.get("base_rev"),
+                        "patch_sha256": proposal.artifact.get("sha256")},
+        "target": proposal.target,
+        "component": proposal.component,
+        "candidateId": candidate.get("candidate_id"),
+        "scoring": dict(SCORING),
+        "metrics": list(VALIDATION_METRICS),
+        "policyHash": sha256_text(json.dumps(policy, sort_keys=True, ensure_ascii=False)),
+        "policy": policy,
+        "budget": tasks.get("budget"),
+        "stopRules": tasks.get("stop_rules"),
+        "validation": validation_config,
+        "experimental": False,
+    }
+    return eval_boundary.create(
+        root, base, kind="validation",
+        subjects=[{"kind": "proposal", "id": proposal.id,
+                   "base_rev": proposal.artifact.get("base_rev"),
+                   "patch_sha256": proposal.artifact.get("sha256")}],
+        definition=definition, sample_files=[str(Path(item)) for item in samples],
+        sealed_purposes=eval_boundary.SEALED_PURPOSES)
+
+
+def _ensure_boundary(boundary: Optional[Dict[str, Any]]) -> None:
+    if boundary is None:
+        return
+    try:
+        eval_boundary.ensure(boundary)
+    except eval_boundary.BoundaryError as exc:
+        raise FlowError(str(exc)) from exc
+
+
 def _experiment_record(proposal: Proposal, tasks: Dict[str, Any], judge: Path,
                        decision: str, conclusion: Dict[str, Any],
                        collected: Dict[str, Any], *, exploratory: bool = False,
                        card: Optional[str] = None,
-                       provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                       provenance: Optional[Dict[str, Any]] = None,
+                       boundary: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     data = json.loads(Path(judge).read_text(encoding="utf-8"))
     samples = [str(row.get("short_id") or row.get("id")) for row in tasks.get("samples") or []]
     baseline = _side_scores(data, "baseline", samples)
@@ -263,6 +315,9 @@ def _experiment_record(proposal: Proposal, tasks: Dict[str, Any], judge: Path,
         raise FlowError(f"experiment record invalid: {exc}") from exc
     if proposal.artifact.get("sha256"):
         validated.pop("proposal_snapshot", None)
+    if boundary is not None:
+        validated["evaluation_boundary"] = eval_boundary.summary(
+            boundary, verify=True)
     return _attach_provenance(validated, proposal, provenance)
 
 

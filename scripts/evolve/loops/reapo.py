@@ -208,7 +208,8 @@ class ReapoLoop:
         if (previous is not None and self.settings["rollback_policy"] == "on_regression"
                 and mean < self._score(previous)):
             self.active = previous.id
-            self._record("rollback", previous, reason="training_score_regressed")
+            self._record("rollback", previous, reason="training_score_regressed",
+                         from_candidate=current.id)
             self.observation["restored"] = previous.id
 
     def _failures(self, current: Snapshot) -> list[dict]:
@@ -285,7 +286,8 @@ class ReapoLoop:
             ancestor = self._snapshot(ancestor_id)
             if ancestor.id == candidate_id and self._score(ancestor) is not None:
                 self.active = ancestor.id
-                self._record("rollback", ancestor, reason="optimizer_rollback")
+                self._record("rollback", ancestor, reason="optimizer_rollback",
+                             from_candidate=current.id)
                 return ancestor.id
             ancestor_id = ancestor.parent
         raise LoopError("rollback requires an evaluated ancestor of the active checkpoint")
@@ -298,6 +300,8 @@ class ReapoLoop:
     def result(self) -> dict:
         best = self._best()
         return {
+            "search_samples": list(self.samples),
+            "rollback_policy": self.settings["rollback_policy"],
             "loop": self.id, "initial_score": self._score(self.candidates[0]),
             "best_id": best.id if best else None, "best_skill": best.text if best else None,
             "best_score": self._score(best) if best else None, "active_id": self.active,

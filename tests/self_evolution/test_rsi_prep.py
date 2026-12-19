@@ -305,6 +305,91 @@ class PrepTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "objective.primary"):
             prep.action_protocol(self.root, self.base, {"draft": self.draft()})
 
+    def test_design_start_rejects_unavailable_scope_and_regression(self):
+        with self.assertRaisesRegex(prep.PrepError, "Wild Mode"):
+            prep.action_design_start(self.root, self.base, {"wildMode": True})
+        with self.assertRaisesRegex(prep.PrepError, "不可用于自主探索"):
+            prep.action_design_start(self.root, self.base, {"draft": {
+                "goal": "定位异常", "samples": {"eval": ["S-1"]}}})
+        self.assertFalse((self.base / "workspace" / "prep").exists())
+
+    def test_workbench_rejects_changed_policy_and_sample(self):
+        result = prep.action_generate(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(result["ok"], result.get("errors"))
+        policy = self.root / result["files"]["policy"]
+        original = policy.read_bytes()
+        policy.write_bytes(original + b"# changed\\n")
+        payload = {"prepId": result["id"], "mode": "assisted"}
+        denied = prep.action_run_start(self.root, self.base, payload)
+        self.assertIn("E_INPUT_DRIFT", str(denied.get("errors")))
+        policy.write_bytes(original)
+        started = prep.action_run_start(self.root, self.base, payload)
+        self.assertTrue(started["ok"], started.get("errors"))
+        sample = self.root / "eval" / "samples" / "S-1.yaml"
+        sample.write_text(SAMPLE.replace("路由命中测试样本", "新样本"), encoding="utf-8")
+        next_action = run_cli("experiment", "arms", "next", "--state", started["run"]["state"])
+        self.assertNotEqual(next_action.returncode, 0)
+        self.assertIn("E_INPUT_DRIFT", next_action.stderr)
+
+    def test_report_history_lists_and_reads_verified_report(self):
+        from evolve import eval_boundary
+        boundary = eval_boundary.create(
+            self.root, self.base, kind="search", experiment_id="EX-report",
+            definition={"target": "skill", "component": "diagnose.routing_hints"})
+        folder = self.base / "workspace" / "prep" / "auto-report"
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({
+            "event_id": "E-1", "experiment_id": "EX-report"}), encoding="utf-8")
+        facts = {
+            "schema": 1, "experiment": "EX-report", "eventId": "E-1", "title": "路由实验",
+            "target": "skill", "component": "diagnose.routing_hints", "stop": "complete",
+            "generatedAt": "2026-01-01T00:00:00+00:00", "boundaryId": boundary["id"],
+            "policyHash": "policy", "usage": {"values": {}, "missing": []},
+            "arms": [{
+                "name": "gepa", "loop": "gepa", "stop": "complete", "versions": 2,
+                "complete": 2, "best": "c1", "score": 1.0, "delta": 0.5,
+                "up": ["S-1"], "down": [], "rejected": [],
+                "changes": [{"id": "c1", "parent": "seed", "files": ["skills/diagnose/SKILL.md"],
+                             "delta": 0.5}],
+            }],
+        }
+        (folder / "report.generated.json").write_text(
+            json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+        listed = prep.action_report_history(self.root, self.base, {"includeChanges": True})
+        self.assertTrue(listed["ok"], listed)
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(listed["items"][0]["prepId"], "auto-report")
+        self.assertIn("skills/diagnose/SKILL.md", listed["items"][0]["files"])
+        selected = prep.action_report_history(self.root, self.base, {"prepId": "auto-report"})
+        self.assertTrue(selected["ok"], selected)
+        self.assertIn("# 实验结果", selected["report"])
+        self.assertTrue(selected["path"].endswith("report.generated.md"))
+        eval_boundary.invalidate(boundary, code="E_EVAL_INTEGRITY", message="changed")
+        with self.assertRaises(prep.PrepError):
+            prep.action_report_history(self.root, self.base, {"prepId": "auto-report"})
+
+    def test_metric_review_uses_existing_calibration_and_requires_confirmed_digest(self):
+        labels = {"scores": [{"id": "A", "score": 0}, {"id": "B", "score": 1},
+                             {"id": "C", "score": 1}]}
+        computed = prep.action_metric_review(self.root, self.base, {
+            "name": "new_metric", "version": "v1", "human": labels, "judge": labels})
+        review = computed["review"]
+        self.assertTrue(review["passed"])
+        self.assertEqual(review["n"], 3)
+        self.assertEqual(review["agreement"], 1.0)
+        self.assertEqual(review["status"], "exploration")
+        self.assertFalse((self.base / "workspace" / "metric-reviews").exists())
+        with self.assertRaisesRegex(prep.PrepError, "证据已变化"):
+            prep.action_metric_review(self.root, self.base, {
+                "name": "new_metric", "version": "v1", "human": labels, "judge": labels,
+                "approve": True, "digest": "stale"})
+        approved = prep.action_metric_review(self.root, self.base, {
+            "name": "new_metric", "version": "v1", "human": labels, "judge": labels,
+            "approve": True, "digest": review["digest"]})
+        self.assertEqual(approved["review"]["status"], "review_requested")
+        saved = self.base / "workspace" / "metric-reviews" / (review["digest"] + ".json")
+        self.assertTrue(saved.is_file())
+
     def test_generate_bundle_and_spec(self):
         data = prep.action_generate(self.root, self.base, {"draft": self.draft()})
         self.assertTrue(data["ok"], data.get("errors"))

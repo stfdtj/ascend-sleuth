@@ -1093,8 +1093,17 @@ def trust_summary(data: Dict[str, Any], proposal_override: Optional[Dict[str, An
     missing = missing_of(data)
     if missing:
         warnings.append("记录自报未记录项：" + "、".join(missing))
+    boundary = (dict_of(data.get("evaluation_boundary"))
+                or dict_of(dict_of(data.get("experiment")).get("evaluation_boundary")))
+    if boundary and boundary.get("trusted") is False:
+        problems = boundary.get("problems") or []
+        detail = "、".join(str(item.get("code") or item.get("message") or item)
+                           for item in problems[:3] if isinstance(item, dict))
+        warnings.append("评估边界不可信" + ("（" + detail + "）" if detail else "")
+                        + "：本次结果不能用于交付。")
     states = [entry["state"] for entry in items]
-    level = "low" if "missing" in states else ("medium" if "partial" in states or warnings else "high")
+    level = ("low" if "missing" in states or (boundary and boundary.get("trusted") is False)
+             else ("medium" if "partial" in states or warnings else "high"))
     return {"level": level, "items": items, "warnings": warnings}
 
 

@@ -152,6 +152,20 @@ def _require_native_delivery(root, payload):
                             if label else "目标平台不支持原生 PR 创建；请改用 Agent 交付任务。")
 
 
+def _require_trusted_delivery(base, proposals):
+    """任一相关评估边界已不可信或已隔离时，拒绝交付。"""
+    from .eval_boundary import delivery_blockers
+    blockers = []
+    for proposal in proposals:
+        blockers.extend(delivery_blockers(base, proposal))
+    if not blockers:
+        return
+    detail = "；".join(
+        "{} {}".format(str(item.get("boundaryId") or "")[:12], item.get("message") or "")
+        for item in blockers)
+    raise DeliveryError("评估完整性受损，不能交付：" + detail)
+
+
 def plan_target(base, payload):
     """Read a confirmed/preview plan's target only for early capability routing."""
     proposal_id = str(payload.get("proposalId") or "").strip()
@@ -290,17 +304,45 @@ def preview_batch(root, proposals, revision):
 
 
 def validate_batch(root, proposals, revision, samples, output, policy,
-                   runner_command, judge_path):
+                   runner_command, judge_path, base=None):
     """组合补丁复用 pilot 的样本、Runner 和配对判定，记录整体结果。"""
     from .pilot import prepare_combination, collect as pilot_collect, decide as pilot_decide
     from .stage_runner import run as stage_run
     from .flow import load_judge, reject_fallback
+    from . import eval_boundary
+    from .policy import policy_hash
 
     if not samples or not runner_command or not Path(judge_path).is_file():
         raise DeliveryError("组合验证需要样本、Runner 命令和真实 Judge 文件")
     preview = preview_batch(root, proposals, revision)
     output = Path(output)
     tasks = prepare_combination(root, preview, samples, output, policy)
+    base = Path(base) if base else Path(root) / ".s2-replay" / "evolve"
+    definition = {
+        "manifest": preview["manifest"],
+        "confirmation": preview["confirmation"],
+        "combinedPatchSha256": hashlib.sha256(
+            preview["combinedDiff"].encode("utf-8")).hexdigest(),
+        "scoring": {"id": "subagent_judge", "version": "v1",
+                    "scale": "binary_0_1", "direction": "higher_is_better"},
+        "metrics": ["per_sample_success", "paired_b_c_n"],
+        "policyHash": policy_hash(policy) if isinstance(policy, dict) else None,
+        "policy": policy,
+        "budget": tasks.get("budget"),
+        "stopRules": tasks.get("stop_rules"),
+    }
+    subjects = [{"kind": "proposal", "id": p.id,
+                 "base_rev": p.artifact.get("base_rev"),
+                 "patch_sha256": p.artifact.get("sha256")} for p in proposals]
+    boundary = eval_boundary.create(
+        Path(root), base, kind="batch-validation", experiment_id="",
+        subjects=subjects, definition=definition,
+        sample_files=[str(Path(item)) for item in samples],
+        sealed_purposes=eval_boundary.SEALED_PURPOSES)
+    tasks["evaluation_boundary"] = boundary
+    atomic_write_text(output / "tasks.json",
+                      json.dumps(tasks, ensure_ascii=False, indent=2) + "\n")
+    eval_boundary.ensure(boundary)
     stage_run(output, runner_command)
     candidate_root = Path(tasks["arms"]["candidate"]["root"])
     baseline_root = Path(tasks["arms"]["baseline"]["root"])
@@ -315,9 +357,11 @@ def validate_batch(root, proposals, revision, samples, output, policy,
     if (commit_rev(baseline_root, "HEAD") != preview["manifest"]["targetSha"]
             or git(baseline_root, "status", "--porcelain")):
         raise DeliveryError("Runner 修改了验证基线")
+    eval_boundary.ensure(boundary)
     reject_fallback(tasks)
     load_judge(Path(judge_path), tasks)
     collected = pilot_collect(output, Path(judge_path))
+    eval_boundary.ensure(boundary)
     result = pilot_decide(output, Path(judge_path), policy,
                           proposal="batch-" + preview["confirmation"][:16])
     record = {"schema": "rsi-proposal-batch-validation-v1",
@@ -326,6 +370,7 @@ def validate_batch(root, proposals, revision, samples, output, policy,
               "judgeSha256": hashlib.sha256(Path(judge_path).read_bytes()).hexdigest(),
               "decision": (result.get("conclusion") or {}).get("decision") or "unknown",
               "conclusion": result.get("conclusion"), "collected": collected,
+              "evaluationBoundary": eval_boundary.summary(boundary, verify=True),
               "at": now()}
     atomic_write_text(output / "batch-validation.json",
                       json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
@@ -335,6 +380,7 @@ def validate_batch(root, proposals, revision, samples, output, policy,
 def prepare_batch_delivery(root, base, proposals, validation_path, payload):
     """固定批量交付的版本、验证和目标分支，供创建时复核。"""
     _require_native_delivery(root, payload)
+    _require_trusted_delivery(base, proposals)
     validation = json.loads(Path(validation_path).read_text(encoding="utf-8"))
     if validation.get("schema") != "rsi-proposal-batch-validation-v1":
         raise DeliveryError("组合验证记录格式不正确")
@@ -377,6 +423,7 @@ def prepare_batch_delivery(root, base, proposals, validation_path, payload):
 def create_batch_delivery(root, base, proposals, payload):
     if payload.get("confirmed") is not True:
         raise DeliveryError("请先确认组合交付预览")
+    _require_trusted_delivery(base, proposals)
     identifier = str(payload.get("planId") or "")
     if not re.fullmatch(r"[0-9a-f]{32}", identifier):
         raise DeliveryError("组合交付预览不存在")
@@ -551,6 +598,7 @@ def agent_defaults(root):
 def prepare_agent_task(root, base, proposal, payload):
     import _pr_status as prs
 
+    _require_trusted_delivery(base, [proposal])
     values = agent_defaults(root)
     target_input = str(payload.get("targetRepo", values["targetRepo"]) or "").strip()
     branch = str(payload.get("targetBranch", values["targetBranch"]) or "").strip()
@@ -863,6 +911,7 @@ def _existing(root, base, proposal_id, repo, branch):
 
 def prepare(root, base, proposal, payload):
     _require_native_delivery(root, payload)
+    _require_trusted_delivery(base, [proposal])
     values = defaults(root)
     target = payload.get("targetRepo") or values["targetRepo"]
     branch = payload.get("targetBranch") or "main"
@@ -928,6 +977,7 @@ def adaptation_basis(root, base, proposal, payload):
 def create(root, base, proposal, payload):
     if payload.get("confirmed") is not True:
         raise DeliveryError("请先查看预览并确认创建 PR")
+    _require_trusted_delivery(base, [proposal])
     identifier = payload.get("planId")
     if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{32}", identifier):
         raise DeliveryError("PR 预览不存在，请重新预览")

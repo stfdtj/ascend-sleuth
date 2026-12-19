@@ -40,7 +40,8 @@ ALLOWED_SCRIPT_PRIMITIVES = {
     # Proposal 交付复用共享 PR 台账和平台查询，避免第二套 PR 追踪。
     "_pr_status": {"proposal_delivery.py"},
     "_fs": {"samples.py", "rsi.py", "trace_state.py", "adapters/issues.py", "cli/common.py",
-            "workbench_attribution.py", "proposal_delivery.py"},
+            "workbench_attribution.py", "proposal_delivery.py", "cli/arms.py",
+            "eval_boundary.py"},
     "exec_log_path": {"cli/common.py", "cli/arms.py", "trace_source.py", "adapters/metrics.py", "proposal_delivery.py"},
     "sleuth_config": {"cli/common.py", "cli/policy.py", "policy.py", "store/config.py"},
     # 按时间窗读会话日志（token 成本）：与面板的 trace_entry_activity 共用一套窗口口径，

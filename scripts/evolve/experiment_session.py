@@ -51,6 +51,8 @@ class ExperimentSession:
         self.record_source: Dict[str, Any] = {}
         # 本次运行对应的实验配置包；手写 spec 没有实验配置包，保持为空。
         self.prep: Dict[str, Any] = {}
+        # 评估边界引用；旧状态文件没有这一项，保持为空并由调用方跳过边界校验。
+        self.evaluation_boundary: Dict[str, Any] = {}
         self._arm_seed_text = ""
         self._arm_seed_files: Dict[str, str] = {}
         self.measurements = Measurements()
@@ -318,6 +320,7 @@ class ExperimentSession:
             "config_snapshot": dict(self.config_snapshot),
             "record_source": dict(self.record_source),
             "prep": dict(self.prep),
+            "evaluation_boundary": dict(self.evaluation_boundary),
             "arm_seed_text": self._arm_seed_text,
             "arm_seed_files": dict(self._arm_seed_files),
             "automation": dict(self.automation),
@@ -376,6 +379,10 @@ class ExperimentSession:
             if value is not None and not isinstance(value, dict):
                 raise ExperimentError(f"experiment state {name} must be an object")
             setattr(session, name, dict(value or {}))
+        boundary = data.get("evaluation_boundary") or {}
+        if not isinstance(boundary, dict):
+            raise ExperimentError("experiment state evaluation_boundary must be an object")
+        session.evaluation_boundary = dict(boundary)
         session._arm_seed_text = str(data.get("arm_seed_text") or "")
         seed_files = data.get("arm_seed_files") or {}
         if not isinstance(seed_files, dict) or any(

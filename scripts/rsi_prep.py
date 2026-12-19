@@ -48,6 +48,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -209,6 +210,7 @@ def _loop_row(loop_id: str) -> Dict[str, Any]:
         "roles": list(spec.required_roles),
         "params": dict(spec.params),
         "paramHelp": spec.param_help,
+        "monitor": spec.monitor,
         "actions": [action.to_dict() for action in spec.actions],
         "description": spec.description,
         "supportsFiles": spec.supports_files,
@@ -1348,8 +1350,63 @@ def action_scenario_files(root, base, payload):
     return {"ok": True, "files": rows}
 
 
+def _standard_scope_only(payload: Dict[str, Any]) -> None:
+    if payload.get("wildMode") or payload.get("accessMode", "standard") != "standard":
+        raise PrepError("E_SCOPE_UNAVAILABLE", "Wild Mode 尚无独立评估环境，不能扩大修改权限")
+
+
+def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Agent has resolved the intent. Use the same generator and run registry as the form."""
+    _standard_scope_only(payload)
+    draft = payload.get("draft")
+    if not isinstance(draft, dict) or not str(draft.get("goal") or "").strip():
+        raise PrepError("E_GOAL", "请在 draft.goal 填写优化目标")
+    allowed = {"goal", "goalPreset", "target", "component", "scopeRegions", "loop",
+               "recipe", "evalRole", "samples", "userRules", "scopeInclude", "scopeExclude"}
+    extra = set(draft) - allowed
+    if extra:
+        raise PrepError("E_DESIGN_FIELDS", "自主优化不接受这些配置：" + "、".join(sorted(extra)))
+    sid = payload.get("agentSessionId", "")
+    if not isinstance(sid, str) or (sid and not AGENT_SESSION_RE.fullmatch(sid)):
+        raise PrepError("E_SESSION", "会话标识无效，请使用宿主提供的标识")
+    groups = draft.get("samples")
+    if not isinstance(groups, dict) or not groups:
+        raise PrepError("E_SAMPLES", "请从现有样本库选择可用于探索的样本")
+    store = SampleStore(base=base)
+    for role, ids in groups.items():
+        if role not in SAMPLE_ROLES or not isinstance(ids, list) or not ids or not all(
+                isinstance(value, str) and value.strip() for value in ids) or len(set(ids)) != len(ids):
+            raise PrepError("E_SAMPLES", f"{role} 需要非空、不重复的样本编号列表")
+        for sample_id in ids:
+            try:
+                sample = store.require(sample_id)
+            except StoreError as exc:
+                raise PrepError("E_SAMPLES", f"样本库没有可用记录 {sample_id}") from exc
+            if sample.status != "active" or sample.purpose in {"regression", "test", "holdout"}:
+                raise PrepError("E_SAMPLES", f"{sample_id} 不可用于自主探索，请改选可用样本")
+    draft = dict(draft, experimentName="auto-" + uuid.uuid4().hex[:16])
+    generated = action_generate(root, base, {"draft": draft})
+    if not generated.get("ok"):
+        return generated
+    prep_id = generated["id"]
+    result = action_run_start(root, base, {"prepId": prep_id, "mode": "assisted"})
+    if not result.get("ok"):
+        return dict(result, prepId=prep_id)
+    response = {"ok": True, "prepId": prep_id, "dir": generated["dir"],
+                "commands": generated["commands"], "warnings": generated.get("warnings", []),
+                "state": result["run"]["state"], "sessionBound": False}
+    if sid:
+        bound = action_run_session_bind(root, base, {"prepId": prep_id, "agentSessionId": sid})
+        response["sessionBound"] = bool(bound.get("ok"))
+        if not response["sessionBound"]:
+            response["warnings"].extend(bound.get("errors") or ["会话关联失败，仅重试 run-session-bind"])
+    return response
+
+
 def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
     draft = payload.get("draft") if isinstance(payload.get("draft"), dict) else {}
+    _standard_scope_only(payload)
+    _standard_scope_only(draft)
     parent_candidate = draft.get("parentCandidate")
     if parent_candidate:
         if draft.get("algorithmKind") == "policy":
@@ -1359,7 +1416,10 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         original = action_candidate_read(root, base, parent_candidate)
         if not original.get("ok") or not parent_candidate.get("textDigest"):
             raise PrepError("E_CANDIDATE", "来源候选不可读或版本不匹配，请重新选择候选")
-        if str((draft.get("seed") or {}).get("text") or "") != original["text"]:
+        seed = draft.get("seed") or {}
+        files = seed.get("files") or {}
+        if (not isinstance(files, dict) or (files and seed.get("text"))
+                or content_digest(files, str(seed.get("text") or "")) != original["textDigest"]):
             raise PrepError("E_CANDIDATE", "种子已改变，不能标记为原候选的直接派生")
         if any(draft.get(key) != parent_candidate.get(key) for key in ("target", "component")):
             raise PrepError("E_CANDIDATE", "实验目标与来源候选不一致")
@@ -1601,12 +1661,15 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
     protocol = action_protocol(root, base, {"draft": draft})
     materials = action_materials(root, base, {"draft": draft})
     sample_digests = {}
+    sample_eligibility = {}
     try:
         store = SampleStore(base=base)
         for ids in selection.values():
             for sample_id in ids:
                 try:
-                    sample_digests[sample_id] = sample_digest(store.require(sample_id))
+                    sample = store.require(sample_id)
+                    sample_digests[sample_id] = sample_digest(sample)
+                    sample_eligibility[sample_id] = [sample.purpose, sample.status]
                 except StoreError:
                     sample_digests[sample_id] = None
     except StoreError:
@@ -1662,6 +1725,7 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
                       if seed_files else {}),
         "policySha256": sha256_text(policy_text),
         "samples": sample_digests,
+        "sampleEligibility": sample_eligibility,
         "configSha256": sha256_text(read_text(global_path(root)))
         if global_path(root).is_file() else "",
         "files": {key: rel_path(root, path) for key, path in files.items()},
@@ -1953,7 +2017,9 @@ def _run_budget(state: Dict[str, Any]) -> Dict[str, Any]:
     return rows
 
 
-def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any]) -> Dict[str, Any]:
+def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any], *,
+             snapshot: Optional[Dict[str, Any]] = None,
+             monitor_results: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     raw_state = str(run.get("state") or "")
     decisions = str(run.get("decisions") or "")
     if decisions and not Path(decisions).is_absolute():
@@ -1982,7 +2048,7 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any]) -> Dict[str, Any
         "actionKey": None,
         "agentSessionId": str(run.get("agent_session_id") or "") or None,
         "agentSessionBoundAt": run.get("agent_session_bound_at"),
-        "decisions": _nonempty_lines(decisions_path) if decisions_path else 0,
+        "decisions": _nonempty_lines(decisions_path) if decisions_path and snapshot is None else 0,
         "target": "",
         "component": "",
         "budget": {},
@@ -1998,7 +2064,7 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any]) -> Dict[str, Any
     if not state_path.is_absolute():
         state_path = checkout / state_path
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state = snapshot if snapshot is not None else json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         row["stateError"] = f"state 文件读不出：{exc}"
         return row
@@ -2042,31 +2108,34 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any]) -> Dict[str, Any
         return row
     row["candidates"] = [candidate for history in histories
                          for candidate in _arm_candidates(history)]
-    for candidate in row["candidates"]:
-        texts = _candidate_texts(_candidate_scope(state, candidate.get("arm") or ""),
-                                 candidate["candidate_id"])
-        if len(texts) == 1:
-            candidate["text"] = next(iter(texts))
-    from difflib import unified_diff
-    for candidate in row["candidates"]:
-        parent = next((item for item in row["candidates"] if item.get("arm") == candidate.get("arm")
-                       and item["candidate_id"] == candidate.get("parent")), None)
-        if parent and "text" in parent and "text" in candidate:
-            candidate["diff"] = "".join(unified_diff(parent["text"].splitlines(True),
-                candidate["text"].splitlines(True), fromfile=parent["candidate_id"], tofile=candidate["candidate_id"]))
-    row["decisionLog"] = []
-    if decisions_path:
-        try:
-            decisions_path.resolve().relative_to(checkout.resolve())
-            from evolve.loops.decisions import DecisionLog
-            row["decisionLog"] = DecisionLog(decisions_path).last(100)
-        except (OSError, ValueError) as exc:
-            row["decisionLogError"] = str(exc)
+    if monitor_results is not None:
+        monitor_results.extend(histories)
+    else:
+        for candidate in row["candidates"]:
+            texts = _candidate_texts(_candidate_scope(state, candidate.get("arm") or ""),
+                                     candidate["candidate_id"])
+            if len(texts) == 1:
+                candidate["text"] = next(iter(texts))
+        from difflib import unified_diff
+        for candidate in row["candidates"]:
+            parent = next((item for item in row["candidates"] if item.get("arm") == candidate.get("arm")
+                           and item["candidate_id"] == candidate.get("parent")), None)
+            if parent and "text" in parent and "text" in candidate:
+                candidate["diff"] = "".join(unified_diff(parent["text"].splitlines(True),
+                    candidate["text"].splitlines(True), fromfile=parent["candidate_id"], tofile=candidate["candidate_id"]))
+        row["decisionLog"] = []
+        if decisions_path:
+            try:
+                decisions_path.resolve().relative_to(checkout.resolve())
+                from evolve.loops.decisions import DecisionLog
+                row["decisionLog"] = DecisionLog(decisions_path).last(100)
+            except (OSError, ValueError) as exc:
+                row["decisionLogError"] = str(exc)
     manifest = _read_json(bundle / "manifest.json") or {}
     row["name"] = str(manifest.get("traceName") or row["prepId"])
-    row["elapsedSeconds"] = max(0, int((session.measurements.finished or __import__('time').time()) -
+    row["elapsedSeconds"] = max(0, int((session.measurements.finished or time.time()) -
         session.automation.get("started_epoch", session.measurements.started)))
-    best_id = session.loop.result().get("best_id") if session.loop is not None else None
+    best_id = histories[-1].get("best_id") if session.loop is not None else None
     row["bestCandidate"] = next((item for item in row["candidates"]
         if item.get("arm") == arm and item.get("candidate_id") == best_id), None)
     dataset = state.get("dataset") if isinstance(state.get("dataset"), dict) else {}
@@ -2179,7 +2248,28 @@ def _monitor_event(entry: Dict[str, Any], experiment_id: str) -> Dict[str, Any]:
         "runId": str(record.get("run") or "") or None,
         "actionKind": str(record.get("action_kind") or kind) or None,
         "eval": record.get("eval") is True,
+        "fromCandidateId": record.get("from_candidate"),
+        "samplePhase": record.get("phase"),
+        "unitId": record.get("unit_id"),
+        "variant": record.get("variant"),
     }
+    detail = record.get("score_details")
+    if isinstance(detail, dict):
+        dims = detail.get("dimensions")
+        event["scoreDetails"] = {
+            "scorer": clip(detail.get("scorer") or "", 100),
+            "version": clip(detail.get("version") or "", 100),
+            "traceId": clip(detail.get("trace_id") or "", 100),
+            "dimensions": [
+                {"name": part["name"][:80], **{k: part[k] for k in ("score", "weight", "contribution")
+                                               if type(part.get(k)) in (int, float) and -1e12 <= part[k] <= 1e12}}
+                for part in (dims[:64] if isinstance(dims, list) else [])
+                if isinstance(part, dict) and isinstance(part.get("name"), str)
+            ],
+        }
+    for key in ("accepted", "baseline", "step"):
+        if isinstance(record.get(key), (int, float)):
+            event[key] = record[key]
     for key in ("feedback", "usage", "action_id", "evaluation_id", "control"):
         if key in record:
             value = record[key]
@@ -2189,7 +2279,6 @@ def _monitor_event(entry: Dict[str, Any], experiment_id: str) -> Dict[str, Any]:
 
 def _monitor_evaluations(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-    seen: set = set()
     for event in events:
         if event.get("kind") != "evaluate":
             continue
@@ -2199,12 +2288,13 @@ def _monitor_evaluations(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not sample:
             continue
         scope = "eval" if event.get("eval") else "search"
-        key = (scope, arm, candidate, sample)
-        if key in seen:
-            continue
-        seen.add(key)
+        logical_id = f"{scope}:{arm or '-'}:{candidate or '-'}:{sample}"
         rows.append({
-            "evaluationId": f"{scope}:{arm or '-'}:{candidate or '-'}:{sample}",
+            "evaluationId": f"{logical_id}#{event['seq']}",
+            "logicalId": logical_id,
+            "samplePhase": event.get("samplePhase"),
+            "unitId": event.get("unitId"),
+            "variant": event.get("variant"),
             "scope": scope,
             "source": "decision_log",
             "at": event.get("at"),
@@ -2221,7 +2311,7 @@ def _monitor_evaluations(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def _monitor_fallback_evaluations(candidates: List[Dict[str, Any]],
                                   existing: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     rows = list(existing)
-    seen = {str(row.get("evaluationId") or "") for row in rows}
+    seen = {str(row.get("logicalId") or row.get("evaluationId") or "") for row in rows}
     for candidate in candidates:
         arm = str(candidate.get("arm") or "")
         candidate_id = str(candidate.get("candidateId") or "")
@@ -2250,7 +2340,7 @@ def _monitor_candidates(row: Dict[str, Any], state: Dict[str, Any],
     for item in row.get("candidates") or []:
         arm = str(item.get("arm") or "")
         candidate_id = str(item.get("candidate_id") or "")
-        parent_ids = _event_parent_ids(item.get("parent"))
+        parent_ids = _event_parent_ids(item.get("parent_ids") or item.get("parent"))
         scores = {str(key): value for key, value in (item.get("scores") or {}).items()}
         samples = arm_samples.get(arm) or []
         total = len(samples) if samples else None
@@ -2278,6 +2368,8 @@ def _monitor_candidates(row: Dict[str, Any], state: Dict[str, Any],
             "hasText": bool(item.get("text")),
             "hasFiles": bool(item.get("files")),
             "hasDiff": bool(item.get("diff")),
+            "decision": {k: v for k, v in (item.get("decision") or {}).items()
+                         if k in ("accepted", "score", "baseline", "reason")},
         }
         source = sources.get(arm) if candidate_id == "seed" else None
         if isinstance(source, dict) and source:
@@ -2387,6 +2479,25 @@ def _monitor_status(row: Dict[str, Any], state: Dict[str, Any]) -> str:
     return "unknown"
 
 
+def _monitor_policy(bundle: Path) -> Dict[str, Any]:
+    """Only show verified, frozen policy fields. Never substitute current defaults."""
+    try:
+        digest = (_read_json(bundle / "manifest.json") or {}).get("policySha256")
+        if not digest:
+            return {}
+        text = read_text(bundle / "policy.yaml")
+        if sha256_text(text) != digest:
+            return {}
+        frozen = yaml.safe_load(text)
+        objective = frozen.get("objective") or {}
+        return {"digest": digest, "primary": objective.get("primary"),
+                "constraints": objective.get("hard_constraints"),
+                "cost": (frozen.get("cost") or {}).get("primary_dimension"),
+                "method": (frozen.get("decision") or {}).get("method")}
+    except (AttributeError, OSError, UnicodeError, yaml.YAMLError):
+        return {}
+
+
 def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Read one run's live state, candidate tree, budget and event timeline.
 
@@ -2407,6 +2518,9 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         return {"ok": False, "errors": [f"没有找到实验运行 {prep_id!r}"]}
     expected_id = str(run.get("prep_id") or prep_id)
     state_path_text = str(run.get("state") or "")
+    problem = _run_state_problem(base.parent.parent, state_path_text)
+    if problem:
+        return {"ok": False, "errors": [problem]}
     state_path = Path(state_path_text)
     if state_path_text and not state_path.is_absolute():
         state_path = base.parent.parent / state_path_text
@@ -2422,12 +2536,19 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
     experiment_id = str(spec.get("id") or expected_id)
     if run_id not in (prep_id, experiment_id):
         return {"ok": False, "errors": [f"runId {run_id!r} 不属于实验 {prep_id!r}"]}
-    row = _run_row(base.parent.parent, bundle, run)
+    histories = []
+    row = _run_row(base.parent.parent, bundle, run, snapshot=state, monitor_results=histories)
     decisions_text = str(run.get("decisions") or state.get("decisions_path") or "")
     decisions_path = Path(decisions_text) if decisions_text else None
     if decisions_path is not None and not decisions_path.is_absolute():
         decisions_path = base.parent.parent / decisions_path
+    if decisions_path is not None:
+        try:
+            decisions_path.resolve().relative_to(base.parent.parent.resolve())
+        except (OSError, ValueError):
+            return {"ok": False, "errors": ["执行记录必须位于当前工作区内"]}
     decisions = _read_decisions_cursor(decisions_path)
+    row["decisions"] = len(decisions["records"])
     cursor_raw = payload.get("cursor")
     full = cursor_raw in (None, "")
     cursor = None
@@ -2447,45 +2568,87 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
     all_entries = decisions["records"]
     selected_entries = all_entries if full else [
         item for item in all_entries if int(item.get("seq") or 0) > cursor]
-    if full and len(selected_entries) > 300:
+    # History reads never advance the live cursor. Detect replaced logs even
+    # when the new file already has more records than the previous one.
+    def anchor(line):
+        record = next((item for item in reversed(all_entries) if item["seq"] <= line), {})
+        return sha256_text(json.dumps([run.get("started_at"), record], sort_keys=True))[:24]
+
+    if cursor is not None and payload.get("anchor") and payload["anchor"] != anchor(cursor):
+        full = reset = True
+        selected_entries = all_entries
+    before = payload.get("beforeSeq")
+    if before is not None:
+        if not str(before).isdigit() or len(str(before)) > 15:
+            return {"ok": False, "errors": ["历史事件页码无效"]}
+        if payload.get("anchor") != anchor(int(before)):
+            return {"ok": False, "errors": ["运行记录已变化，请刷新后重新读取历史。"]}
+        older = [item for item in all_entries if item["seq"] < int(before)]
+        page = [_monitor_event(item, experiment_id) for item in older[-300:]]
+        return {"ok": True, "events": page, "evaluations": _monitor_evaluations(page),
+                "hasEarlier": len(older) > len(page),
+                "historyAnchor": anchor(page[0]["seq"]) if page else None}
+    has_earlier = full and len(selected_entries) > 300
+    if has_earlier:
         selected_entries = selected_entries[-300:]
     events = [_monitor_event(item, experiment_id) for item in selected_entries]
 
     arm_samples: Dict[str, List[str]] = {}
     best_by_arm: Dict[str, str] = {}
     arm_rows: List[Dict[str, Any]] = []
-    for result in state.get("arm_results") or []:
+    arm_configs = {a.get("name"): a for a in spec.get("arms") or [] if isinstance(a, dict)}
+    snapshots = {}
+    usage_by_arm = {}
+    for index, result in enumerate(histories):
         if not isinstance(result, dict):
             continue
         name = str(result.get("arm") or "")
-        arm_samples[name] = [str(item) for item in (result.get("search_samples") or [])]
+        loop_id = str(result.get("loop") or "")
+        config = arm_configs.get(name) or {}
+        registered = get_loop(loop_id) if loop_id in loop_ids() else None
+        monitor = registered.monitor if registered else {}
+        role = "dev" if loop_id == "skillopt" else "train" if loop_id == "reapo" else ""
+        assigned = (config.get("roles") or {}).get(role, role)
+        ids = (result.get("search_samples") or result.get("dev_samples") or result.get("samples")
+               or (spec.get("samples") or {}).get(assigned) or [])
+        arm_samples[name] = [str(sid) for sid in ids]
         if result.get("best_id"):
-            best_by_arm[name] = str(result.get("best_id"))
+            best_by_arm[name] = str(result["best_id"])
+        for item in result.get("candidates") or []:
+            if isinstance(item, dict):
+                snapshots[(name, str(item.get("id")))] = item
+        usage_by_arm[name] = result.get("token_usage") or {}
         arm_rows.append({
-            "arm": name, "loop": str(result.get("loop") or ""),
-            "stopReason": result.get("stop_reason"),
+            "arm": name, "loop": loop_id, "monitor": monitor,
+            "actions": [action.to_dict() for action in registered.actions] if registered else [],
+            "active": index >= len(state.get("arm_results") or []),
+            "stopReason": result.get("stop_reason"), "sampleIds": arm_samples[name],
             "bestId": result.get("best_id"), "bestScore": result.get("best_score"),
+            "recipe": config.get("recipe"),
+            "observations": {key: result[key] for key in (
+                "select_stage", "pareto", "reflected", "epoch", "epochs", "batches_done",
+                "accepted", "rollback_policy", "active_id", "shrink_threshold",
+                "utilities", "audit_units") if key in result},
         })
-    try:
-        session = ExperimentSession.from_dict(state)
-        if session.loop is not None:
-            active_arm = row.get("arm") or ""
-            active_result = session.loop.result()
-            arm_samples.setdefault(active_arm, [str(item) for item in
-                                                (active_result.get("search_samples") or [])])
-            if active_result.get("best_id"):
-                best_by_arm[active_arm] = str(active_result["best_id"])
-            arm_rows.append({
-                "arm": active_arm, "loop": row.get("loop") or "",
-                "stopReason": None, "bestId": active_result.get("best_id"),
-                "bestScore": active_result.get("best_score"), "active": True,
-            })
-    except (ValueError, ExperimentError, KeyError, TypeError):
-        session = None
 
     arm_sources = (state.get("arm_seed_sources")
                    if isinstance(state.get("arm_seed_sources"), dict) else {})
     candidates = _monitor_candidates(row, state, arm_samples, best_by_arm, arm_sources)
+    for candidate in candidates:
+        name, cid = candidate["arm"], candidate["candidateId"]
+        candidate["sampleTokens"] = usage_by_arm.get(name, {}).get(cid, {})
+        snap = snapshots.get((name, cid), {})
+        if snap.get("parent_ids"):
+            candidate["parentIds"] = _event_parent_ids(snap["parent_ids"])
+        parents = candidate["parentIds"]
+        parent = snapshots.get((name, parents[0])) if len(parents) == 1 else None
+        if parent and parent.get("files") and snap.get("files"):
+            old, new = parent["files"], snap["files"]
+            candidate["changedFiles"] = sorted(k for k in old.keys() | new.keys()
+                                                if old.get(k) != new.get(k))
+            candidate["hasDiff"] = bool(candidate["changedFiles"])
+        elif parent and parent.get("text") and snap.get("text"):
+            candidate["hasDiff"] = parent["text"] != snap["text"]
     evaluations = _monitor_evaluations(events)
     if full:
         evaluations = _monitor_fallback_evaluations(candidates, evaluations)
@@ -2499,6 +2662,8 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             "loop": pending.get("loop"),
             "candidateId": action.get("candidate_id") or action.get("candidateId"),
             "sampleId": action.get("sample_id") or action.get("sampleId"),
+            "phase": action.get("phase"),
+            "eval": pending.get("eval") is True,
             "actionKey": row.get("actionKey"),
             "waitingApproval": bool(row.get("waitingApproval")),
         }
@@ -2506,6 +2671,10 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         for entry in reversed(decisions["records"]):
             record = entry.get("record") if isinstance(entry, dict) else None
             if not isinstance(record, dict) or record.get("kind") != "action_issued":
+                continue
+            if (_monitor_arm_from_event(record, experiment_id) != str(current_action.get("arm") or "")
+                    or record.get("action_kind") != current_action.get("kind")
+                    or (record.get("eval") is True) != bool(pending.get("eval"))):
                 continue
             candidate = record.get("candidate") or record.get("candidate_id")
             sample = record.get("sample_id")
@@ -2530,7 +2699,10 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
                 - datetime.fromisoformat(updated_at).timestamp()))
         except ValueError:
             seconds_since_update = None
-    best_candidate = next((item for item in candidates if item.get("isBest")), None)
+    best_candidate = next((item for item in candidates if item.get("isBest")
+                           and item["arm"] == row.get("arm")), None)
+    if best_candidate is None and len(arm_rows) == 1:
+        best_candidate = next((item for item in candidates if item.get("isBest")), None)
     algorithm_stop = None
     if row.get("phase") == "done":
         finished = [item for item in arm_rows if not item.get("active")]
@@ -2583,10 +2755,16 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         "bestCandidateId": (best_candidate or {}).get("candidateId"),
         "bestCandidate": best_candidate,
         "bestScore": (best_candidate or {}).get("meanScore"),
+        "searchEventId": run.get("event_id"),
         "candidates": candidates,
         "evaluations": evaluations,
         "events": events,
         "eventCount": len(all_entries),
+        "elapsedSeconds": row.get("elapsedSeconds"),
+        "policyInfo": _monitor_policy(bundle),
+        "anchor": anchor(decisions["next"]),
+        "historyAnchor": anchor(events[0]["seq"]) if full and events else None,
+        "hasEarlier": has_earlier,
         "nextCursor": str(decisions["next"]),
         "cursorReset": reset,
         "full": bool(full),
@@ -2863,7 +3041,96 @@ def action_prep_load(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[st
             "package": package, "warnings": warnings}
 
 
-def action_runs(root: Path, base: Path) -> Dict[str, Any]:
+def action_report_history(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Project registered results only. Do not send reports, answers or diffs to a new search."""
+    from evolve import eval_boundary
+    from evolve.search_report import render
+    selected = str(payload.get("prepId") or "")
+    query = str(payload.get("query") or "").strip().casefold()
+    target = str(payload.get("target") or "")
+    component = str(payload.get("component") or "")
+    rows, skipped = [], 0
+    for path in _prep_root(base).glob("*/report.generated.json"):
+        folder = path.parent
+        if selected and selected != folder.name:
+            continue
+        if not _inside_root(root, path) or path.is_symlink() or folder.is_symlink():
+            continue
+        facts = _read_json(path)
+        run = _read_json(folder / "run.json") or {}
+        if (not facts or facts.get("schema") != 1 or not run.get("event_id")
+                or run["event_id"] != facts.get("eventId")
+                or run.get("experiment_id") != facts.get("experiment")
+                or not isinstance(facts.get("arms"), list)):
+            skipped += 1
+            continue
+        if target and facts.get("target") != target or component and facts.get("component") != component:
+            continue
+        boundary = str(facts.get("boundaryId") or "")
+        if not re.fullmatch("[0-9a-f]{64}", boundary):
+            skipped += 1
+            continue
+        directory = base / eval_boundary.DIR_NAME / boundary
+        state = _read_json(directory / "state.json") or {}
+        if state.get("status") != "active" or state.get("boundaryId") != boundary:
+            skipped += 1
+            continue
+        try:
+            if selected:
+                eval_boundary.ensure({"path": str(directory), "id": boundary}, compare_live=False)
+                return {"ok": True, "report": render(facts), "prepId": folder.name,
+                        "path": rel_path(root, folder / "report.generated.md")}
+            for arm in facts["arms"]:
+                files = sorted({name for change in arm["changes"] for name in change["files"]})
+                row = {"prepId": folder.name, "name": facts["title"], "at": facts["generatedAt"],
+                       "target": facts["target"], "component": facts["component"],
+                       "arm": arm["name"], "loop": arm["loop"], "stop": arm["stop"],
+                       "versions": arm["versions"], "delta": arm["delta"],
+                       "improved": len(arm["up"]), "declined": len(arm["down"]),
+                       "policy": facts.get("policyHash"), "files": files}
+                if query and query not in json.dumps(row, ensure_ascii=False).casefold():
+                    continue
+                if payload.get("includeChanges") is True:
+                    row["changes"] = arm["changes"]
+                rows.append(row)
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+    if selected:
+        raise PrepError("E_REPORT", "尚无可核对的报告，请确认搜索已归档且评估边界可信")
+    rows.sort(key=lambda item: item["at"], reverse=True)
+    return {"ok": True, "items": rows, "skipped": skipped}
+
+
+def action_metric_review(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """User review of binary calibration evidence. Never mutate the scoring policy."""
+    from evolve.calibration import _pairs, cohen_kappa
+    name = str(payload.get("name") or "").strip()
+    version = str(payload.get("version") or "").strip()
+    if not name or not version:
+        raise PrepError("E_METRIC_ID", "请填写评分指标名称和评分器版本")
+    try:
+        a, b = _pairs(payload.get("human")), _pairs(payload.get("judge"))
+        result = cohen_kappa(a, b)
+    except ValueError as exc:
+        raise PrepError("E_METRIC_LABELS", f"请核对两组二值标签与样本编号。{exc}") from exc
+    passed = len(set(a.values())) == 2 and result["raw"] >= .8 and result["kappa"] >= .6
+    digest = sha256_text(json.dumps([name, version, a, b], ensure_ascii=False, sort_keys=True))
+    record = {"name": name, "version": version, "digest": digest, "n": result["n"],
+              "agreement": result["raw"], "kappa": result["kappa"], "matrix": result["matrix"],
+              "passed": passed, "status": "exploration"}
+    if payload.get("approve") is True:
+        if not passed or payload.get("digest") != digest:
+            raise PrepError("E_METRIC_REVIEW", "校准未通过或证据已变化，请重新核对")
+        record.update(status="review_requested", requestedAt=datetime.now(timezone.utc).isoformat())
+        path = base / "workspace" / "metric-reviews" / (digest + ".json")
+        if not _inside_root(base, path):
+            raise PrepError("E_OUTSIDE_ROOT", "指标申请目录必须在当前运行目录中")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+    return {"ok": True, "review": record}
+
+
+def action_runs(root: Path, base: Path, agent_session_id: str = "") -> Dict[str, Any]:
     """扫描实验配置包的 ``run.json``，给面板读进行中的运行；坏掉的一条只跳过。"""
     checkout = base.parent.parent
     runs: List[Dict[str, Any]] = []
@@ -2873,6 +3140,11 @@ def action_runs(root: Path, base: Path) -> Dict[str, Any]:
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         if not isinstance(run, dict):
+            continue
+        if agent_session_id:
+            if run.get("agent_session_id") == agent_session_id:
+                runs.append({"prepId": path.parent.name, "agentSessionId": agent_session_id,
+                             "startedAt": run.get("started_at")})
             continue
         runs.append(_run_row(checkout, path.parent, run))
     runs.sort(key=lambda row: str(row.get("startedAt") or ""), reverse=True)
@@ -2884,6 +3156,7 @@ def action_runs(root: Path, base: Path) -> Dict[str, Any]:
 
 
 def action_run_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    _standard_scope_only(payload)
     prep_id = str(payload.get("prepId") or "")
     mode = str(payload.get("mode") or "manual")
     approvals = payload.get("approvals") or []
@@ -2893,6 +3166,8 @@ def action_run_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[st
             item not in ("evaluate", "reflect", "merge", "optimize") for item in approvals)):
         return {"ok": False, "errors": ["审批动作不受支持"]}
     bundle = _prep_root(base) / prep_id
+    if not _inside_root(root, bundle) or not (bundle / "manifest.json").is_file():
+        raise PrepError("E_INPUT_DRIFT", "执行包清单缺失或路径无效，请重新生成实验")
     if not bundle.is_dir() or not (bundle / "experiment.yaml").is_file():
         return {"ok": False, "errors": ["没有找到可运行的探索实验执行包"]}
     if (bundle / "state.json").exists() or (bundle / "run.json").exists():
@@ -2959,6 +3234,9 @@ def action_run_control(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             if not locked:
                 raise ExperimentError("运行状态锁不可用")
             session = ExperimentSession.from_dict(json.loads(state_path.read_text(encoding="utf-8")))
+            if command in ("approve", "resume"):
+                from evolve.cli.arms import _check_inputs
+                _check_inputs(session)
             if command == "pause":
                 if session.phase == "done":
                     raise ExperimentError("实验已经结束")
@@ -2982,6 +3260,11 @@ def action_run_control(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
                     stored["stop_reason"] = session.stop_reason
                 atomic_write_text(run_path, json.dumps(stored, ensure_ascii=False, indent=2) + "\n")
     except (OSError, ValueError, ExperimentError) as exc:
+        try:
+            from evolve.cli.arms import _mark_integrity_failure
+            _mark_integrity_failure(state_path, exc)
+        except Exception:
+            pass
         return {"ok": False, "errors": [str(exc)]}
     return {"ok": True, "run": _run_row(base.parent.parent,
             state_path.parent, _read_json(state_path.parent / "run.json") or {"state": str(state_path)})}
@@ -3371,7 +3654,10 @@ def action_candidate_read(root: Path, base: Path, payload: Dict[str, Any]) -> Di
                     "searchScores": item.get("scores") or {},
                     "scopeRegions": list(search_scope) if isinstance(search_scope, list) else [],
                     "baseRev": spec_snapshot.get("base_rev") or search.get("source_revision") or ""}
-    state_path = _candidate_state(root, base, experiment_id)
+    prep_id = str(payload.get("prepId") or experiment_id)
+    if not NAME_RE.fullmatch(prep_id) or prep_id in (".", ".."):
+        return {"ok": False, "errors": ["执行包标识不合法"]}
+    state_path = _candidate_state(root, base, prep_id)
     if state_path is None:
         return {"ok": False, "reason": "state_missing",
                 "errors": ["没有找到这次搜索的 state，无法读取候选正文；请粘贴候选正文。"],
@@ -3381,6 +3667,8 @@ def action_candidate_read(root: Path, base: Path, payload: Dict[str, Any]) -> Di
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return {"ok": False, "reason": "state_unreadable",
                 "errors": [f"state 读不出：{exc}"], "statePath": rel_path(root, state_path)}
+    if payload.get("prepId") and (state.get("spec") or {}).get("id") != experiment_id:
+        return {"ok": False, "errors": ["执行包与所选实验不匹配"]}
     if not metadata.get("scopeRegions") and isinstance(state, dict):
         state_spec = state.get("spec") if isinstance(state.get("spec"), dict) else {}
         state_scope = state_spec.get("scope_regions") or []
@@ -3434,6 +3722,12 @@ def action_candidate_read(root: Path, base: Path, payload: Dict[str, Any]) -> Di
         return _snapshot_comparison(before, snapshot, file_hint)
     parent_diff = comparison(parent_snapshot, parent_reason)
     initial_diff = comparison(initial, "初始版本未记录")
+    custom = {}
+    compare_id = str(payload.get("compareId") or "")
+    if compare_id:
+        found = _unique_snapshots(scope, compare_id)
+        custom = comparison(found[0] if len(found) == 1 else None, "无法唯一定位所选对比版本")
+        custom["candidateId"] = compare_id
     parent_diff["candidateId"] = parent_id if parent_snapshot else None
     initial_diff["candidateId"] = initial.get("id") if initial else None
     basis = "files" if files else "candidate-text"
@@ -3458,6 +3752,7 @@ def action_candidate_read(root: Path, base: Path, payload: Dict[str, Any]) -> Di
             "label": "文件差异" if basis == "files" else "候选文本差异",
             "parent": parent_diff,
             "initial": initial_diff,
+            **({"selected": custom} if custom else {}),
         },
         "digestMatch": digest_match,
         "statePath": rel_path(root, state_path),
@@ -3547,13 +3842,39 @@ def action_candidate_fork(root: Path, base: Path, payload: Dict[str, Any]) -> Di
     if resolve_region(payload.get("component")) is None or resolve_region(payload["component"]).target_kind != payload.get("target"):
         return {"ok": False, "errors": ["候选目标与区域不匹配"]}
     parent = {key: payload.get(key) for key in
-              ("experimentId", "runId", "searchEventId", "candidateId", "arm", "target", "component", "sourceRevision")}
+              ("experimentId", "prepId", "runId", "searchEventId", "candidateId", "arm", "target", "component", "sourceRevision")}
     parent["textDigest"] = candidate["textDigest"]
-    return {"ok": True, "draftPatch": {
+    files = candidate["content"].get("files")
+    patch = {
         "experimentName": "", "target": payload["target"], "component": payload["component"],
-        "seed": {"kind": "inline", "text": candidate["text"]},
+        "scopeRegions": candidate["scopeRegions"],
+        "seed": ({"kind": "files", "files": files} if files else
+                 {"kind": "inline", "text": candidate["text"]}),
         "parentCandidate": parent,
-    }}
+    }
+    if not payload.get("prepId"):
+        return {"ok": True, "draftPatch": patch}
+    prep_id = payload["prepId"]
+    loaded = action_prep_load(root, base, {"id": prep_id})
+    if not loaded.get("ok"):
+        return loaded
+    draft = loaded["draft"]
+    bundle = _prep_root(base) / prep_id
+    from evolve.cli.arms import _load
+    try:
+        session = _load(bundle / "state.json")
+    except (ValueError, OSError) as exc:
+        raise PrepError("E_FORK_SOURCE", f"无法复核原实验：{exc}") from exc
+    arm = next((a for a in session.spec.arms if a.name == candidate["arm"]), None)
+    if not arm or session.spec.id != payload["experimentId"]:
+        raise PrepError("E_FORK_SOURCE", "找不到所选候选所属的实验臂")
+    draft.update(patch)
+    draft.update(experimentName=_reuse_id(prep_id), control=False, loop=arm.loop,
+                 recipe=arm.recipe or "", overwrite=False,
+                 override={"params": dict(arm.params), "budget": dict(arm.budget),
+                           "seed": session.spec.seed})
+    draft.pop("attribution", None)
+    return {"ok": True, "draftPatch": patch, "draft": draft}
 
 
 def _shell_arg(value):
@@ -4455,6 +4776,10 @@ def action_proposal_export(root, base, payload):
             return {"ok": False, "reason": "no_candidate",
                     "errors": ["这条提案没有固定补丁（旧记录），不能导出补丁。" + LEGACY_PROPOSAL_HINT]}
         proposal = proposal_from_record(recorded)
+        from evolve.eval_boundary import delivery_error
+        blocked = delivery_error(base, proposal)
+        if blocked:
+            return {"ok": False, "reason": "integrity_blocked", "errors": [blocked]}
         info = inspect_git_patch(root, proposal_candidate(proposal))
     except Exception as exc:
         return {"ok": False, "errors": ["无法导出实际补丁：" + str(exc)]}
@@ -4582,7 +4907,7 @@ def _delivery_action(root, base, payload, action):
             output = base / "workspace" / "batches" / run_id
             return delivery.validate_batch(root, proposals, revision, paths, output,
                 policy, load_argv(str(payload.get("runner") or "")),
-                Path(str(payload.get("judge") or "")))
+                Path(str(payload.get("judge") or "")), base=base)
         if action == "refs":
             return {"ok": True, "refs": delivery.main_refs(root, base)}
         if action == "refresh":
@@ -5205,7 +5530,10 @@ ACTIONS = {
     "generate": action_generate,
     "preps": lambda root, base, payload: action_preps(root, base),
     "prep-load": action_prep_load,
-    "runs": lambda root, base, payload: action_runs(root, base),
+    "report-history": action_report_history,
+    "metric-review": action_metric_review,
+    "design-start": action_design_start,
+    "runs": lambda root, base, payload: action_runs(root, base, str(payload.get("agentSessionId") or "")),
     "run-monitor": action_run_monitor,
     "run-start": action_run_start,
     "run-control": action_run_control,

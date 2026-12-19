@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,6 +28,7 @@ from .kb_content import content_rev
 from .policy import policy_hash
 from .records import ConclusionStore
 from .errors import EvolveError
+from . import eval_boundary
 
 
 
@@ -159,6 +161,98 @@ def _regression_where(root: Path, candidate: Optional[Dict[str, Any]]) -> Option
     return {str(key): str(value) for key, value in (where or {}).items()}
 
 
+def _task_digest(tasks: Dict[str, Any]) -> str:
+    fixed = {key: value for key, value in tasks.items() if key != "evaluation_boundary"}
+    fixed["samples"] = [{key: value for key, value in row.items()
+                         if key not in ("expected", "path")}
+                        for row in tasks.get("samples") or []]
+    return hashlib.sha256(json.dumps(fixed, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _ensure_boundary(boundary: Any, tasks: Dict[str, Any],
+                     policy: Optional[Dict[str, Any]] = None) -> None:
+    if "evaluation_boundary" not in tasks and not tasks.get("requires_boundary"):
+        return
+    if not isinstance(boundary, dict) or not boundary:
+        raise StageError("E_EVAL_INTEGRITY：缺少已登记的评估边界")
+    try:
+        report = eval_boundary.ensure(boundary)
+        definition = report["manifest"]["definition"]
+        expected = definition.get("stageTaskSha256")
+        if ((expected and expected != _task_digest(tasks))
+                or (tasks.get("requires_boundary") and not expected)
+                or (policy is not None and definition.get("policyHash") != policy_hash(policy))):
+            message = "任务清单或评分策略与冻结版本不一致"
+            eval_boundary.invalidate(boundary, message=message)
+            raise StageError("E_EVAL_INTEGRITY：" + message)
+    except eval_boundary.BoundaryError as exc:
+        raise StageError(str(exc)) from exc
+
+
+def _freeze_stage_boundary(root: Path, stage: str, rows: List[Dict[str, Any]],
+                           policy: Dict[str, Any], candidate: Optional[Dict[str, Any]],
+                           config: Dict[str, Any], tasks: Dict[str, Any]) -> Dict[str, Any]:
+    """test/regression 是封存评测：冻结样本、评分器、策略与封存哈希。"""
+    base = Path(root) / ".s2-replay" / "evolve"
+    sample_rows: List[Dict[str, Any]] = []
+    for row in rows:
+        path = Path(str(row.get("path") or ""))
+        if not path.is_file():
+            local = base / "samples" / f"{row['id']}.yaml"
+            if local.is_file():
+                path = local
+        content = {key: row.get(key) for key in
+                   ("id", "purpose", "source", "input", "expected")
+                   if row.get(key) is not None}
+        entry: Dict[str, Any] = {
+            "id": str(row["id"]),
+            "purpose": str(row.get("purpose") or ""),
+            "status": "active",
+            "content": content,
+        }
+        if path.is_file():
+            entry["livePath"] = str(path.resolve())
+        sample_rows.append(entry)
+    candidate = candidate or {}
+    candidate_id = str(candidate.get("candidate_id") or "HEAD")
+    definition = {
+        "stage": stage,
+        "stageTaskSha256": _task_digest(tasks),
+        "candidateId": candidate_id,
+        "baseRev": str(candidate.get("base_rev") or _git_head(Path(root))),
+        "patchSha256": candidate.get("patch_sha256"),
+        "policyHash": policy_hash(policy),
+        "policy": policy,
+        "scoring": {"id": "subagent_judge", "version": "v1",
+                    "scale": "binary_0_1", "direction": "higher_is_better"},
+        "sealedSha256": dict((config or {}).get("sealed_sha256") or {}),
+        "sealedPurposes": list(eval_boundary.SEALED_PURPOSES),
+    }
+    subjects = [{"kind": "candidate", "id": candidate_id,
+                 "base_rev": definition["baseRev"],
+                 "patch_sha256": candidate.get("patch_sha256")}]
+    try:
+        return eval_boundary.create(
+            root, base, kind="stage:" + stage, experiment_id=candidate_id,
+            subjects=subjects, definition=definition, samples=sample_rows,
+            sealed_purposes=eval_boundary.SEALED_PURPOSES)
+    except eval_boundary.BoundaryError as exc:
+        raise StageError(str(exc)) from exc
+
+
+def _record_stage_use(boundary: Any, tasks: Dict[str, Any]) -> Optional[int]:
+    if not isinstance(boundary, dict) or not boundary:
+        return None
+    try:
+        recorded = eval_boundary.record_sealed_use(
+            boundary, candidate=str(tasks.get("candidate_id") or ""),
+            experiment=str(tasks.get("root") or ""))
+    except eval_boundary.BoundaryError as exc:
+        raise StageError(str(exc)) from exc
+    return int(recorded.get("uses") or 0)
+
+
 def _git_head(root: Path) -> str:
     proc = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
                           capture_output=True, text=True, encoding="utf-8")
@@ -256,8 +350,16 @@ def plan(root: Path, stage: str, output: Path, policy: Dict[str, Any],
                     "SLEUTH_ROOT", "SLEUTH_OUTPUT"],
             "contract": "command must write SLEUTH_TRACE and SLEUTH_OUT for one rollout",
         },
+        "requires_boundary": True,
     }
-    output.mkdir(parents=True)
+    for row in rows:
+        try:
+            row["digest"] = hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest()
+        except (KeyError, OSError):
+            row["digest"] = "unknown"
+    tasks["evaluation_boundary"] = _freeze_stage_boundary(
+        root, stage, rows, policy, candidate, _read_stage_config(root), tasks)
+    output.mkdir(parents=True, exist_ok=True)
     for arm in arms:
         (output / arm / "traces").mkdir(parents=True)
         (output / arm / "out").mkdir(parents=True)
@@ -267,16 +369,9 @@ def plan(root: Path, stage: str, output: Path, policy: Dict[str, Any],
             shutil.copyfile(trace_dir / f"{sid}.yaml", output / "baseline" / "traces" / f"{sid}.yaml")
             shutil.copyfile(out_dir / f"{sid}.out.md", output / "baseline" / "out" / f"{sid}.out.md")
     # 执行方只拿输入；答案与样本文件路径都不进 tasks.json，避免 runner 顺着路径读 expected。
-    judge_input = {row["short_id"]: row.pop("expected", None) for row in rows}
     for row in rows:
-        # test 阶段仍会走 pilot_decide；池身份沿用样本文件字节，先算好摘要再删路径。
-        try:
-            row["digest"] = hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest()
-        except (KeyError, OSError):
-            row["digest"] = "unknown"
+        row.pop("expected", None)
         row.pop("path", None)
-    (output / "judge-input.json").write_text(
-        json.dumps(judge_input, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "tasks.json").write_text(json.dumps(tasks, ensure_ascii=False, indent=2) + "\n",
                                       encoding="utf-8")
     return tasks
@@ -288,6 +383,8 @@ def run(output: Path, command: List[str], timeout: float = 600.0,
     if not command or not all(isinstance(item, str) and item for item in command):
         raise StageError("command must be a non-empty list of non-empty strings")
     tasks = json.loads((output / "tasks.json").read_text(encoding="utf-8"))
+    boundary = tasks.get("evaluation_boundary")
+    _ensure_boundary(boundary, tasks)
     if tasks.get("stage") == "test":
         candidate_id = str(tasks.get("candidate_id") or "")
         if not candidate_id or candidate_id == "HEAD":
@@ -337,6 +434,7 @@ def run(output: Path, command: List[str], timeout: float = 600.0,
             stop = pilot_checkpoint(output, Path(judge_path), {})
             if stop["stop"]:
                 break
+    _ensure_boundary(boundary, tasks)
     return {"stage": tasks["stage"], "completed": completed, "skipped": skipped,
             "samples": len(tasks.get("samples") or [])}
 
@@ -362,9 +460,16 @@ def judge(output: Path, agent: str = "dsh", timeout: float = 300.0,
           calibration: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if calibration is not None and not calibration.get("passed"):
         raise StageError("judge calibration did not pass")
-    output = Path(output)
+    output = Path(output).resolve()
     tasks = json.loads((output / "tasks.json").read_text(encoding="utf-8"))
+    boundary = tasks.get("evaluation_boundary")
+    _ensure_boundary(boundary, tasks)
     adapter = Path(__file__).resolve().parents[2] / "scripts" / "judge_adapter.py"
+    if isinstance(boundary, dict) and boundary:
+        frozen = eval_boundary.frozen_script(boundary, "scripts/judge_adapter.py")
+        if frozen is None:
+            raise StageError("评估边界缺少 judge_adapter.py，不能用工作区脚本替代")
+        adapter = frozen
     data: Dict[str, Any] = {
         "baseline": {}, "candidate": {},
         "meta": {
@@ -381,26 +486,48 @@ def judge(output: Path, agent: str = "dsh", timeout: float = 300.0,
                 raise StageError(f"cannot judge missing output: {arm}/{sid}")
             score_path = output / "judge" / f"{arm}-{sid}.json"
             env = dict(os.environ)
-            judge_input = {}
-            judge_input_path = output / "judge-input.json"
-            if judge_input_path.exists():
-                judge_input = json.loads(judge_input_path.read_text(encoding="utf-8"))
+            if boundary:
+                expected = eval_boundary.sample_expected(boundary, str(sample["id"]))
+                if expected is None:
+                    message = f"冻结样本缺少预期答案：{sid}"
+                    eval_boundary.invalidate(boundary, message=message)
+                    raise StageError("E_EVAL_INTEGRITY：" + message)
+                for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"):
+                    env.pop(key, None)
+            else:
+                legacy = output / "judge-input.json"
+                answers = json.loads(legacy.read_text(encoding="utf-8")) if legacy.exists() else {}
+                expected = answers.get(sid, sample.get("expected"))
             env.update({
                 "SLEUTH_OUT": str(out),
-                "SLEUTH_EXPECTED": json.dumps(
-                    judge_input.get(sid, sample.get("expected")), ensure_ascii=False),
-                "SLEUTH_JUDGE": str(score_path),
+                "SLEUTH_EXPECTED": json.dumps(expected, ensure_ascii=False),
                 "SLEUTH_SAMPLE_ID": str(sample["id"]),
                 "SLEUTH_ARM": arm,
             })
-            proc = subprocess.run(
-                [sys.executable, str(adapter), "--agent", agent, "--timeout", str(timeout)],
-                cwd=str(output), env=env, timeout=timeout + 30, capture_output=True,
-                text=True, encoding="utf-8", errors="replace", check=False,
-            )
-            if proc.returncode != 0:
-                raise StageError(f"judge failed for {arm}/{sid}: {proc.stderr[-400:]}")
-            data[arm][sid] = int(json.loads(score_path.read_text(encoding="utf-8"))["score"])
+            # A successful exit without a fresh score must never reuse a prior receipt.
+            score_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=score_path.parent) as tmp:
+                receipt = Path(tmp).resolve() / "score.json"
+                env["SLEUTH_JUDGE"] = str(receipt)
+                proc = subprocess.run(
+                    [sys.executable, "-E", "-s", "-B", str(adapter), "--agent", agent,
+                     "--timeout", str(timeout)], cwd=str(output), env=env,
+                    timeout=timeout + 30, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", check=False)
+                if proc.returncode != 0:
+                    raise StageError(f"judge failed for {arm}/{sid}: {proc.stderr[-400:]}")
+                try:
+                    if receipt.is_symlink() or not receipt.is_file():
+                        raise ValueError("评分器没有生成本次回执")
+                    result = json.loads(receipt.read_text(encoding="utf-8"))
+                    score = result.get("score") if isinstance(result, dict) else None
+                    if type(score) is not int or score not in (0, 1):
+                        raise ValueError("评分必须为整数 0 或 1")
+                except (OSError, ValueError) as exc:
+                    raise StageError(f"评分回执异常 {arm}/{sid}：{exc}") from exc
+                receipt.replace(score_path)
+                data[arm][sid] = score
+    _ensure_boundary(boundary, tasks)
     (output / "judge.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
                                       encoding="utf-8")
     return data
@@ -411,6 +538,8 @@ def report(output: Path, stage: str, judge_path: Path,
            update_stage: bool = False, record: bool = False) -> Dict[str, Any]:
     output = Path(output)
     tasks = json.loads((output / "tasks.json").read_text(encoding="utf-8"))
+    boundary = tasks.get("evaluation_boundary")
+    _ensure_boundary(boundary, tasks, policy)
     if stage != tasks.get("stage"):
         raise StageError(f"stage mismatch: {stage} vs {tasks.get('stage')}")
     judge = json.loads(Path(judge_path).read_text(encoding="utf-8"))
@@ -445,8 +574,10 @@ def report(output: Path, stage: str, judge_path: Path,
                 doc["at"] = now_iso()
                 path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False),
                                 encoding="utf-8")
+        _ensure_boundary(boundary, tasks)
         return {"stage": stage, "collected": collected, "decision": result,
-                "judge": (judge.get("meta") if isinstance(judge.get("meta"), dict) else None)}
+                "judge": (judge.get("meta") if isinstance(judge.get("meta"), dict) else None),
+                "sealedUses": _record_stage_use(boundary, tasks)}
     failed = []
     for sample in tasks.get("samples") or []:
         sid = sample["short_id"]
@@ -490,6 +621,8 @@ def report(output: Path, stage: str, judge_path: Path,
         ).validate()
         ConclusionStore.for_root(root).append(conclusion.to_dict())
         result["recorded"] = "conclusion"
+    _ensure_boundary(boundary, tasks)
+    result["sealedUses"] = _record_stage_use(boundary, tasks)
     return result
 
 

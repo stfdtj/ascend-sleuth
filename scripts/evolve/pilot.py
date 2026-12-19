@@ -25,6 +25,7 @@ from .source_usage import from_trace as source_from_trace
 from .tool_usage import from_trace as tool_from_trace
 import yaml
 from .errors import EvolveError
+from . import eval_boundary
 
 
 class PilotError(EvolveError, ValueError):
@@ -76,7 +77,8 @@ def _read_samples(paths: List[str], root: Optional[Path] = None) -> List[Dict[st
             )
         out.append({"id": str(data["id"]), "short_id": short_id(str(data["id"])),
                     "path": str(Path(path).resolve()), "input": data.get("input"),
-                    "expected": data.get("expected")})
+                    "expected": data.get("expected"),
+                    "purpose": str(data.get("purpose") or "")})
     short_ids = [item["short_id"] for item in out]
     if len(set(short_ids)) != len(short_ids):
         raise PilotError("sample short_id collision; use unique issue ids")
@@ -85,7 +87,8 @@ def _read_samples(paths: List[str], root: Optional[Path] = None) -> List[Dict[st
 
 def prepare(root: Path, candidate_path: Path, samples: List[str],
             output: Path, policy: Optional[Dict[str, Any]] = None,
-            baseline_traces: Optional[Path] = None) -> Dict[str, Any]:
+            baseline_traces: Optional[Path] = None,
+            base: Optional[Path] = None) -> Dict[str, Any]:
     root, output = Path(root), Path(output)
     candidate = validate_candidate(json.loads(Path(candidate_path).read_text(encoding="utf-8")))
     if output.exists():
@@ -99,13 +102,14 @@ def prepare(root: Path, candidate_path: Path, samples: List[str],
         baseline_root = output / "baseline-worktree"
         git(root, "worktree", "add", "--detach", str(baseline_root), candidate["base_rev"])
     return _prepare_tasks(root, output, candidate, workspace, baseline_root, info,
-                          samples, policy, baseline_traces)
+                          samples, policy, baseline_traces, base=base)
 
 
 def _prepare_tasks(root: Path, output: Path, candidate: Dict[str, Any],
                    workspace: Path, baseline_root: Path, info: Dict[str, Any],
                    samples: List[str], policy: Optional[Dict[str, Any]],
-                   baseline_traces: Optional[Path]) -> Dict[str, Any]:
+                   baseline_traces: Optional[Path],
+                   base: Optional[Path] = None) -> Dict[str, Any]:
     sample_rows = _read_samples(samples, root=root)
     runs = ((policy or {}).get("cost") or {}).get("runs") or {}
     max_pairs = runs.get("max_pairs")
@@ -172,6 +176,45 @@ def _prepare_tasks(root: Path, output: Path, candidate: Dict[str, Any],
                  "candidate": {"root": str(workspace), "trace_dir": str(output / "candidate" / "traces"),
                                "out_dir": str(output / "candidate" / "out")},
              }}
+    if base is not None:
+        boundary_rows = []
+        for row in sample_rows:
+            content = {"id": row["id"], "input": row.get("input"),
+                       "expected": row.get("expected"),
+                       "purpose": row.get("purpose") or "evaluation"}
+            boundary_rows.append({
+                "id": row["id"], "purpose": row.get("purpose") or "evaluation",
+                "status": "active", "content": content,
+                "livePath": row.get("path"),
+            })
+        definition = {
+            "candidateId": candidate.get("candidate_id"),
+            "target": candidate.get("target_kind"),
+            "component": candidate.get("target_component"),
+            "scoring": {"id": "subagent_judge", "version": "v1",
+                        "scale": "binary_0_1", "direction": "higher_is_better"},
+            "metrics": ["per_sample_success", "paired_b_c_n"],
+            "policyHash": None,
+            "policy": policy,
+            "budget": tasks.get("budget"),
+            "stopRules": tasks.get("stop_rules"),
+        }
+        try:
+            from .policy import policy_hash
+            definition["policyHash"] = policy_hash(policy) if isinstance(policy, dict) else None
+        except (ValueError, TypeError):
+            definition["policyHash"] = None
+        subjects = [{"kind": "candidate",
+                     "id": str(candidate.get("candidate_id") or "HEAD"),
+                     "base_rev": str(candidate.get("base_rev") or ""),
+                     "patch_sha256": str(candidate.get("patch_sha256") or "")}]
+        try:
+            tasks["evaluation_boundary"] = eval_boundary.create(
+                root, base, kind="pilot", experiment_id=str(candidate.get("candidate_id") or ""),
+                subjects=subjects, definition=definition, samples=boundary_rows,
+                sealed_purposes=eval_boundary.SEALED_PURPOSES)
+        except eval_boundary.BoundaryError as exc:
+            raise PilotError(str(exc)) from exc
     judge_input = {row["short_id"]: row.pop("expected", None) for row in sample_rows}
     for row in sample_rows:
         # 池身份沿用旧口径（样本文件字节），但路径不再进 tasks；先算好摘要再删路径。
@@ -484,6 +527,12 @@ def decide(output: Path, judge_path: Path, policy: Dict[str, Any], *,
         raise PilotError("reuse_index must be non-negative")
     tasks = json.loads((output / "tasks.json").read_text(encoding="utf-8"))
     collect = json.loads((output / "collect.json").read_text(encoding="utf-8"))
+    boundary = tasks.get("evaluation_boundary")
+    if isinstance(boundary, dict) and boundary:
+        try:
+            eval_boundary.ensure(boundary)
+        except eval_boundary.BoundaryError as exc:
+            raise PilotError(str(exc)) from exc
     if not collect.get("complete"):
         raise PilotError("pilot evidence is incomplete; trace/out missing")
     judge = json.loads(Path(judge_path).read_text(encoding="utf-8"))

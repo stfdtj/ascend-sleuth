@@ -392,6 +392,24 @@ test('批准实验后向原会话提交继续指令', async () => {
   assert.ok(prompts[0].content[0].text.includes('不要重新初始化'))
 })
 
+test('自主优化在实验创建前发送需求，会话标识随指令下发且不提前绑定', async () => {
+  const prompts = []
+  const shell = makeShell(() => undefined)
+  const controller = {
+    async create() { return { sessionId: 'sess-plan' } },
+    async prompt(request) { prompts.push(request); return { accepted: true } },
+  }
+  const { ctx, registered } = makeCtx({ shell, sessions: makeSessions(), sessionController: controller })
+  apply(ctx, {})
+  const { body } = await post(registered[0], 'rsi-prep', {
+    sessionId: 's1', action: 'design-session', payload: { instruction: '改善日志定位' },
+  })
+  assert.equal(body.result.value.sessionId, 'sess-plan')
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0].content[0].text, /改善日志定位.*sess-plan/s)
+  assert.ok(!shell.calls.some(call => String(call.command).includes('run-session-bind')))
+})
+
 test('rsi-prep run-session 创建会话并提交指令', async () => {
   const calls = []
   const controller = {

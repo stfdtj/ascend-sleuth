@@ -146,6 +146,8 @@ def _help(label: str, description: str, impact: str, example: str = "") -> Dict[
 
 GEPA_LOOP = LoopSpec(
     id="gepa",
+    monitor={"view": "tree", "role": "探索评估", "aggregation": "mean",
+             "rule": "完整候选按均分比较。Pareto 选择先保留未被逐样本支配的版本，再跳过已反思的版本。前沿资格不等同于被接受。"},
     version="v2",
     kind="search",
     targets=tuple(sorted(TARGETS)),
@@ -197,6 +199,8 @@ GEPA_LOOP = LoopSpec(
 
 REAPO_LOOP = LoopSpec(
     id="reapo",
+    monitor={"view": "round", "role": "训练", "aggregation": "mean",
+             "rule": "按训练均分比较。on_regression 策略只在均分下降时回退。实际回退以决策记录为准。"},
     version="v1",
     kind="search",
     targets=("skill",),
@@ -246,6 +250,8 @@ REAPO_LOOP = LoopSpec(
 
 LOO_LOOP = LoopSpec(
     id="loo",
+    monitor={"view": "audit", "role": "消融审计", "aggregation": "mean",
+             "rule": "规则贡献等于保留与移除规则的样本均分之差。贡献不高于阈值时建议精简。"},
     version="v2",
     kind="audit",
     targets=("skill", "knowledge", "tooling"),
@@ -278,6 +284,8 @@ LOO_LOOP = LoopSpec(
 
 SKILLOPT_LOOP = LoopSpec(
     id="skillopt",
+    monitor={"view": "train", "role": "Dev 验证", "aggregation": "mean",
+             "rule": "新版本的 Dev 均分必须严格高于当前版本才接受，持平也保留原版本。训练分不参与该比较。"},
     version="v1",
     kind="search",
     targets=tuple(sorted(TARGETS)),
@@ -333,6 +341,8 @@ SKILLOPT_LOOP = LoopSpec(
 
 BASELINE_LOOP = LoopSpec(
     id="baseline",
+    monitor={"view": "base", "role": "基线评估", "aggregation": "mean",
+             "rule": "仅评估初始快照，不派生候选。"},
     version="v1",
     kind="control",
     targets=tuple(sorted(TARGETS)),
@@ -377,7 +387,7 @@ def loop_table() -> List[Dict[str, Any]]:
     return [
         {"id": spec.id, "version": spec.version, "kind": spec.kind,
          "targets": list(spec.targets), "roles": list(spec.required_roles),
-         "supportsFiles": spec.supports_files, "paramHelp": spec.param_help,
+         "supportsFiles": spec.supports_files, "paramHelp": spec.param_help, "monitor": spec.monitor,
          "actions": [action.to_dict() for action in spec.actions],
          "description": spec.description}
         for spec in (LOOPS[key] for key in sorted(LOOPS))

@@ -81,6 +81,9 @@
 
 - [roadmap.md](../docs/plan/roadmap.md) — 闸门驱动的演进计划（每个事项的入口条件与验收标准）
 - [rollout-assessment.md](../docs/plan/rollout-assessment.md) — 对照原则的四层就绪度评估与推广动作清单
+- [rsi-monitor-visualization.md](../docs/plan/rsi-monitor-visualization.md) — RSI 实验监控可视化实施顺序、评分来源与真实宿主验收
+- [rsi-workbench-decisions.md](../docs/plan/rsi-workbench-decisions.md) — 实验台双入口、Wild Mode 授权、独立评估与建议实施顺序
+- [rsi-workbench-interview.md](../docs/plan/rsi-workbench-interview.md) — 自演进实验台 106 项设计问答、用户体验取舍与待确认边界
 - [rsi-workbench-progress.md](../docs/plan/rsi-workbench-progress.md) — RSI 工作台已实现功能、测试记录、限制与后续工作入口
 - [rsi-workbench-reorg.md](../docs/plan/rsi-workbench-reorg.md) — RSI 工作台重组的未满足验收条件与执行接口边界
 

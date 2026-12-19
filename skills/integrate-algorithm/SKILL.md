@@ -34,7 +34,7 @@ description: >
 ## 3 要改的地方
 
 1. `scripts/evolve/loops/<名>.py`：循环本体，满足 `SearchLoop` 的 `next_action/apply/result/to_dict/from_dict`；不调用模型、不写知识文件。
-2. `scripts/evolve/loops/registry.py`：加一条 `LoopSpec`，写进 `LOOPS`。字段：`id`、`version`、`kind`、`targets`、`required_roles`、`fixed_roles`、`actions`、`factory`、`params`、`param_help`、`description`、`state_schema`、`restore`。
+2. `scripts/evolve/loops/registry.py`：加一条 `LoopSpec`，写进 `LOOPS`。按 docs/guide/algorithm-integration.md 声明监控视图，说明评分来源、聚合、继承、接受与拒绝、回退及停止条件。提供正常记录和缺失数据样例。字段：`id`、`version`、`kind`、`targets`、`required_roles`、`fixed_roles`、`actions`、`factory`、`params`、`param_help`、`monitor`、`description`、`state_schema`、`restore`。
    - 对每个参数用 `_help(label, description, impact, example)` 登记中文名、实际用途和调整影响。数值写明范围、单位和边界，枚举解释各取值。示例可选，优先给出具体数字。详见接入指南 §2.2。
 3. `scripts/evolve/loops/__init__.py`：导入新常量并加入 `__all__`。
 4. `config/rsi/recipes/<名>.yaml`：`roles` 等于 `required_roles`；`params` 的键属于 `LoopSpec.params`；`budget` 只收 `target_runs/worker_calls/tokens`；`id` 等于文件名，`description/use_when/source` 必填。

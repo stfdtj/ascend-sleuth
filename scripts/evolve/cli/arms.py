@@ -21,6 +21,7 @@ import yaml
 from typing import Any, Dict, List, Optional
 
 from ..contracts import now_iso
+from .. import eval_boundary
 from ..experiment_session import ExperimentError, ExperimentSession, init_session
 from ..experiment_spec import ExperimentSpecError
 from ..loops import LoopError, action_actor, content_digest, get_loop
@@ -50,9 +51,216 @@ def _state_locked(command):
     return guarded
 
 
-def _load(path: Path) -> ExperimentSession:
+def _freeze_inputs(session: ExperimentSession) -> str:
+    fixed = {"spec": session.spec.to_dict(), "policy": session.config_snapshot,
+             "dataset": session.dataset, "limits": session.automation.get("limits")}
+    return sha256_text(json.dumps(fixed, sort_keys=True, ensure_ascii=False))
+
+
+def _check_inputs(session: ExperimentSession, *, initializing: bool = False) -> None:
+    # Detect drift in locally prepared runs. This is not an independent evaluator.
+    snapshot = session.prep.get("inputs")
+    if not initializing and not snapshot:
+        _verify_boundary(session)
+        return  # Existing runs predate this check.
+    if initializing and not session.prep:
+        return
+    if not session.prep.get("bundle"):
+        raise ExperimentError("E_INPUT_DRIFT：运行记录缺少执行包路径")
+    bundle = Path(session.prep["bundle"]).resolve()
+    manifest_path = bundle / "manifest.json"
+    if not initializing and (not isinstance(snapshot, dict) or snapshot.get("bundle") != str(bundle)):
+        raise ExperimentError("E_INPUT_DRIFT：实验配置包路径已变化，请恢复原状态")
+    try:
+        text = manifest_path.read_text(encoding="utf-8")
+        manifest = json.loads(text)
+        if not isinstance(manifest, dict):
+            raise ExperimentError("E_INPUT_DRIFT：执行包清单损坏")
+        if initializing and manifest.get("schema") != "rsi-prep-v1":
+            if bundle.parent.name == "prep" and bundle.parent.parent.name == "workspace":
+                raise ExperimentError("E_INPUT_DRIFT：无法识别工作台执行包清单")
+            return
+        if not initializing and (snapshot.get("manifest") != sha256_text(text)
+                                or snapshot.get("state") != _freeze_inputs(session)):
+            raise ExperimentError("E_INPUT_DRIFT：配置、样本分组或预算发生变化，请恢复原文件或新建实验")
+        for file, key in (("experiment.yaml", "specSha256"), ("policy.yaml", "policySha256")):
+            expected_file = manifest.get(key)
+            if expected_file is None:
+                # 旧执行包清单没有这两个字段；不能因此把旧状态判成漂移。
+                continue
+            if sha256_text((bundle / file).read_text(encoding="utf-8")) != expected_file:
+                raise ExperimentError(f"E_INPUT_DRIFT：{file} 与执行包摘要不符，请重新生成实验")
+        if initializing:
+            seed_expected = manifest.get("seedSha256")
+            if (seed_expected is not None
+                    and content_digest(session.spec.seed_files, session.spec.seed_text)
+                    != seed_expected):
+                raise ExperimentError("E_INPUT_DRIFT：初始版本与执行包摘要不一致")
+            if manifest.get("policySha256") is not None:
+                policy_path = session.config_snapshot.get("policy_file")
+                if (not policy_path
+                        or Path(policy_path).resolve() != (bundle / "policy.yaml").resolve()):
+                    raise ExperimentError("E_INPUT_DRIFT：请使用执行包中的 policy.yaml 启动")
+        expected = manifest.get("samples")
+        if expected is not None:
+            actual = session.dataset if initializing else _dataset(
+                session.spec, SampleStore(root=Path(manifest["root"])))
+            if (actual.get("missing") or actual.get("sample_digests") != expected
+                    or actual.get("sample_eligibility") != session.dataset.get("sample_eligibility")
+                    or ("sampleEligibility" in manifest and
+                        actual.get("sample_eligibility") != manifest["sampleEligibility"])):
+                raise ExperimentError("E_INPUT_DRIFT：样本缺失、用途、状态或内容已变化，请恢复原样本或新建实验")
+        if initializing:
+            session.prep["inputs"] = {"manifest": sha256_text(text), "state": _freeze_inputs(session),
+                                      "bundle": str(bundle)}
+        if not initializing:
+            _verify_boundary(session)
+    except ExperimentError:
+        raise
+    except (OSError, KeyError, TypeError, ValueError, StoreError) as exc:
+        raise ExperimentError(f"E_INPUT_DRIFT：无法核对冻结输入，请检查执行包和样本库。{exc}") from exc
+
+
+def _verify_boundary(session: ExperimentSession) -> None:
+    ref = session.evaluation_boundary
+    if not isinstance(ref, dict) or not ref:
+        return
+    report = eval_boundary.check(ref)
+    if not report.get("ok"):
+        detail = "；".join(
+            f"{item.get('code')}: {item.get('detail')}"
+            for item in report.get("problems") or [])
+        eval_boundary.invalidate(ref, code="E_EVAL_INTEGRITY",
+                                 message="评估边界校验失败：" + detail)
+        raise ExperimentError("E_EVAL_INTEGRITY：评估边界校验失败：" + detail)
+    data = eval_boundary.state(ref)
+    if data.get("status") not in ("active", None):
+        detail = "；".join(
+            f"{item.get('code')}: {item.get('message', '')}"
+            for item in data.get("problems") or [])
+        raise ExperimentError(
+            f"E_EVAL_INTEGRITY：评估边界状态为 {data.get('status')}：{detail or '结果不可信'}")
+
+
+def _freeze_boundary(root: Path, base: Path, session: ExperimentSession) -> Dict[str, Any]:
+    store = SampleStore(base=base)
+    roles: Dict[str, List[str]] = {}
+    for role, ids in session.spec.samples.items():
+        for sample_id in ids:
+            roles.setdefault(str(sample_id), []).append(str(role))
+    rows: List[Dict[str, Any]] = []
+    for sample_id in sorted(roles):
+        row: Dict[str, Any] = {"id": sample_id, "role": ",".join(roles[sample_id])}
+        try:
+            sample = store.require(sample_id)
+        except StoreError:
+            rows.append(row)
+            continue
+        path = None
+        for candidate in (store.path_for(sample_id), store.core_path_for(sample_id)):
+            if candidate.is_file():
+                path = candidate
+                break
+        if path is not None:
+            row["livePath"] = str(path.resolve())
+        row["content"] = sample.to_dict()
+        rows.append(row)
+    policy = session.config_snapshot.get("policy")
+    definition = {
+        "experimentId": session.spec.id,
+        "target": session.spec.target,
+        "component": session.spec.component,
+        "scopeRegions": list(session.spec.scope_regions),
+        "baseRev": session.spec.base_rev,
+        "seedDigest": content_digest(session.spec.seed_files, session.spec.seed_text),
+        "sampleRoles": {role: list(ids) for role, ids in session.spec.samples.items()},
+        "policyHash": (policy_hash(policy) if isinstance(policy, dict)
+                       else session.config_snapshot.get("policy_hash")),
+        "policy": policy if isinstance(policy, dict) else None,
+        "budget": {arm.name: dict(arm.budget) for arm in session.spec.arms},
+        "limits": dict(session.automation.get("limits") or {}),
+        "scoring": {"id": "rsi_search", "version": "v1",
+                    "mainMetric": "resolution", "aggregate": "mean_score"},
+        "sealedPurposes": list(eval_boundary.SEALED_SEARCH_PURPOSES),
+    }
+    return eval_boundary.create(
+        root, base, kind="search", experiment_id=session.spec.id,
+        subjects=[{"kind": "experiment", "id": session.spec.id}],
+        definition=definition, samples=rows,
+        sealed_purposes=eval_boundary.SEALED_SEARCH_PURPOSES)
+
+
+def _integrity_code(exc: BaseException) -> str:
+    text = str(exc)
+    for code in ("E_INPUT_DRIFT", "E_EVAL_INTEGRITY", "E_SEALED_FEEDBACK"):
+        if code in text:
+            return code
+    return ""
+
+
+def _mark_integrity_failure(state_path: Path, exc: BaseException,
+                            evidence: Optional[Dict[str, Any]] = None) -> None:
+    """把输入/边界异常落成暂停状态，并在有边界时保留隔离证据。"""
+    code = _integrity_code(exc)
+    if not code:
+        return
+    try:
+        raw = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    boundary = raw.get("evaluation_boundary")
+    if isinstance(boundary, dict) and boundary.get("id"):
+        try:
+            if code == "E_SEALED_FEEDBACK":
+                if eval_boundary.state(boundary).get("status") != "quarantined":
+                    eval_boundary.quarantine(boundary, code=code, message=str(exc),
+                                             evidence=evidence)
+            elif code == "E_EVAL_INTEGRITY":
+                # _verify_boundary 已经写入带具体问题的不可信状态，这里只补暂停。
+                if eval_boundary.state(boundary).get("status") == "active":
+                    eval_boundary.invalidate(boundary, code=code, message=str(exc),
+                                             evidence=evidence)
+            else:
+                eval_boundary.invalidate(boundary, code=code, message=str(exc),
+                                         evidence=evidence)
+        except (OSError, ValueError):
+            pass
+    raw["paused"] = True
+    automation = raw.get("automation") if isinstance(raw.get("automation"), dict) else {}
+    automation["integrity_error"] = {"code": code, "message": str(exc), "at": now_iso()}
+    raw["automation"] = automation
+    try:
+        write_state_json(Path(state_path), raw)
+    except OSError:
+        pass
+
+
+def _guard_sealed(session: ExperimentSession, pending: Dict[str, Any]) -> None:
+    ref = session.evaluation_boundary
+    if not isinstance(ref, dict) or not ref:
+        return
+    action = pending.get("action") if isinstance(pending.get("action"), dict) else {}
+    if action.get("kind") != "evaluate":
+        return
+    sample_id = str(action.get("sample_id") or action.get("sampleId") or "")
+    if not sample_id:
+        return
+    if sample_id in set(eval_boundary.sealed_ids(ref)):
+        eval_boundary.quarantine(ref, code="E_SEALED_FEEDBACK",
+                                 message=f"封存样本 {sample_id} 不能进入搜索评估",
+                                 evidence={"action": pending})
+        raise ExperimentError(
+            f"E_SEALED_FEEDBACK：封存样本 {sample_id} 不能进入搜索评估")
+
+
+def _load(path: Path, *, check_inputs: bool = True) -> ExperimentSession:
     data = json.loads(path.read_text(encoding="utf-8"))
-    return ExperimentSession.from_dict(data)
+    session = ExperimentSession.from_dict(data)
+    if check_inputs:
+        _check_inputs(session)
+    return session
 
 
 def _save(path: Path, session: ExperimentSession) -> None:
@@ -110,6 +318,9 @@ def _append_event(session: ExperimentSession, kind: str, **extra: Any) -> None:
 
 def _action_fields(action: Dict[str, Any]) -> Dict[str, Any]:
     fields: Dict[str, Any] = {"action_kind": str(action.get("kind") or "")}
+    for key in ("phase", "variant", "unit_id", "action_id"):
+        if action.get(key) is not None:
+            fields[key] = str(action[key])
     candidate = action.get("candidate_id") or action.get("candidateId")
     if candidate is not None:
         fields["candidate"] = str(candidate)
@@ -124,6 +335,8 @@ def _append_issued_event(session: ExperimentSession, pending: Dict[str, Any]) ->
     if not action:
         return
     fields = _action_fields(action)
+    if pending.get("arm"):
+        fields["arm"] = str(pending["arm"])
     if pending.get("loop"):
         fields["loop"] = str(pending.get("loop"))
     if pending.get("eval") is True:
@@ -136,6 +349,8 @@ def _append_applied_event(session: ExperimentSession, pending: Dict[str, Any],
     action = pending.get("action") if isinstance(pending.get("action"), dict) else {}
     kind = str(action.get("kind") or "")
     fields = _action_fields(action)
+    if pending.get("arm"):
+        fields["arm"] = str(pending["arm"])
     if pending.get("loop"):
         fields["loop"] = str(pending.get("loop"))
     if pending.get("eval") is True:
@@ -152,6 +367,28 @@ def _append_applied_event(session: ExperimentSession, pending: Dict[str, Any],
     if kind == "evaluate":
         if "score" in result:
             fields["score"] = result.get("score")
+        details = result.get("score_details")
+        if isinstance(details, dict):
+            # Only numeric, evaluator-supplied dimensions. Do not copy raw
+            # prompts, expected output, trace bodies or model reasoning.
+            from math import isfinite
+            def numeric(v):
+                return type(v) in (int, float) and -1e12 <= v <= 1e12 and isfinite(v)
+
+            dimensions = []
+            parts = details.get("dimensions")
+            for part in (parts[:64] if isinstance(parts, list) else []):
+                if not isinstance(part, dict) or not isinstance(part.get("name"), str):
+                    continue
+                if not numeric(part.get("score")):
+                    continue
+                dimensions.append({"name": part["name"][:80], **{
+                    k: part[k] for k in ("score", "weight", "contribution") if numeric(part.get(k))}})
+            fields["score_details"] = {
+                **{k: details[k][:100] for k in ("scorer", "version", "trace_id")
+                   if isinstance(details.get(k), str)},
+                "dimensions": dimensions,
+            }
         if result.get("feedback") is not None:
             fields["feedback"] = str(result.get("feedback") or "")
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
@@ -220,6 +457,7 @@ def _dataset(spec: Any, store: SampleStore) -> Dict[str, Any]:
     """按 spec 的角色记录样本 id 与内容摘要；本地找不到的样本记为 missing。"""
     roles = {role: list(ids) for role, ids in spec.samples.items()}
     digests: Dict[str, Optional[str]] = {}
+    eligibility = {}
     missing: List[str] = []
     for ids in roles.values():
         for sample_id in ids:
@@ -230,7 +468,9 @@ def _dataset(spec: Any, store: SampleStore) -> Dict[str, Any]:
                 missing.append(sample_id)
                 continue
             digests[sample_id] = _sample_digest(sample)
-    return {"roles": roles, "sample_digests": digests, "missing": sorted(missing)}
+            eligibility[sample_id] = [sample.purpose, sample.status]
+    return {"roles": roles, "sample_digests": digests, "missing": sorted(missing),
+            "sample_eligibility": eligibility}
 
 
 def _config_snapshot(policy: Dict[str, Any], args: argparse.Namespace) -> Dict[str, Any]:
@@ -370,16 +610,20 @@ def cmd_arms_init(args: argparse.Namespace) -> int:
         session.automation.update(limits=limits, started_epoch=time.time())
         # run.json 与 state.prep 的 started_at 是同一个时刻，两处能对上。
         run = _prep_session(args, session, now_iso())
+        _check_inputs(session, initializing=True)
         spec = session.spec
         if any(get_loop(arm.loop).fixed_roles for arm in spec.arms):
             training = {sid for arm in spec.arms for ids in spec.data_for(arm).values() for sid in ids}
             guard_isolated_samples(args, sorted(training), spec.samples[spec.eval_role])
+        session.evaluation_boundary = _freeze_boundary(
+            Path(args.root or ".").resolve(), evolve_base(args), session)
         _save(state, session)
         if run is not None:
             write_json_atomic(Path(session.prep["bundle"]) / "run.json", run)
         _append_event(session, "run_started", automation_mode=mode,
                       reason=str(session.spec.composition))
-    except (ExperimentSpecError, LoopError, PolicyError, RecipeError) as exc:
+    except (ExperimentSpecError, LoopError, PolicyError, RecipeError,
+            eval_boundary.BoundaryError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_STATE
     except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -412,6 +656,7 @@ def cmd_arms_next(args: argparse.Namespace) -> int:
         _touch_run(session)
         print(json.dumps(action, ensure_ascii=False, indent=2))
     except (ExperimentError, LoopError) as exc:
+        _mark_integrity_failure(state, exc)
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_STATE
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -424,7 +669,7 @@ def cmd_arms_next(args: argparse.Namespace) -> int:
 def cmd_arms_control(args: argparse.Namespace) -> int:
     state = Path(args.state)
     try:
-        session = _load(state)
+        session = _load(state, check_inputs=args.command not in ("pause", "stop"))
         if args.command == "pause":
             if session.phase == "done":
                 raise ExperimentError("experiment has completed")
@@ -450,6 +695,7 @@ def cmd_arms_control(args: argparse.Namespace) -> int:
                           "waiting_approval": session.awaiting_approval()},
                          ensure_ascii=False, indent=2))
     except (ExperimentError, LoopError) as exc:
+        _mark_integrity_failure(state, exc)
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_STATE
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -474,13 +720,39 @@ def cmd_arms_apply(args: argparse.Namespace) -> int:
         if action_id is not None and "action_id" not in result:
             result["action_id"] = action_id
         before_ids = _candidate_ids(session)
+        _guard_sealed(session, pending)
+        before = session.loop.result() if session.loop and not pending.get("eval") else {}
         session.apply(pending, result)
+        notices = []
+        if before:
+            after = session.loop.result()
+            new, old = after.get("best_score"), before.get("best_score")
+            if isinstance(new, (int, float)) and (old is None or new > old):
+                notices.append({"kind": "new_best" if old is not None else "first_score",
+                                "candidate": after.get("best_id"), "score": new, "previous": old})
+            old_active, active = before.get("active_id"), after.get("active_id")
+            if active and old_active and active != old_active and active in before_ids:
+                notices.append({"kind": "active_changed", "from": old_active, "to": active})
+            if kind == "evaluate":
+                candidate = pending["action"].get("candidate_id")
+                row = next((r for r in after.get("candidates") or []
+                            if isinstance(r, dict) and r.get("id") == candidate), {})
+                parent = next((r for r in after.get("candidates") or []
+                               if isinstance(r, dict) and r.get("id") == row.get("parent")), {})
+                scores, baseline = row.get("scores") or {}, parent.get("scores") or {}
+                if scores and set(scores) == set(baseline) == set(after.get("search_samples") or []):
+                    down = sum(1 for k, v in scores.items() if v < baseline[k])
+                    if down:
+                        notices.append({"kind": "regression", "candidate": candidate,
+                                        "parent": row["parent"], "lower_scores": down})
         _save(state, session)
         _append_applied_event(session, pending, result, before_ids)
         _touch_run(session)
-        print(json.dumps({"arm": pending["arm"], "applied": kind},
+        print(json.dumps({"arm": pending["arm"], "applied": kind,
+                          **({"progress": notices} if notices else {})},
                          ensure_ascii=False, indent=2))
     except (ExperimentError, LoopError) as exc:
+        _mark_integrity_failure(state, exc)
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_STATE
     except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -564,6 +836,8 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
             if action.get("action_id") is not None and "action_id" not in receipt:
                 receipt = {**receipt, "action_id": action["action_id"]}
             before_ids = _candidate_ids(session)
+            _check_inputs(session)
+            _guard_sealed(session, pending)
             session.apply(pending, receipt)
             _save(state, session)
             _append_applied_event(session, pending, receipt, before_ids)
@@ -578,8 +852,9 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
         return 0 if not status.startswith("missing_executor:") else EXIT_STATE
     except (ExperimentError, LoopError, StageError, OSError, ValueError,
             subprocess.SubprocessError) as exc:
+        _mark_integrity_failure(state, exc)
         try:
-            failed = _load(state)
+            failed = _load(state, check_inputs=False)
             failed.automation["execution_error"] = str(exc)
             failed.paused = True
             _save(state, failed)
@@ -783,7 +1058,27 @@ def _search_record(session: ExperimentSession, result: Dict[str, Any]) -> Dict[s
         # 记录与实验配置包的对应关系：面板据此从记录反查实验配置包。
         record["prep"] = {key: session.prep.get(key) for key in
                           ("id", "bundle", "manifest", "spec", "started_at")}
+    if session.evaluation_boundary:
+        record["evaluation_boundary"] = eval_boundary.summary(
+            session.evaluation_boundary, verify=True)
     return record
+
+
+def _write_search_report(session: ExperimentSession, result: Dict[str, Any],
+                         event_id: str) -> None:
+    """Refresh derived facts, preserving Agent notes in the separate report.md."""
+    if not session.prep.get("bundle"):
+        return
+    from _fs import atomic_write_text
+    from ..search_report import render, summarize
+    bundle = Path(session.prep["bundle"])
+    facts = summarize(result, _arm_candidates, _trace_name(session), event_id)
+    facts["boundaryId"] = (session.evaluation_boundary or {}).get("id")
+    facts["policyHash"] = session.config_snapshot.get("policy_hash")
+    facts["usage"] = _usage(result["arms"])
+    facts["generatedAt"] = now_iso()
+    atomic_write_text(bundle / "report.generated.md", render(facts))
+    write_json_atomic(bundle / "report.generated.json", facts)
 
 
 @_state_locked
@@ -800,10 +1095,12 @@ def cmd_arms_result(args: argparse.Namespace) -> int:
             print(f"search record: {event.get('event_id')}", file=sys.stderr)
             try:
                 _update_run_registration(session, event, result)
+                _write_search_report(session, result, str(event.get("event_id") or ""))
             except OSError as exc:
-                print(f"warning: 运行登记文件没有更新：{exc}", file=sys.stderr)
+                print(f"warning: 搜索已归档，运行登记或报告未更新：{exc}", file=sys.stderr)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ExperimentError, LoopError, RSIStoreError, RecordError) as exc:
+        _mark_integrity_failure(Path(args.state), exc)
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_STATE
     except (OSError, ValueError, json.JSONDecodeError) as exc:

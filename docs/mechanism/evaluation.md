@@ -425,7 +425,7 @@ regression 预算：`cost.runs.regression_pairs` 默认 6，`regression_full_pai
 
 test / regression runner：`stage plan --stage test|regression` 生成任务，`stage run` 按外部 command 执行每个样本/arm，`stage report` 对 test 走 exact gate、对 regression 走硬失败。`--update-stage` 在 test 报告后把 `eval/test-stage.yaml` 标成 `complete`；`--record` 在 regression 报告后写一条 `insufficient` 结论（`pool=regression-smoke`），供 readback 与零数据冒烟使用。
 
-执行方从 `tasks.json` 只拿到输入，样本路径也不进任务文件；答案在 `judge-input.json`，运行环境应只让 judge 读输出目录。test 只用 `test-stage.yaml` 的 `selected`，regression 默认取 `regression_pairs` 条，`--full` 取全量。command 通过环境变量拿到 `SLEUTH_TRACE` / `SLEUTH_OUT` 等路径，必须写出这两个文件；runner 本身不调用模型。
+执行方从 `tasks.json` 只拿到输入，样本路径也不进任务文件；新建阶段任务的答案只从冻结样本读取。旧任务没有登记边界时仍可读取原答案文件。评分前核对任务清单、样本、预算和停止条件，报告阶段另核对策略。每次评分要求新生成的二值回执。同一系统用户仍能读取冻结目录，尚需独立运行环境。test 只用 `test-stage.yaml` 的 `selected`，regression 默认取 `regression_pairs` 条，`--full` 取全量。command 通过环境变量拿到 `SLEUTH_TRACE` / `SLEUTH_OUT` 等路径，必须写出这两个文件；runner 本身不调用模型。
 
 仓库提供一个参考 adapter：`python3 scripts/agent_adapter.py --agent dsh` 默认走 DSH headless，`--agent claude` 走 Claude Code，`--agent echo` 只用于冒烟，`--agent command` 读 `SLEUTH_AGENT_CMD`。这组命令面向终端、CI 与无人值守，Desktop 会话内的提案与实验不经过它；两种执行方式的分工见本文「评估集怎么被使用」一节。stage plan 会拒绝来源命中 `eval/holdout.yaml` 的 test/regression 样本。
 
@@ -543,6 +543,22 @@ python3 scripts/evolve.py experiment arms init --spec <spec.yaml> --state <state
 
 `experiment arms` 支持多组对照与顺序链。每组使用同一批样本和独立预算，结束后在共同 dev/eval 样本上复评。主组（进入最终判定的组）在 spec 里预先声明；未声明时取第一个搜索组，没有搜索组时取第一个对照组，最终合入仍走配对门。搜索循环内的接受与拒绝写决策记录（`<state>.decisions.jsonl`），不是 `Conclusion`。
 
+### 3.12 评估边界（Q89–Q94，部分实现）
+
+优化与正式验证在开始时冻结评估条件。`scripts/evolve/eval_boundary.py` 把评分器源码（`scripts/evolve` 包与 `judge_adapter.py`、`eval_arena.py` 等入口）、策略、评分定义、样本内容、预算与停止规则写入 `<base>/eval-boundaries/<id>/`，清单记录每个文件的摘要和边界 id。搜索实验（`experiment arms init`）、验证实验（`experiment flow`）、test/regression（`stage plan`）、组合验证和 CLI `pilot prepare` 在创建任务时建立边界。
+
+读取或写入评估结果前校验边界：
+
+- 受保护副本、清单或边界 id 不一致时抛 `E_EVAL_INTEGRITY`，搜索运行状态暂停，边界标为不可信；记录里的 `evaluation_boundary.trusted` 为 false，信任摘要显示警告。
+- 评分器源码或样本文件在冻结后变化时按同一规则处理。`stage judge` 使用冻结副本中的 `judge_adapter.py` 与样本 `expected`，不回退到工作区脚本。
+- 阶段任务冻结任务清单摘要；judge 必须为本次评分生成独立回执并返回整数 0 或 1，不复用旧回执；答案缺失时拒绝评分。
+- 搜索评估动作引用 `test` 或 `holdout` 样本时抛 `E_SEALED_FEEDBACK`，保存动作证据到边界隔离区并暂停运行。test/regression 报告记录 `sealedUses`，反馈不进入搜索动作。
+- 创建 PR、组合交付、Agent 交付任务和导出补丁前，按提案编号、固定补丁摘要与来源实验查找相关边界；存在不可信或已隔离边界时拒绝交付（`proposal_delivery._require_trusted_delivery`、`rsi_prep.action_proposal_export`）。
+
+边界摘要与记录一起写入 `evaluation_boundary` 字段：`id`、`kind`、`trusted`、`problems`、`sealedSamples`、`sealedUses`、`evaluator`。旧状态没有这个字段时跳过检查。
+
+这一层还不是操作系统级隔离：本机同一用户仍能改写边界副本与清单，评分器、样本与计量也仍在同一个用户下运行。独立运行环境、可信计量，以及 Q93 的硬编码、跳过任务、绕过评估、依赖合理性审查尚未实现，Wild Mode 仍禁用。Q91 的新指标探索与正式分离、Q92 的评分器校准沿用现有 `judge-calibration` 记录，本边界不新增评分语义。
+
 ## 4 边界与失败模式
 
 | 情形 | 行为 | 细则 |
@@ -571,6 +587,7 @@ python3 scripts/evolve.py experiment arms init --spec <spec.yaml> --state <state
 - 适配器层与旧脚本薄壳：`scripts/evolve/adapters/` 已落地；旧脚本仍是实现源，适配器只做包装，不复制评分与派发规则；`judge-stats` 对跨池和吸收失效有守卫。
 - 无回归范围、`ground_truth` 与重放版本写进影响记录。
 - issue 回放校准集、交叉验证样本与保留测试集：`eval/issue-replay/`；`eval/holdout.yaml` 按内容哈希封存（`scripts/holdout.py --check`）。
+- 评估边界第一版：`scripts/evolve/eval_boundary.py` 冻结评分器、样本与评分条件，校验输入与评分器变化，阻断不可信结果的交付；独立运行环境与可信计量尚未实现（3.12）。
 
 ### 5.2 蓝图
 

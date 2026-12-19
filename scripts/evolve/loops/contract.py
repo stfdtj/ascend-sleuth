@@ -171,6 +171,7 @@ class LoopSpec:
     restore: Optional[Callable[[Dict[str, Any]], Any]] = None
     fixed_roles: Tuple[str, ...] = ()
     supports_files: bool = False
+    monitor: Dict[str, str] = field(default_factory=dict)
     param_help: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     def validate(self) -> "LoopSpec":
@@ -206,6 +207,11 @@ class LoopSpec:
                     raise LoopError(f"loop {self.id}: param_help.{name}.{key} must be non-empty text")
         if self.restore is not None and not callable(self.restore):
             raise LoopError(f"loop {self.id}: restore is not callable")
+        if not isinstance(self.monitor, dict) or (self.monitor and (
+                self.monitor.get("view") not in ("tree", "round", "train", "audit", "base")
+                or any(not isinstance(self.monitor.get(k), str) or not self.monitor[k].strip()
+                       for k in ("role", "rule", "aggregation")))):
+            raise LoopError(f"loop {self.id}: invalid monitor view, role, aggregation or rule")
         if not isinstance(self.supports_files, bool):
             raise LoopError(f"loop {self.id}: supports_files must be boolean")
         kinds = [spec.kind for spec in self.actions]
@@ -313,11 +319,12 @@ def decision_record(loop_id: str, kind: str, *, run: str = "", step: int = 0,
                     score: Optional[float] = None,
                     baseline: Optional[float] = None,
                     accepted: Optional[bool] = None,
-                    reason: str = "") -> Dict[str, Any]:
+                    reason: str = "", from_candidate: str = "") -> Dict[str, Any]:
     """决策记录的统一形状；循环只追加，不就地改写。"""
     return {
         "run": str(run), "loop": str(loop_id), "kind": str(kind),
         "step": int(step), "candidate": str(candidate), "parent": str(parent),
         "score": score, "baseline": baseline, "accepted": accepted,
         "reason": str(reason), "at": now_iso(),
+        **({"from_candidate": from_candidate} if from_candidate else {}),
     }
