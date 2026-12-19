@@ -8,6 +8,8 @@ E09 修复的交付提交为 `18d6a6ed`，单测提交为 `7244c765`。验收用
 
 本轮 F01/F21 修复提交为 `c5c45cd7`，单测提交为 `c1e4d006`；验收 JSON 与回归日志提交为 `31109fdf`，六张截图分别提交为 `d6ce9fa6`、`8abcc979`、`099dbeb9`、`093c71cf`、`03a6acc0`、`3d60f730`（证据末端为 `3d60f730`）。验收用隔离 clone `D:\Record\ux-f21`（仍检出 `87c4093b`，临时叠加 worktree 当轮改后的 `scripts/rsi_prep.py`，未提交到 clone）、dev 宿主 8784 与新 Chromium 上下文；dev 宿主从 worktree 读取 `client.js` 与 `host/index.js`，Python 由 clone 执行。三个运行由真实 `experiment arms` CLI 处理合成文本并写入 clone 运行时目录：两个已收尾，一个停在 pending reflect 且绑定合成会话 ID；`run.json` 的部分展示字段由种子脚本覆写以固定测试时间。没有真实 DSH 会话、模型、Agent 或正式评估；dev 宿主没有 `sessionController`，关联会话状态不可读。F21 的修复前后浏览器检查在第三个运行加入前完成，F01 检查在加入后进行。验收时修复尚未提交，提交内容与验收代码一致；验收后 8784 已停止监听。
 
+F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的 worktree 代码验收：dev 宿主 8784 从 worktree 读取 `client.js` 与 `host/index.js`，Python 由隔离 clone `D:\Record\ux-f21`（检出 `87c4093b`，保留既有临时改动，未提交）执行，新 Chromium 上下文（1440×1000、zh-CN）加载页面。运行时夹具 `fm-lineage-run` 由真实 `experiment arms` CLI 处理合成顺序臂文本到完成（两臂 gepa，各 population=2、target_runs=12；14 步、31 事件、12 条 evaluate），`arm_seed_sources.second` 显式指向 `first:c1`。合成 `started_at` 与文件 mtime 由种子脚本设置，约 4 小时 53 分的墙钟是夹具值。没有真实 DSH 会话、模型、Agent、评估器或正式提案验证。修复前浏览器记录 9 项失败、控制台无错误通过（`artifacts/test-results/fm-before.json`）；最终代码浏览器 **10 passed / 0 failed、uiLogs 为空**（`fm-after.json`、`fm-browser.txt`）。验收后 dev 宿主已停止。产品修复提交 `b5c6e4ec`、单测 `9071f6f0`、验收与回归日志 `90e649b8`、两张压缩截图 `14750e7b` 与 `6805d954`。
+
 ## 已修复
 
 ### UX-01 P0：首次打开没有默认范围和样本，点“开始实验”后才发现缺样本
@@ -680,6 +682,62 @@ E09 修复的交付提交为 `18d6a6ed`，单测提交为 `7244c765`。验收用
 
 **限定**：通过的是合成运行、真实浏览器 DOM 与路由注入的固定延迟；未验证真实网络超时、断网、服务端挂起数分钟、多个标签页并发或真实 DSH/Agent/模型。快速切换旧回包不覆盖新实验、离开与关闭停止轮询是既有行为，修复只增加上一轮未结束时的防重，不改变这些行为。`inFlight` 假定 `props.prep` 返回 Promise（正常 RPC 路径）；同步抛出的非典型调用不在本次覆盖内。
 
+### UX-36 P0：跨臂继承的 seed 被当成根节点，候选树丢边
+
+**用户操作**：查看一个顺序双臂运行（`first` 之后跑 `second`，第二臂的 seed 来源显式记录为第一臂的 `c1`）的「候选关系」。
+
+**预期**：`second:seed` 显示在 `first:c1` 下，并标明继承来源；不凭同名 ID 猜测关系，多父、缺失父和环也不能让树崩掉或静默丢边。
+
+**实际**：修复前 `buildCandidateTree` 只按同臂 `parentIds` 连边，`second:seed` 成了第二个根，`first:c1 → second:seed` 的跨臂继承边丢失。
+
+**修复**：`lib/client.js` 的 `buildCandidateTree` 在节点有显式 `inheritedFrom {arm, candidateId}` 时增加跨臂父边，不按同名 ID 猜测；节点键用 `arm:candidateId`，新增 `parentKeys`/`unresolvedParentKeys` 并把 `inheritance` 记为 `recorded/partial/missing/none`。多父节点挂到每个父的 `children`；缺失父保留 key 并显示缺失；全环无根时回退所有节点为 roots，展开按 ancestry 路径防环并显示「循环父关系，停止展开：…」。详情「父候选」、候选表与继承文字都使用解析后的树。**已知边角未修**：自引用的 `parentIds` 只含自身 `candidateId` 时会得到 `inheritance='missing'` 但 `unresolvedParentKeys=[]`，本轮没有实测或修复。
+
+**已验证**：浏览器中 4 个节点的父子关系为 `first:seed`（根）→ `first:c1` → `second:seed`（继承）→ `second:c1`，点击 `second:c1` 评分点后详情仍归属该候选；`fm-client.txt` 中新增单测覆盖显式继承、缺失/部分缺失、多父、全环回退与渲染截断。**限定**：只有缩进树与详情列表，不是可交互图形 DAG（F07）；多父、缺失、环只在单测，未用真实合并/多臂运行浏览器验收。
+
+### UX-37 P0：把搜索预算的 1204 当成「已记录 Token 总计」，漏掉臂后复评 756
+
+**用户操作**：查看完成的双臂运行，对照逐次评估事件与预算用量。
+
+**预期**：搜索预算与两种评估的已记录消耗分开说明，合计来自真实事件；缺字段、截断或非评估事件不能被混入或当 0。
+
+**实际**：修复前 KPI 只显示搜索 `budget.totals.tokens.used=1204`，而 12 条 evaluate 事件累计为 1960，其中 4 条臂后复评（`eval=true`）合计 756；页面没有图表能看出差异。直接用名称「Token 总计」还会让读者误以为它已覆盖 Worker、诊断 Agent、judge 或计费总额。
+
+**修复**：`lib/client.js` 新增 `monitorTokenUsage(events, totals, eventCount)`。KPI 改名为「已记录 Token 总计」，精确显示 `搜索 1204 + 臂后复评 756 = 1960`（1204 格式化为 `1.2K`，1960 为 `2K`）；搜索 Token 仍取 `budget.totals.tokens.used`，臂后复评只从 `eval===true` 的 evaluate 事件汇总，预算与复评不混。evaluate 事件缺 token 时复评合计/总计为 null；`eventCount` 大于当前事件总数视为截断，复评合计/总计为 null；非 evaluate 事件的 token 不计入图；无复评事件时复评记 0；空数据不抛。界面明确当前事件只带评估 Token，优化 Worker、诊断 Agent、judge 未单独记录、无 billed 口径、未记录不按 0。
+
+**已验证**：浏览器读到 12 根逐次评估柱，token 依次为 `90,101,123,134,145,156,167,178,200,211,222,233`（合计 1960），搜索 8 柱合计 1204，臂后复评 4 柱（145、156、222、233）合计 756；页面合计与 `budget.totals.tokens.used`、evaluate 事件求和一致。单测另覆盖缺 token、截断、非评估事件、无复评、空数据。**限定**：数字来自合成运行与事件记录，不是真实模型计费或正式验证；`decisions` 没有单独的 usage 字段，1960 是 evaluate 事件 token 累计；RSIStore/Trace 的真实分账未验，因为现有事件未分账。
+
+### UX-38 P1：监控没有预算进度条、评分趋势和 Token 图
+
+**用户操作**：想从首屏看出还剩多少预算、各臂分数是否变好、Token 花在哪些评估上。
+
+**预期**：有记录时用进度条给已用/剩余/上限，无上限或未记录明确区分；评分图同时有候选点、历史最优、C0 与图例；Token 图有逐次柱和累计曲线并区分搜索/臂后复评。没有采集的数据不画假值。
+
+**实际**：修复前只有 KPI 数字、运行记录与逐次评估表；没有预算条、候选评分 SVG 或 Token 柱图。
+
+**修复**：新增 `MonitorBudgetMeter`（「预算与用量」卡，target_runs / worker_calls / tokens / wall_time 四项）、`MonitorTrend`（每臂一个 SVG，0..domain 网格与刻度、候选均分实线、累计历史最优虚线、C0 横虚线、可选 `target_score` 线与样本点；点 `role=button tabindex=0` 点击/Enter/Space 选中候选）、`MonitorTokenChart`（每评估事件一根柱区分搜索与臂后复评，叠加累计已记录 Token 折线，精确合计与文字图例）。无上限写「未设置上限」；已用未记录写「已用未记录」，已知上限时补「上限 24 · 剩余未记录（缺已用）」；已有已用且上限大于 0 才画 `progressbar` 与占比，超额另有样式，未用 0 代替未知。评分 KPI 显示同臂初始、差值、方向；Token KPI 见 UX-37；图点文字与详情联动见 UX-40。
+
+**已验证**：浏览器中评估调用 `已用 12 / 上限 24 · 剩余 12`（`progressbar` now 12、max 24），Worker `已用 2 · 未设置上限`，搜索 Token `已用 1.2K · 未设置上限`，墙钟 `已用 4 小时 53 分 · 未设置上限`；两臂各 2 个评分点，历史最优/初值线存在，Token 图 12 柱与累计线可见。单测覆盖无上限、已用缺失有上限、超额、键盘选中、目标线（`targetScore=0.8`）。**限定**：墙钟/时间口径残余见 UX-39；fixture 的 `target_score=null`，目标线没有浏览器实点；缺已用/超额/格式化边界由单测，未做暗色主题对比度或大规模点数验收。证据：`artifacts/fm-after-monitor.jpg`、`fm-after-evaluations.jpg`、`fm-after.json`、`fm-client.txt`。
+
+### UX-39 P1：把事件记录时间写成「时间」，容易误读成诊断耗时
+
+**用户操作**：查看逐次评估表的「时间」列和运行墙钟，判断诊断花了多久。
+
+**预期**：区分事件写入时刻、实验墙钟、逐样本诊断耗时与单动作等待时长；没有采集的耗时明确说没有，不拿时间戳冒充。
+
+**实际**：修复前表头写「时间」，页面没有说明它只是事件写入时刻；也没有说明墙钟的含义或逐样本耗时是否已采集。
+
+**修复**：逐次评估表头改为「记录时间」，表下说明记录时间来自评估事件写入时刻，不是诊断耗时，耗时尚未采集；时间线使用「记录于」；预算卡墙钟明确「这是实验墙钟，不是诊断耗时。逐样本耗时与单动作等待时长尚未采集」，完成/停止运行用 `startedAt → data.updatedAt`，运行态用当前时间。`formatDuration` 显示墙钟，17559 秒显示为「4 小时 53 分」而非 K 形式。
+
+**已验证**：浏览器表头为 `范围、候选、样本、评分、Token、记录时间`，记录时间说明与墙钟说明均存在；单测验证 17559 秒格式。**限定**：只纠正口径，真实逐样本诊断耗时和按候选汇总的耗时没有采集、也没有绘制，F13 因此只部分通过。
+
+### UX-40 P1：评分趋势图点因 key 为 undefined 丢失
+
+**修复过程发现**：原始 monitor candidates 没有 `node.key`，第一版趋势图用 `point.key` 作 React key 与选择标识，浏览器控制台出现 key 警告，4 个点没有按预期渲染。
+
+**修复**：所有图点、选中比较与详情联动改用 `candidateKey(item)`（`arm:candidateId`）；`<title>` 与无障碍标签给出候选、评分、较 C0 变化量、样本 n/total 与臂名，点击、Enter、Space 选中，Tab 不触发，悬停或聚焦可读原生 title。
+
+**已验证**：浏览器最终 4 个点 key 为 `first:seed`、`first:c1`、`second:seed`、`second:c1`，点击 `second:c1` 后详情标题仍为该候选，控制台无错误或 key 警告；单测覆盖唯一 key、role/tabIndex、title 内容、click/Enter/Space 选中。**限定**：仅 SVG 原生 `<title>`，没有自定义浮层；未显示真实时间、目标线未浏览器验收、暗色主题对比度未验，F19 只部分通过。**本轮截图与 before/after JSON**：`artifacts/fm-after-monitor.jpg`、`artifacts/fm-after-evaluations.jpg`、`artifacts/test-results/fm-before.json`、`fm-after.json`、`fm-browser.txt`。
+
 ## 仅重验通过（未改产品代码）
 
 ### B11 P1：单文件种子可读取和手工改写，清空后回到自动基线，变更范围清掉旧种子
@@ -701,7 +759,7 @@ E09 修复的交付提交为 `18d6a6ed`，单测提交为 `7244c765`。验收用
 | 编号 | 优先级 | 现象/缺口 | 证据或原因 | 建议下一步 |
 |---|---|---|---|---|
 | R-06 | P0（宿主阻塞） | dev 替身不创建真实会话，但提示写“已新建对话 Session…按 Enter 发送”；真实 DSH 桌面 profile 仍指向主检出 0.29.0，本任务的 0.30.0 只在 worktree 的 dev 宿主 | E02/E03 BLOCKED；A01 NOT RUN | 在隔离真实 DSH profile 用真实 Agent 复验 A01/E02–E04；不要让真实安装替身完成/记录伪成功 |
-| R-07 | P0（外部阻塞） | 没有真实 Agent/模型的多轮搜索、停止、恢复、监控读图与收益证据；监控 F 仅 F01/F21 在合成运行上通过，其余交互、交付 H、正式验证 I 未验 | F01/F21 已按 UX-34/UX-35 限定通过；其余 F 与 G/H/I/K02–K06 仍为 NOT RUN/BLOCKED | 在获准模型和临时 profile 上跑小预算 GEPA 多文件实验；在此之前 Sunday 验收须标“真实链路未验” |
+| R-07 | P0（外部阻塞） | 没有真实 Agent/模型的多轮搜索、停止、恢复、监控读图与收益证据；监控 F 的通过仍都限于真实 CLI 驱动的合成运行：F06/F08/F12/F17 在该数据上通过，F05/F11/F13/F19 部分通过，F07 仍是缩进树未做图形 DAG；其余交互、交付 H、正式验证 I 未验 | F01/F21 与 F05/F06/F08/F11/F12/F13/F17/F19 已按 UX-34–UX-40 限定；其余 F 与 G/H/I/K02–K06 仍为 NOT RUN/BLOCKED；真实逐样本诊断耗时、模型用量分账未采集 | 在获准模型和临时 profile 上跑小预算 GEPA 多文件实验，并补真实耗时/用量采集；在此之前 Sunday 验收须标“真实链路未验” |
 | R-08 | P1 | 高级范围没有目录树/可搜索路径，只有预览列表与手输 | B05 NOT IMPLEMENTED | 复用 host 已有 seedFiles/清单做只读文件浏览器，保持授权边界不变 |
 | R-09 | P1 | 默认推荐只能用 regression，缺少 eval/dev/train 样本；ReAPO/RRSI 当前根目录无 train 样本可用 | 03-initial-state.json 中 3 条全 regression；17 切 ReAPO 后无可见样本 | 在隔离测试数据补充合法用途样本；界面已说明回归不代表独立验证 |
 | R-10 | P1 | 自动推荐、半选、scope-preview、预算校验、冲突按钮等主要靠 Playwright/既有回归，未各自新增专项单测 | K08 FAIL；client 新增单测覆盖用途隔离、固定角色清理、重复提交、参数来源、独立全局保存、B04 变更说明、E07 启动/重试导航、C05 提示覆盖审计、J07 样本角色/失效选择/旧错清除、C02/C03/C04 对照枚举与折叠呈现、D04 紧凑行、详情不显示受保护内容、读取竞态/重试/探索页接线、A05 两级实验导航、验证分区拍平与分析页仅一级导航，以及 C06/C07/C08/E12/J03 的参数六段/枚举、默认来源、配方覆盖、预算口径、40 项缺口、Tip 状态与真实 React 清空 `currentTarget` 回归、D05 的候选/已退休/未知样本提示与草稿原因，Python 覆盖 D05 的未启用、哈希变化、缺失和固定角色启动拒绝，其余仍主要靠 Playwright | 抽纯函数（recommendedEvalSamples、budgetErrors、冲突判断）补 node 单测并保持 Playwright 路径 |
