@@ -1,4 +1,4 @@
-# UX 缺陷与残余（2026-12-19）
+# UX 缺陷与残余（2026-12-19–20）
 
 本轮修复在隔离 worktree 完成，并已推送到 fork 的 `rsi/workbench-ia`；交付提交链为 `1b59cbbd`（RRSI 接入）→ `5079c562`（界面与 prep 修复）→ `e8305f80`（测试与宿主支持）→ `e90e106c`（报告与工件）→ `745e2974`（E08 重复提交修复）→ `46201ba6`（C09 参数来源与独立全局保存）→ `c615f5e6`（B04 目标、范围与算法变更说明）→ `fa376f63`（E07 启动后直接打开实验监控）→ `08db4b8a`（C05 搜索、配置与验证字段说明）→ `98502188`（J07 样本前置校验与草稿旧错清理）→ `9b2d0126`（C02/C03/C04 算法对照、基线与 LOO 说明和 GEPA 示例）→ `521fafef`（D04 样本列表紧凑显示与详情预览）→ `4c235963`（A05 实验导航收拢为两级）→ `4d12bec8`（A06 中文术语、首次解释与高级范围公开名）→ `bce3277e`（C06/C07/C08/E12/J03 参数与预算说明、默认来源和覆盖报告）→ `94e8caa6`（B12 超限提示与预览重算禁用；其后证据与文档提交见 Git 记录）。实际浏览器环境是隔离的 dev 宿主：此前各条为 `http://127.0.0.1:8781`，K09 干净重验与 B12 为 `http://127.0.0.1:8782`。B12 验收使用只含已验提交 `d70bd582` 的 clone `D:\Record\ux-clean-d12`，在提交 `94e8caa6` 前把 worktree 中待提交的 `client.js` 与 `rsi_prep.py` 临时复制进去验收，随后恢复 clone 的 tracked clean，未把验收改动提交到 clone；它不是从 `94e8caa6` 重新 clone 后跑的。B11 只重验单文件种子的既有行为，未改产品代码；验收时同一 clone 已检出 `4d21f8b4` 且 tracked clean（没有临时叠加），用 `dev 宿主 8781` 和新浏览器上下文，运行目录原有两个 K09 包，验收后新增四个 B11 包。B14 交付提交为 `c1a016d8`（证据 `f8bf8786`、`11008270`、`1ca2e2ed`、`e1a0fd92`）；验收时 clone 已检出 `5124f868`、tracked clean、运行目录仍是原有 6 包，`dev 宿主 8781` 的 `/client.js` 每次从 worktree 读取当轮修复后、当时尚未提交的 `client.js`，Python 后端与归因数据来自 clone，因此是未提交前端源码加已提交 clone 后端的组合，不是从新提交重新 clone 后验收的。B14 的归因数据由 clone 的 `evolve.workbench_attribution` `catalog()` 与 `analyze()` 对样例诊断 Trace `traces/d16-b14-plan.yaml` 生成，不是真实 Agent 或模型运行。J02 修复的交付提交为 `84938407`（证据 `44366986`、截图 `928d69b6` 与 `00d375b8`）。J01/J02 验收时 clone 仍检出 `5124f868`，把 worktree 当轮改后的 `scripts/rsi_prep.py` 临时叠加进去（与当时未提交的 worktree 文件同哈希），`dev 宿主 8781` 从 worktree 读取当轮 `client.js` 与 `host/index.js`，Python 后端、配置与运行时目录来自 clone；这是未提交前端/后端修复加已提交 clone 配置和数据的组合，不是从 `84938407` 重新 clone 后验收的。验收真实保存并外部并发写入 clone 的 tracked `sleuth.config.yaml`，每次由脚本恢复，最终回到原始 sha256 `35e1c07a575ea571e8a7c58ff0c95790e4d8674cf10aaa4532a516bab5b957de`；clone 的 prep 目录始终是原有 6 包，新增的只有 gitignore 下的运行时配置备份。页面、React DOM、`host/index.js` 请求处理和 Python `rsi_prep.py` 都是真实文件；`uiWorkspace.startSession` 是页面内替身，没有真实 DSH 宿主、真实 Agent 或真实模型。下面的“通过”只指这一段环境观察到的事实。 D05 修复的交付提交为 `a44bbe95`（证据 `700a6d75`，截图 `78f00642`、`0094c1e5`、`f37957f5`、`2d82e48d`、`59a2b653`、`743f200a`）。D05 验收时 clone 仍检出 `5124f868`，把 worktree 当轮修复后的 `scripts/rsi_prep.py` 临时叠加进去（与当时未提交的 worktree 文件同哈希 `91e168f1…`）；`dev 宿主 8781` 从 worktree 读取 client/host，Python 后端、配置与运行时来自 clone；样本库是本次在 clone 运行时创建的 4 条合成回归样本，验收后已删除，**不是从 `a44bbe95` 重新 clone 后验收的**。
 
@@ -11,6 +11,8 @@ E09 修复的交付提交为 `18d6a6ed`，单测提交为 `7244c765`。验收用
 F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的 worktree 代码验收：dev 宿主 8784 从 worktree 读取 `client.js` 与 `host/index.js`，Python 由隔离 clone `D:\Record\ux-f21`（检出 `87c4093b`，保留既有临时改动，未提交）执行，新 Chromium 上下文（1440×1000、zh-CN）加载页面。运行时夹具 `fm-lineage-run` 由真实 `experiment arms` CLI 处理合成顺序臂文本到完成（两臂 gepa，各 population=2、target_runs=12；14 步、31 事件、12 条 evaluate），`arm_seed_sources.second` 显式指向 `first:c1`。合成 `started_at` 与文件 mtime 由种子脚本设置，约 4 小时 53 分的墙钟是夹具值。没有真实 DSH 会话、模型、Agent、评估器或正式提案验证。修复前浏览器记录 9 项失败、控制台无错误通过（`artifacts/test-results/fm-before.json`）；最终代码浏览器 **10 passed / 0 failed、uiLogs 为空**（`fm-after.json`、`fm-browser.txt`）。验收后 dev 宿主已停止。产品修复提交 `b5c6e4ec`、单测 `9071f6f0`、验收与回归日志 `90e649b8`、两张压缩截图 `14750e7b` 与 `6805d954`。
 
 第 24 轮 F20/F22/F23 验收仍用 dev 宿主 8784 与隔离 clone `D:\Record\ux-f21`（`fm-lineage-run`），但把验收时尚未提交的 worktree `scripts/rsi_prep.py` 复制到 clone；浏览器真实读取 worktree 未提交的 `client.js` 与 `host/index.js`。夹具由真实 CLI 处理合成文本写入，展示时间与跨臂来源由种子数据设置。状态不可读、半行写入与同长度改写都是验收脚本在夹具上注入并在 finally 中还原的故障，不是实际 DSH/Agent/模型故障。修复与单测提交为 `65e7f2ed`、`002f91da`，验收和日志 `0491255a`，截图 `19f776f4`；验收后 clone 的 prep 已还原为原备份哈希 `53B3479d…`，dev 宿主已停止，8784 无监听。
+
+第 25 轮 F09 验收仍用 dev 宿主 8784 与隔离 clone `D:\Record\ux-f21` 的合成运行 `fm-lineage-run`。dev 宿主从 worktree 读取当轮 `client.js` 与 `host/index.js`；验收时把当轮 `scripts/rsi_prep.py` 临时复制到 clone 执行，结束后还原为原备份 SHA-256 `53B3479D69ADEDF63772F50A070F4317D4993D0F7DDC1C23F8C19F8842D56551`，并写回夹具的 `state.json` 与 `decisions` 原内容。数据只有既有合成 GEPA 文本候选、逐样本探索评分和反馈，没有 accepted/reason 判定记录，不是真实 DSH 会话、模型、Agent、评估器、正式 Proposal 验证或候选落盘修改。修复与单测提交为 `4404b1c1`；浏览器最终 **9 passed / 0 failed、控制台无错误**（`artifacts/test-results/fm25-browser.json`），截图 `fm25-monitor-f09-evidence.png`。验收后 dev 宿主已停止，8784 无监听。
 
 ## 已修复
 
@@ -757,6 +759,22 @@ F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的
 
 **限定**：全部是隔离 clone、dev 宿主、新 Chromium 上下文上的单个合成运行与主动故障注入，不表示真实模型、DSH 会话、Agent、评估器、正式验证、长时轮询或进程崩溃恢复通过。半行与还原通过直接改写夹具日志模拟，没有与真实写线程竞争；快照只验同浏览器上下文与单个运行，未验跨设备、隐私清除、禁用或写满 `localStorage`、多标签页同时写入及过期策略；未携带 `cursorToken` 的旧调用仍只按行号增量。重放事件保留首次值是该轮定的口径，若上游会合法修正同一 `seq` 的事件内容，需要另设显式替换动作而不是依赖重放覆盖。
 
+### UX-42 P0/P1：候选详情的父候选与初始版本 Diff 都不可选，逐样本结果和判定原因缺失
+
+**用户操作**：在隔离 clone 的合成运行 `fm-lineage-run` 上打开实验监控，依次点击 `first:c1`、切换父候选与初始版本对比、切到 `second:c1` 和 `first:seed`，核对每个候选的中文改动摘要、修改文件、Diff、评分、各样本结果以及接受或拒绝原因。
+
+**预期**：父候选和初始版本 C0 有可读文本时应可切换查看 Diff；候选详情应给出中文改动摘要、涉及的文件，并明确这是候选全文差异还是已确认落盘的文件修改。每个样本的结果应只取该臂该候选的记录；接受或拒绝须有明确记录，原因缺失要直说，记录缺失时不能根据均分或初始版本身份推断接受。
+
+**实际缺陷**：
+- 真实浏览器里 `first:c1` 的两个对比选项都不可用，后端 `candidate-read` 返回 `parent.available: false` 与 `initial.available: false`。arm 结果同时含 `best_id`/`best_skill` 便利摘要和显式 `candidates[]` 时，`_snapshot_records` 先命中便利字段就提前返回；便利摘要可能没有父候选、目标和文件，收集因此没走到显式候选记录。
+- 监控候选详情的改动摘要仍是旧的「共修改 N 个文件」口径，没有区分候选文本差异与文件落盘；也没有该候选的逐样本评分、反馈和接受/拒绝判定区。搜索 state 缺失判定时，界面没有位置说明未记录；RRSI 的接受/拒绝记录与 SkillOpt 的 `meta.dev_decision` 也不会在这里展示。
+
+**修复**：`_snapshot_records` 把 `best_id`/`best_skill` 回退记录标为内部 `_fallback` 并继续查找显式候选；`_unique_snapshots` 优先非回退记录，只有没有任何显式记录时才采用回退，返回前去掉内部标记。候选只读接口在 `monitor: true` 时附带 `monitorEvidence`，只从当前臂的候选记录读取逐样本 `scores`、`feedback` 与 `accepted`/`reason`，也检查 `meta.dev_decision`、`meta.decision` 等显式字段。缺失保持 `null` 或「未记录」，不从均分推断；同一候选出现相反 `accepted` 时标为冲突、不选边；原因缺失有单独说明。客户端候选详情新增中文改动摘要，区分文本口径与 files 口径；新增「样本结果与接受/拒绝判定」表，列出样本、探索评分、评估反馈，并说明数据来自搜索 state、不是正式 Proposal 验证结果。新摘要和证据只挂在监控候选详情路径，旧的非监控内容保持原口径。
+
+**已验证**：真实浏览器最终 **9 passed / 0 failed、控制台无错误**。`first:c1` 的父候选默认 `first:seed`，父候选与初始版本两个选项都可用，切到初始版本后 Diff 与摘要仍明确是候选文本口径；详情均分 0.575、状态「已评估 · 当前最优」，摘要写明候选文本 1 处差异、新增 3 行、删除 0 行、位置 `skills/diagnose/SKILL.md`，并明确这不是已确认落盘的文件修改；完整原文折叠存在。证据表列出 `first:c1` 的 S-F21 0.6、S-F22 0.55 与反馈；`second:c1` 改为 0.5、0.65，摘要为新增 1 行、删除 1 行，没有沿用第一臂；`first:seed` 单列 0.34、0.39，对初始版本显示「与对比版本相同，没有待展示的改动。」。夹具没有 accepted/reason，三处判定都显示未记录及原因缺失，不把较高均分或初始候选当接受。三次 `candidate-read` 均带 `monitor: true`，`parent.available` 与 `initial.available` 对派生候选都为 `true`，返回记录数各为 1、样本数各为 2。客户端 **119 pass / 0 fail**，新增监控摘要、证据表、未记录/冲突与 monitor 请求断言；Python `test_rsi_prep` **199 tests OK**，新增只取候选记录、跨臂隔离、冲突不选边和便利字段遮蔽的回归；host **33 pass / 0 fail**、smoke **120 passed / 0 failed**。证据：`artifacts/test-results/fm25-browser.json`、`fm25-client.txt`、`fm25-host.txt`、`fm25-smoke.txt`、`fm25-python.txt`、`fm25-monitor-f09-evidence.png`；代码与单测提交 `4404b1c1`。
+
+**限定**：浏览器只验隔离 clone、dev 宿主 8784、新 Chromium 上下文上的既有合成 GEPA 文本候选。夹具没有接受/拒绝记录，浏览器实际只覆盖「未记录」；明确接受、拒绝、原因、冲突和无原因分别用 RRSI `candidate_records` 与 SkillOpt `meta.dev_decision` 的合成单测数据验证，未在真实评估器、真实循环运行或浏览器上逐项实点，未验真实模型、DSH 会话、Agent、正式 Proposal 验证或真实落盘文件修改。界面展示的是候选全文差异与搜索 state 既有字段，不代表候选已写入文件，也不代表评估结果经过独立复核；没有跨进程恢复或长期运行证据。
+
 ## 仅重验通过（未改产品代码）
 
 ### B11 P1：单文件种子可读取和手工改写，清空后回到自动基线，变更范围清掉旧种子
@@ -778,7 +796,7 @@ F05/F06/F08/F11/F12/F13/F17/F19 批次在提交前使用与最终提交一致的
 | 编号 | 优先级 | 现象/缺口 | 证据或原因 | 建议下一步 |
 |---|---|---|---|---|
 | R-06 | P0（宿主阻塞） | dev 替身不创建真实会话，但提示写“已新建对话 Session…按 Enter 发送”；真实 DSH 桌面 profile 仍指向主检出 0.29.0，本任务的 0.30.0 只在 worktree 的 dev 宿主 | E02/E03 BLOCKED；A01 NOT RUN | 在隔离真实 DSH profile 用真实 Agent 复验 A01/E02–E04；不要让真实安装替身完成/记录伪成功 |
-| R-07 | P0（外部阻塞） | 没有真实 Agent/模型的多轮搜索、停止、恢复、监控读图与收益证据；监控 F 的通过仍都限于真实 CLI 驱动或夹具注入的合成运行：F06/F08/F12/F17 在双臂数据上通过，F20/F22/F23 在轮询与故障注入上通过，F05/F11/F13/F19 部分通过，F07 仍是缩进树未做图形 DAG；其余交互、交付 H、正式验证 I 未验 | F01/F21 与 F05/F06/F08/F11/F12/F13/F17/F19 已按 UX-34–UX-40 限定，F20/F22/F23 见 UX-41；其余 F 与 G/H/I/K02–K06 仍为 NOT RUN/BLOCKED；真实逐样本诊断耗时、模型用量分账、长时轮询与进程崩溃恢复未验 | 在获准模型和临时 profile 上跑小预算 GEPA 多文件实验，并补真实耗时/用量采集；在此之前 Sunday 验收须标“真实链路未验” |
+| R-07 | P0（外部阻塞） | 没有真实 Agent/模型的多轮搜索、停止、恢复、监控读图与收益证据；监控 F 的通过仍都限于真实 CLI 驱动或夹具注入的合成运行：F06/F08/F12/F17 在双臂数据上通过，F20/F22/F23 在轮询与故障注入上通过，F09 在候选文本 Diff 与逐样本证据展示上通过，F05/F11/F13/F19 部分通过，F07 仍是缩进树未做图形 DAG；其余交互、交付 H、正式验证 I 未验 | F01/F21 与 F05/F06/F08/F11/F12/F13/F17/F19 已按 UX-34–UX-40 限定，F20/F22/F23 见 UX-41，F09 见 UX-42（浏览器夹具没有接受/拒绝记录，相关判定只在合成单测覆盖）；其余 F 与 G/H/I/K02–K06 仍为 NOT RUN/BLOCKED；真实逐样本诊断耗时、模型用量分账、长时轮询与进程崩溃恢复未验 | 在获准模型和临时 profile 上跑小预算 GEPA 多文件实验，并补真实耗时/用量采集；在此之前 Sunday 验收须标“真实链路未验” |
 | R-08 | P1 | 高级范围没有目录树/可搜索路径，只有预览列表与手输 | B05 NOT IMPLEMENTED | 复用 host 已有 seedFiles/清单做只读文件浏览器，保持授权边界不变 |
 | R-09 | P1 | 默认推荐只能用 regression，缺少 eval/dev/train 样本；ReAPO/RRSI 当前根目录无 train 样本可用 | 03-initial-state.json 中 3 条全 regression；17 切 ReAPO 后无可见样本 | 在隔离测试数据补充合法用途样本；界面已说明回归不代表独立验证 |
 | R-10 | P1 | 自动推荐、半选、scope-preview、预算校验、冲突按钮等主要靠 Playwright/既有回归，未各自新增专项单测 | K08 FAIL；client 新增单测覆盖用途隔离、固定角色清理、重复提交、参数来源、独立全局保存、B04 变更说明、E07 启动/重试导航、C05 提示覆盖审计、J07 样本角色/失效选择/旧错清除、C02/C03/C04 对照枚举与折叠呈现、D04 紧凑行、详情不显示受保护内容、读取竞态/重试/探索页接线、A05 两级实验导航、验证分区拍平与分析页仅一级导航，以及 C06/C07/C08/E12/J03 的参数六段/枚举、默认来源、配方覆盖、预算口径、40 项缺口、Tip 状态与真实 React 清空 `currentTarget` 回归、D05 的候选/已退休/未知样本提示与草稿原因，Python 覆盖 D05 的未启用、哈希变化、缺失和固定角色启动拒绝，其余仍主要靠 Playwright | 抽纯函数（recommendedEvalSamples、budgetErrors、冲突判断）补 node 单测并保持 Playwright 路径 |
