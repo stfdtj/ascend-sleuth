@@ -82,7 +82,7 @@ function makeReact() {
   }
 }
 
-function loadPlugin(services = {}, reactOverride = null) {
+function loadPlugin(services = {}, reactOverride = null, globals = {}) {
   let definition = null
   const documentStub = {
     head: { appendChild() {} },
@@ -91,6 +91,7 @@ function loadPlugin(services = {}, reactOverride = null) {
     },
   }
   const context = vm.createContext({
+    ...globals,
     window: { __ModuleLoader__: { load(value) { definition = value } } },
     document: documentStub,
     navigator: { clipboard: { writeText() { return Promise.resolve() } } },
@@ -1748,7 +1749,7 @@ test('归因建议带入来源、目标和初始版本，不把 Trace 当评估�
     seed: { kind: 'file', path: 'skills/diagnose/SKILL.md', text: '初始版本正文' },
   })
   const calls = []
-  const explore = await runtime.render(loaded.plugin.__test.ExplorePanel, {
+  let explore = await runtime.render(loaded.plugin.__test.ExplorePanel, {
     initialView: 'new',
     boot: BOOT, prep: async (action, payload) => {
       calls.push({ action, payload })
@@ -1783,6 +1784,25 @@ test('归因建议带入来源、目标和初始版本，不把 Trace 当评估�
   assert.equal(findRuntimeInput(explore, (node) => node.props['aria-label'] === '选择样本 S-EVAL')
     .props.checked, false)
   assert.ok(!calls.some((call) => call.action === 'seed-slice'))
+  toggleRuntimeCheckbox(findRuntimeInput(explore,
+    (node) => node.props['aria-label'] === '选择样本 S-EVAL'))
+  explore = await runtime.render(loaded.plugin.__test.ExplorePanel, {
+    initialView: 'new',
+    boot: BOOT, prep: async (action, payload) => {
+      calls.push({ action, payload })
+      if (action === 'explore-state') {
+        return {
+          ok: true,
+          seedFiles: [{ path: 'skills/diagnose/SKILL.md', bytes: 20, allowed: true, why: '' }],
+          effective: { ok: true, params: { population: 4 }, budget: { target_runs: 4 } },
+        }
+      }
+      return { ok: true }
+    },
+    preps: [], list: { searches: [] },
+    source: { root: '/repo', base: '/repo/.s2-replay/evolve' },
+    initialDraft: prepared,
+  }, 4)
   findRuntimeButton(explore, '生成执行包').props.onClick()
   const generated = await runtime.render(loaded.plugin.__test.ExplorePanel, {
     initialView: 'new',
@@ -2441,4 +2461,321 @@ test('监控长时间无更新仍显示阶段，不变成状态未知', () => {
     stale: true, active: false, agentSession: { running: false, active: false },
     currentAction: { kind: 'evaluate' },
   })), 'unknown')
+})
+
+test('已登记的本地设计会话不再出现在找回列表', async () => {
+  const makeStorage = (initial) => {
+    const data = Object.assign({}, initial)
+    return {
+      data,
+      getItem(key) { return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null },
+      setItem(key, value) { data[key] = String(value) },
+      removeItem(key) { delete data[key] },
+    }
+  }
+  const storage = makeStorage({ 'rsi.design.v1:/repo': JSON.stringify(['session-a', 'session-b']) })
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React, { localStorage: storage })
+  const tree = await runtime.render(plugin.__test.DesignExperiment, {
+    boot: BOOT, runs: [{ prepId: 'EX-1', agentSessionId: 'session-a' }],
+    hidden: false, prep: async () => ({ ok: true, runs: [] }),
+  }, 5)
+  const text = runtimeText(tree)
+  assert.ok(text.includes('找回未登记的设计会话 · 1'))
+  assert.ok(text.includes('session-b'))
+  assert.ok(!text.includes('session-a'))
+  assert.deepEqual(JSON.parse(storage.data['rsi.design.v1:/repo']), ['session-b'])
+
+  const allStorage = makeStorage({
+    'rsi.design.v1:/repo': JSON.stringify(['session-a', 'session-c']),
+  })
+  const runtime2 = makeStatefulRuntime()
+  const loaded2 = loadPlugin({}, runtime2.React, { localStorage: allStorage })
+  const tree2 = await runtime2.render(loaded2.plugin.__test.DesignExperiment, {
+    boot: BOOT,
+    runs: [{ prepId: 'EX-1', agentSessionId: 'session-a' },
+      { prepId: 'EX-2', agentSessionId: 'session-c' }],
+    hidden: false, prep: async () => ({ ok: true, runs: [] }),
+  }, 5)
+  assert.ok(!runtimeText(tree2).includes('找回未登记'))
+  assert.deepEqual(JSON.parse(allStorage.data['rsi.design.v1:/repo']), [])
+})
+
+test('样本选择按用途、状态与算法固定角色过滤，默认范围按目标预选', async () => {
+  const { plugin } = loadPlugin()
+  const samples = [
+    { id: 'A', purpose: 'evaluation', status: 'active' },
+    { id: 'T', purpose: 'test', status: 'active' },
+    { id: 'H', purpose: 'holdout', status: 'active' },
+    { id: 'C', purpose: 'evaluation', status: 'candidate' },
+    { id: 'R', purpose: 'regression', status: 'active' },
+    { id: 'X', purpose: 'evaluation', status: 'retired' },
+  ]
+  assert.deepEqual(samples.filter((item) => plugin.__test.canUseSample(item, { fixedRoles: false }))
+    .map((item) => item.id), ['A', 'R'])
+  assert.deepEqual(samples.filter((item) => plugin.__test.canUseSample(item, { fixedRoles: true }))
+    .map((item) => item.id), ['A'])
+
+  const runtime = makeStatefulRuntime()
+  const { plugin: hooked } = loadPlugin({}, runtime.React)
+  const boot = Object.assign({}, BOOT, {
+    samples: samples.map((item) => Object.assign({
+      title: item.id, path: 'samples/' + item.id,
+    }, item)),
+  })
+  const props = {
+    initialView: 'new', boot, preps: [], list: { searches: [] }, source: {},
+    prep: async (action) => action === 'explore-state'
+      ? { ok: true, seedFiles: [],
+        scope: { ok: true, count: 1, bytes: 123, limitFiles: 100, limitBytes: 524288 },
+        effective: { ok: true, params: {}, budget: {} } }
+      : { ok: true },
+  }
+  const tree = await runtime.render(hooked.__test.ExplorePanel, props, 4)
+  assert.equal(findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '选择修改范围 diagnose.routing_hints').props.checked, true)
+  assert.equal(findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '选择修改范围 diagnose.knowledge_usage').props.checked, true)
+  assert.equal(findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '选择样本 T'), null)
+  assert.ok(runtimeText(tree).includes('将纳入 1 个文件，共 123 字节'))
+  assert.equal(findRuntimeButton(tree, '开始实验').props.disabled, true)
+  toggleRuntimeCheckbox(findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '选择样本 A'))
+  const ready = await runtime.render(hooked.__test.ExplorePanel, props, 3)
+  assert.equal(findRuntimeButton(ready, '开始实验').props.disabled, false)
+})
+
+test('跨实验臂继承关系进入候选树', () => {
+  const { plugin } = loadPlugin()
+  const tree = plugin.__test.buildCandidateTree([
+    { arm: 'first', candidateId: 'seed', parentIds: [], isInitial: true },
+    { arm: 'first', candidateId: 'c1', parentIds: ['seed'] },
+    { arm: 'second', candidateId: 'seed', parentIds: [], isInitial: true,
+      inheritedFrom: { arm: 'first', candidateId: 'c1' } },
+    { arm: 'second', candidateId: 'c1', parentIds: ['seed'] },
+  ])
+  assert.ok(!tree.roots.some((node) => node.key === 'second:seed'))
+  assert.ok(tree.byKey['first:c1'].children.some((node) => node.key === 'second:seed'))
+  assert.equal(tree.byKey['second:seed'].inheritance, 'inherited')
+  assert.equal(tree.byKey['second:seed'].inheritedFromKey, 'first:c1')
+})
+
+test('监控展示残缺日志提示、开始时间与包含臂后复评的 Token', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const monitor = {
+    ok: true, experimentId: 'EX-1', runId: 'EX-1', prepId: 'EX-1', name: 'EX-1',
+    status: 'completed', phase: 'done', stage: 'done', automationMode: 'manual',
+    loop: 'gepa', arm: 'gepa', startedAt: '2026-12-18T01:02:03+00:00',
+    updatedAt: '2026-12-18T02:00:00+00:00', secondsSinceUpdate: 5,
+    budget: { totals: {
+      target_runs: { used: 1, limit: 4 },
+      tokens: { used: 1960, limit: 10000 },
+      worker_calls: { used: 0, limit: null },
+    }, missing: [] },
+    candidates: [], evaluations: [], events: [], nextCursor: '0', full: true,
+    cursorReset: false, incomplete: true, skipped: 2, warnings: ['读取时跳过了坏行'],
+  }
+  const tree = await runtime.render(plugin.__test.MonitorPanel, {
+    sessionId: 's-1', initialRun: 'EX-1', runs: [{ prepId: 'EX-1', name: 'EX-1' }],
+    prep: async (action) => action === 'run-monitor' ? monitor : { ok: true },
+  }, 5)
+  const text = runtimeText(tree)
+  assert.ok(text.includes('开始 2026-12-18'))
+  assert.ok(text.includes('尚未写完'))
+  assert.ok(text.includes('已跳过 2 条'))
+  assert.ok(text.includes('读取警告：读取时跳过了坏行'))
+  assert.ok(text.includes('累计 Token（搜索与臂后复评）'))
+  assert.ok(text.includes('2K'))
+})
+
+test('配置表单切到原文保留未保存编辑，并可载入备份', async () => {
+  const runtime = makeStatefulRuntime()
+  const calls = []
+  const prep = async (action, payload) => {
+    calls.push({ action, payload })
+    if (action === 'read') {
+      return { ok: true, path: 'sleuth.config.yaml', sha256: 'sha-1',
+        text: 'a: 1\n', document: { a: 1 } }
+    }
+    if (action === 'config-backups') {
+      return { ok: true, backups: [
+        { name: '20261220T000000-sleuth.config.yaml', modifiedAt: '2026-12-20T00:00:00+00:00' },
+      ] }
+    }
+    if (action === 'config-render') {
+      const document = payload.document || { a: 2 }
+      return { ok: true, text: JSON.stringify(document), document }
+    }
+    if (action === 'config-restore') return { ok: true, text: 'a: 9\n', document: { a: 9 } }
+    return { ok: true }
+  }
+  const { plugin } = loadPlugin({}, runtime.React)
+  let tree = await runtime.render(plugin.__test.ConfigPanel, { boot: BOOT, prep }, 4)
+  const field = findRuntimeInput(tree,
+    (node) => node.type === 'input' && String(node.props.value) === '1')
+  assert.ok(field)
+  setRuntimeValue(field, '2')
+  tree = await runtime.render(plugin.__test.ConfigPanel, { boot: BOOT, prep }, 3)
+  assert.ok(runtimeText(tree).includes('配置备份 · 1'))
+  findRuntimeButton(tree, '按原文编辑').props.onClick()
+  tree = await runtime.render(plugin.__test.ConfigPanel, { boot: BOOT, prep }, 4)
+  const textarea = findRuntimeInput(tree, (node) => node.type === 'textarea')
+  assert.ok(textarea)
+  assert.ok(String(textarea.props.value).includes('2'))
+  findRuntimeButton(tree, '载入备份').props.onClick()
+  tree = await runtime.render(plugin.__test.ConfigPanel, { boot: BOOT, prep }, 4)
+  assert.ok(calls.some((call) => call.action === 'config-restore'
+    && call.payload.name === '20261220T000000-sleuth.config.yaml'))
+  assert.ok(findRuntimeInput(tree,
+    (node) => node.type === 'input' && String(node.props.value) === '9'))
+})
+
+test('连续触发开始实验只发出一次生成请求', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const calls = []
+  const prep = async (action) => {
+    calls.push(action)
+    if (action === 'explore-state') {
+      return { ok: true, seedFiles: [], effective: { ok: true, params: {}, budget: {} } }
+    }
+    if (action === 'generate') return new Promise(() => {})
+    return { ok: true }
+  }
+  const initialDraft = {
+    experimentName: 'x', target: 'skill', component: 'diagnose.routing_hints',
+    scopeRegions: ['diagnose.routing_hints'], loop: 'gepa', recipe: '',
+    evalRole: 'eval', goal: 'g', samples: { eval: ['S-EVAL'] },
+    seed: { kind: 'inline', text: 'abc' },
+    override: { params: {}, budget: {}, seed: 0 },
+  }
+  const props = {
+    initialView: 'new', boot: BOOT, prep, preps: [], list: { searches: [] },
+    source: { root: '/repo', base: '/repo/.s2-replay/evolve' }, initialDraft,
+  }
+  const tree = await runtime.render(plugin.__test.ExplorePanel, props, 4)
+  const start = findRuntimeButton(tree, '开始实验')
+  assert.equal(start.props.disabled, false)
+  start.props.onClick()
+  start.props.onClick()
+  start.props.onClick()
+  assert.equal(calls.filter((action) => action === 'generate').length, 1)
+})
+
+test('最长运行时间填入非法值不清空已有上限', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const prep = async (action) => action === 'explore-state'
+    ? { ok: true, seedFiles: [], effective: { ok: true, params: {}, budget: {} } }
+    : { ok: true }
+  const initialDraft = {
+    experimentName: 'x', target: 'skill', component: 'diagnose.routing_hints',
+    scopeRegions: ['diagnose.routing_hints'], loop: 'gepa', recipe: '',
+    evalRole: 'eval', goal: 'g', samples: { eval: ['S-EVAL'] },
+    seed: { kind: 'inline', text: 'abc' }, maxSeconds: 60,
+    override: { params: {}, budget: {}, seed: 0 },
+  }
+  const props = {
+    initialView: 'new', boot: BOOT, prep, preps: [], list: { searches: [] },
+    source: { root: '/repo', base: '/repo/.s2-replay/evolve' }, initialDraft,
+  }
+  let tree = await runtime.render(plugin.__test.ExplorePanel, props, 4)
+  const input = findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '最长运行时间')
+  assert.equal(input.props.value, 1)
+  setRuntimeValue(input, '0')
+  tree = await runtime.render(plugin.__test.ExplorePanel, props, 2)
+  assert.equal(findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '最长运行时间').props.value, 1)
+  assert.ok(runtimeText(tree).includes('最长运行时间必须是正数'))
+  assert.equal(findRuntimeButton(tree, '开始实验').props.disabled, true)
+})
+
+test('非法目标分数与预算在提交前禁用开始', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const prep = async (action) => action === 'explore-state'
+    ? { ok: true, seedFiles: [], effective: { ok: true, params: {}, budget: {} } }
+    : { ok: true }
+  const initialDraft = {
+    experimentName: 'x', target: 'skill', component: 'diagnose.routing_hints',
+    scopeRegions: ['diagnose.routing_hints'], loop: 'gepa', recipe: '',
+    evalRole: 'eval', goal: 'g', samples: { eval: ['S-EVAL'] },
+    seed: { kind: 'inline', text: 'abc' }, targetScore: '2',
+    override: { params: {}, budget: { target_runs: 0 }, seed: 0 },
+  }
+  const tree = await runtime.render(plugin.__test.ExplorePanel, {
+    initialView: 'new', boot: BOOT, prep, preps: [], list: { searches: [] },
+    source: { root: '/repo', base: '/repo/.s2-replay/evolve' }, initialDraft,
+  }, 4)
+  const text = runtimeText(tree)
+  assert.ok(text.includes('探索目标分数必须在 0 到 1 之间'))
+  assert.ok(text.includes('budget.target_runs 必须是正整数或留空'))
+  assert.equal(findRuntimeButton(tree, '开始实验').props.disabled, true)
+})
+
+test('多文件范围在单文本算法下提交前阻止', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const prep = async (action) => action === 'explore-state'
+    ? {
+      ok: true, seedFiles: [],
+      scope: { ok: true, count: 2, bytes: 40, limitFiles: 100, limitBytes: 524288 },
+      effective: { ok: true, params: {}, budget: {} },
+    }
+    : { ok: true }
+  const initialDraft = {
+    experimentName: 'x', target: 'skill', component: 'diagnose.routing_hints',
+    scopeRegions: ['diagnose.routing_hints'], loop: 'gepa', recipe: '',
+    evalRole: 'eval', goal: 'g', samples: { eval: ['S-EVAL'] },
+    seed: { kind: 'inline', text: 'abc' },
+    override: { params: {}, budget: {}, seed: 0 },
+  }
+  const tree = await runtime.render(plugin.__test.ExplorePanel, {
+    initialView: 'new', boot: BOOT, prep, preps: [], list: { searches: [] },
+    source: { root: '/repo', base: '/repo/.s2-replay/evolve' }, initialDraft,
+  }, 4)
+  assert.ok(runtimeText(tree).includes('所选算法仅支持单文本候选'))
+  assert.equal(findRuntimeButton(tree, '开始实验').props.disabled, true)
+})
+
+test('切换算法会清空不兼容样本与本次覆盖并说明', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const boot = Object.assign({}, BOOT, {
+    loops: BOOT.loops.concat([
+      { id: 'reapo', kind: 'search', targets: ['skill'], roles: ['train', 'eval'],
+        fixedRoles: ['train'], params: {}, description: '固定训练角色' },
+    ]),
+    samples: BOOT.samples.concat([
+      { id: 'S-REG', purpose: 'regression', status: 'active', title: '回归样本' },
+    ]),
+  })
+  const prep = async (action) => action === 'explore-state'
+    ? { ok: true, seedFiles: [], effective: { ok: true, params: {}, budget: {} } }
+    : { ok: true }
+  const initialDraft = {
+    experimentName: 'x', target: 'skill', component: 'diagnose.routing_hints',
+    scopeRegions: ['diagnose.routing_hints'], loop: 'gepa', recipe: '',
+    evalRole: 'eval', goal: 'g', samples: { eval: ['S-EVAL'], train: ['S-REG'] },
+    seed: { kind: 'inline', text: 'abc' },
+    override: { params: { population: 2 }, budget: {}, seed: 0 },
+  }
+  const props = {
+    initialView: 'new', boot, prep, preps: [], list: { searches: [] },
+    source: { root: '/repo', base: '/repo/.s2-replay/evolve' }, initialDraft,
+  }
+  let tree = await runtime.render(plugin.__test.ExplorePanel, props, 4)
+  const algorithm = findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '搜索算法')
+  algorithm.props.onChange({ target: { value: 'reapo' } })
+  tree = await runtime.render(plugin.__test.ExplorePanel, props, 3)
+  const text = runtimeText(tree)
+  assert.ok(text.includes('已切换算法'))
+  assert.ok(text.includes('本次参数与预算覆盖已清空'))
+  assert.ok(text.includes('不兼容的 1 条样本选择已移除'))
+  assert.equal(findRuntimeInput(tree,
+    (node) => node.props['aria-label'] === '选择样本 S-REG'), null)
 })

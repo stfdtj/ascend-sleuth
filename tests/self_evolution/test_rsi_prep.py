@@ -130,6 +130,14 @@ class PrepTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertIsInstance(data["seedFiles"], list)
         self.assertIn("effective", data)
+        self.assertIn("scope", data)
+        with mock.patch.object(prep, "_git_head", return_value="abc123"), \
+                mock.patch.object(prep, "_scope_seed_files",
+                                  return_value={"skills/diagnose/SKILL.md": "abcd"}):
+            counted = prep.action_explore_state(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(counted["scope"]["ok"], counted["scope"])
+        self.assertEqual(counted["scope"]["count"], 1)
+        self.assertEqual(counted["scope"]["bytes"], 4)
 
     def test_global_validate_save_conflict_and_backup(self):
         current = prep.action_read(self.root, self.base, {"kind": "global"})
@@ -696,8 +704,13 @@ class PrepTest(unittest.TestCase):
         self.assertIn("--actor", first["commands"]["handoff"])
         self.assertIn("--samples <样本文件路径>", first["commands"]["handoff"])
         again = prep.action_generate(self.root, self.base, {"draft": self.draft()})
-        self.assertFalse(again["ok"])
-        self.assertTrue(again.get("exists"))
+        self.assertTrue(again["ok"], again.get("errors"))
+        self.assertTrue(again.get("reused"))
+        self.assertEqual(again["id"], first["id"])
+        different = prep.action_generate(self.root, self.base, {
+            "draft": self.draft(goal="另一个目标")})
+        self.assertFalse(different["ok"])
+        self.assertTrue(different.get("exists"))
         (bundle / "state.json").write_text("{}", encoding="utf-8")
         forced = prep.action_generate(self.root, self.base, {
             "draft": self.draft(overwrite=True)})
@@ -1042,6 +1055,165 @@ class PrepTest(unittest.TestCase):
         self.assertEqual(prep._monitor_status(row, state), "waiting_agent")
         state.update({"phase": "done", "stop_reason": "complete"})
         self.assertEqual(prep._monitor_status(row, state), "completed")
+
+    def test_generate_rejects_candidate_sample(self):
+        path = self.root / "eval" / "samples" / "C-1.yaml"
+        path.write_text(SAMPLE.replace("id: S-1", "id: C-1")
+                        .replace("purpose: regression", "purpose: evaluation")
+                        .replace("status: active", "status: candidate"), encoding="utf-8")
+        result = prep.action_generate(self.root, self.base, {
+            "draft": self.draft(samples={"eval": ["C-1"]})})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("不是 active" in item for item in result["errors"]), result["errors"])
+
+    def test_generate_rejects_traversal_and_excluded_explicit_seed_files(self):
+        bad = prep.action_generate(self.root, self.base, {"draft": self.draft(
+            seed={"kind": "files", "files": {
+                "skills/diagnose/SKILL.md/../../eval/holdout.yaml": "x"}})})
+        self.assertFalse(bad["ok"])
+        self.assertTrue(any("路径不合法" in item for item in bad["errors"]), bad["errors"])
+        excluded = prep.action_generate(self.root, self.base, {"draft": self.draft(
+            seed={"kind": "files", "files": {"skills/diagnose/SKILL.md": SKILL}},
+            scopeExclude=["skills/diagnose/SKILL.md"])})
+        self.assertFalse(excluded["ok"])
+        self.assertTrue(any("排除规则" in item for item in excluded["errors"]), excluded["errors"])
+
+    def test_run_start_repairs_missing_registration_and_reattaches(self):
+        generated = prep.action_generate(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(generated["ok"], generated.get("errors"))
+        bundle = self.root / generated["dir"]
+        started = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertTrue(started["ok"], started)
+        run_path = bundle / "run.json"
+        self.assertTrue(run_path.is_file())
+        run_path.unlink()
+        repaired = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertTrue(repaired["ok"], repaired)
+        self.assertTrue(repaired.get("repairedRegistration"))
+        self.assertTrue(run_path.is_file())
+        again = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertTrue(again["ok"], again)
+        self.assertTrue(again.get("alreadyStarted"))
+
+    def test_run_start_rejects_non_active_sample_from_manifest(self):
+        generated = prep.action_generate(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(generated["ok"], generated.get("errors"))
+        manifest_path = self.root / generated["dir"] / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["sampleEligibility"]["S-1"] = ["evaluation", "candidate"]
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
+                                 encoding="utf-8")
+        result = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("active" in item for item in result["errors"]), result["errors"])
+
+    def test_runs_and_mount_tolerate_broken_decision_lines(self):
+        generated = prep.action_generate(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(generated["ok"], generated.get("errors"))
+        started = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertTrue(started["ok"], started)
+        bundle = self.root / generated["dir"]
+        decisions = bundle / "state.json.decisions.jsonl"
+        with decisions.open("a", encoding="utf-8") as handle:
+            handle.write('{"kind":"candidate"\n')
+            handle.write('{"broken"')
+        data = prep.action_runs(self.root, self.base)
+        self.assertEqual(len(data["runs"]), 1)
+        row = data["runs"][0]
+        self.assertTrue(row.get("decisionLogIncomplete"))
+        self.assertGreaterEqual(row.get("decisionLogSkipped") or 0, 1)
+        mount = prep.action_mount(self.root, self.base, {})
+        self.assertTrue(mount["ok"])
+        self.assertEqual(len(mount["runs"]), 1)
+
+    def test_run_arm_row_falls_back_to_last_result_and_monitor_has_started_at(self):
+        state = {
+            "spec": {"arms": [{"name": "gepa", "loop": "gepa"}]},
+            "arm_index": 1, "pending": {}, "arm_results": [
+                {"arm": "gepa", "loop": "gepa"}],
+        }
+        arm, loop, _, _ = prep._run_arm_row(state)
+        self.assertEqual((arm, loop), ("gepa", "gepa"))
+        generated = prep.action_generate(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(generated["ok"], generated.get("errors"))
+        started = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertTrue(started["ok"], started)
+        monitor = prep.action_run_monitor(self.root, self.base, {
+            "prepId": "prep-gepa-test", "runId": "prep-gepa-test"})
+        self.assertTrue(monitor["ok"], monitor)
+        self.assertIsNotNone(monitor.get("startedAt"))
+
+    def test_monitor_budget_includes_arm_after_eval_tokens(self):
+        state = {
+            "spec": {"arms": [{"name": "gepa", "loop": "gepa",
+                               "budget": {"target_runs": 4}}]},
+            "arm_results": [],
+            "loop": {"state": {"budget": {"used": {
+                "target_runs": 2, "worker_calls": 1, "tokens": 1204}}}},
+            "eval_loop": {"state": {"budget": {"used": {
+                "target_runs": 1, "worker_calls": 0, "tokens": 756}}}},
+        }
+        budget = prep._monitor_budget(state)
+        self.assertEqual(budget["totals"]["tokens"]["used"], 1960)
+        self.assertEqual(budget["totals"]["target_runs"]["used"], 3)
+
+    def test_prep_load_restores_scope_and_run_limits(self):
+        draft = self.draft(scopeInclude=["skills/diagnose/SKILL.md"],
+                           scopeExclude=["scripts/unused.py"],
+                           maxSeconds=3600, targetScore=0.85)
+        generated = prep.action_generate(self.root, self.base, {"draft": draft})
+        self.assertTrue(generated["ok"], generated.get("errors"))
+        manifest = json.loads((self.root / generated["dir"] / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(manifest["scopeInclude"], ["skills/diagnose/SKILL.md"])
+        self.assertEqual(manifest["scopeExclude"], ["scripts/unused.py"])
+        self.assertEqual(manifest["maxSeconds"], 3600)
+        self.assertEqual(manifest["targetScore"], 0.85)
+        loaded = prep.action_prep_load(self.root, self.base, {"id": "prep-gepa-test"})
+        self.assertTrue(loaded["ok"], loaded)
+        restored = loaded["draft"]
+        self.assertEqual(restored["scopeInclude"], ["skills/diagnose/SKILL.md"])
+        self.assertEqual(restored["scopeExclude"], ["scripts/unused.py"])
+        self.assertEqual(restored["maxSeconds"], 3600)
+        self.assertEqual(restored["targetScore"], 0.85)
+
+    def test_run_control_writes_control_event(self):
+        generated = prep.action_generate(self.root, self.base, {"draft": self.draft()})
+        self.assertTrue(generated["ok"], generated.get("errors"))
+        started = prep.action_run_start(self.root, self.base, {
+            "prepId": "prep-gepa-test", "mode": "manual"})
+        self.assertTrue(started["ok"], started)
+        decisions = self.root / generated["dir"] / "state.json.decisions.jsonl"
+        paused = prep.action_run_control(self.root, self.base, {
+            "prepId": "prep-gepa-test", "command": "pause"})
+        self.assertTrue(paused["ok"], paused)
+        rows = [json.loads(line) for line in decisions.read_text(encoding="utf-8")
+                .splitlines() if line.strip()]
+        self.assertTrue(any(row.get("kind") == "control" and row.get("control") == "pause"
+                            for row in rows), rows)
+        resumed = prep.action_run_control(self.root, self.base, {
+            "prepId": "prep-gepa-test", "command": "resume"})
+        self.assertTrue(resumed["ok"], resumed)
+
+    def test_config_backups_list_and_restore(self):
+        current = prep.action_read(self.root, self.base, {"kind": "global"})
+        updated = current["text"] + "\n# backup test\n"
+        saved = prep.action_save(self.root, self.base, {
+            "kind": "global", "text": updated, "expectedSha": current["sha256"]})
+        self.assertTrue(saved["ok"], saved)
+        backups = prep.action_config_backups(self.root, self.base, {"kind": "global"})
+        self.assertTrue(backups["ok"])
+        self.assertTrue(backups["backups"])
+        restored = prep.action_config_restore(self.root, self.base, {
+            "kind": "global", "name": backups["backups"][0]["name"]})
+        self.assertTrue(restored["ok"], restored)
+        self.assertEqual(restored["text"], prep.normalize_newlines(current["text"]))
 
 
 class ValidationPrepTest(PrepTest):
