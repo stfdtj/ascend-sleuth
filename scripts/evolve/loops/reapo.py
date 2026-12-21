@@ -76,6 +76,7 @@ class ReapoLoop:
         self.run_id = run_id
         self.session_id = uuid4().hex
         self.candidates = [Snapshot.from_text("seed", seed_text, target=target, component=component)]
+        self.optimization, self.rounds, self.costs, self.notes = {}, [], {}, {}
         self.active = "seed"
         self.observation: dict = {}
         self.evaluating = True
@@ -92,6 +93,10 @@ class ReapoLoop:
         return None
 
     def _best(self) -> Optional[Snapshot]:
+        if self.optimization:
+            cid = next((r["candidate"] for r in reversed(self.rounds) if r["accepted"]), "seed")
+            row = self._snapshot(cid)
+            return row if self._score(row) is not None else None
         complete = [c for c in self.candidates if self._score(c) is not None]
         return max(complete, key=self._score, default=None)
 
@@ -109,6 +114,15 @@ class ReapoLoop:
         if self.pending:
             return deepcopy(self.pending)
         current = self._snapshot(self.active)
+        if self.optimization and not self.stop_reason:
+            limit = self.optimization.get("noGainRounds", 3)
+            from .optimization import reached_target
+            if reached_target(self.optimization, self.rounds):
+                self._stop("target_gain")
+            elif len(self.rounds) >= self.optimization.get("maxRounds", 5):
+                self._stop("max_rounds")
+            elif len(self.rounds) >= limit and not any(r["accepted"] for r in self.rounds[-limit:]):
+                self._stop("no_gain")
         if not self.stop_reason:
             if not self.budget.can_spend("tokens"):
                 self._stop("tokens_budget")
@@ -197,6 +211,14 @@ class ReapoLoop:
         if feedback:
             current.feedback[sample_id] = feedback
         current.scores[sample_id] = float(score)
+        if self.optimization:
+            from .optimization import measured, decide
+            self.costs.setdefault(current.id, {})[sample_id] = measured(result)
+            if current.id != "seed" and len(current.scores) == len(self.samples):
+                self.notes[current.id] = str(current.meta.get("revision_reason") or "修改原因未记录")[:500]
+                self.rounds.append(decide(self, current))
+                if not self.rounds[-1]["accepted"]:
+                    self.active = self._best().id
         mean = self._score(current)
         if mean is None:
             return
@@ -205,7 +227,7 @@ class ReapoLoop:
         previous = self._snapshot(current.parent) if current.parent else None
         self._record("evaluate", current, score=mean)
         self.observation = {"tool": "evaluate", "candidate_id": current.id, "score": mean}
-        if (previous is not None and self.settings["rollback_policy"] == "on_regression"
+        if (not self.optimization and previous is not None and self.settings["rollback_policy"] == "on_regression"
                 and mean < self._score(previous)):
             self.active = previous.id
             self._record("rollback", previous, reason="training_score_regressed",
@@ -300,6 +322,7 @@ class ReapoLoop:
     def result(self) -> dict:
         best = self._best()
         return {
+            "optimization_rounds": self.rounds,
             "search_samples": list(self.samples),
             "rollback_policy": self.settings["rollback_policy"],
             "loop": self.id, "initial_score": self._score(self.candidates[0]),
@@ -315,6 +338,7 @@ class ReapoLoop:
 
     def to_dict(self) -> dict:
         return {
+            "optimization": self.optimization, "rounds": self.rounds, "costs": self.costs,
             "state_schema": REAPO_STATE_SCHEMA, "settings": dict(self.settings),
             "samples": list(self.samples), "budget": self.budget.to_dict(),
             "candidates": [c.to_dict() for c in self.candidates], "active": self.active,
@@ -333,6 +357,9 @@ class ReapoLoop:
         loop = cls(candidates[0].text, data["samples"], **data["settings"],
                    budget=Budget.from_dict(data["budget"]), run_id=data["run_id"],
                    decision_log=DecisionLog(data["decision_log"]) if data["decision_log"] else None)
+        loop.optimization = data.get("optimization") or {}
+        loop.rounds = data.get("rounds") or []
+        loop.costs = data.get("costs") or {}
         loop.session_id = data["session_id"]
         loop.candidates = candidates
         loop.active = data["active"]

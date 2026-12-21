@@ -9,6 +9,12 @@ def validate(options):
         raise ValueError("优化设置必须为对象")
     if not options:
         return
+    budget = options.get("verificationBudget", 1)
+    if type(budget) is not int or budget <= 0:
+        raise ValueError("验证次数上限必须是正整数")
+    repeats = options.get("repetitions", 1)
+    if type(repeats) is not int or not 1 <= repeats <= 20:
+        raise ValueError("验证重复次数须为 1 到 20")
     for key in GOALS:
         if type(options.get(key, False)) is not bool:
             raise ValueError("目标设置必须为布尔值")
@@ -18,7 +24,7 @@ def validate(options):
         value = options.get(key, 5 if key == "maxRounds" else 3)
         if type(value) is not int or not 1 <= value <= 1000:
             raise ValueError("轮数必须是 1 到 1000 的整数")
-    for key in ("tokenTolerance", "stepTolerance", "minGain"):
+    for key in ("tokenTolerance", "stepTolerance", "minGain", "targetGain"):
         value = options.get(key, 0)
         if type(value) not in (int, float) or not 0 <= value <= 1000:
             raise ValueError("收益或成本设置超出范围")
@@ -28,10 +34,24 @@ def validate(options):
         raise ValueError("目标权重必须大于零且不超过 1000")
 
 
+def reached_target(policy, rounds):
+    target = policy.get("targetGain", 0)
+    if not target:
+        return False
+    goals = [key for key in GOALS if policy.get(key)]
+    weights = policy.get("weights", {})
+    for row in reversed(rounds):
+        if row["accepted"]:
+            gains = row["cumulative"]
+            return all(k in gains for k in goals) and sum(
+                (gains[k] - target) * weights.get(k, 1) for k in goals) >= -1e-10
+    return False
+
+
 def decide(loop, candidate):
     policy = loop.optimization
     initial = loop.candidates[0]
-    previous = loop.best()
+    previous = loop.best() if hasattr(loop, "best") else loop._best()
     required = [key for key in GOALS if policy.get(key)]
     weights = policy.get("weights", {})
     record = dict(number=len(loop.rounds)+1, candidate=candidate.id, previous=previous.id,
@@ -70,3 +90,22 @@ def decide(loop, candidate):
     if gain <= 0 or gain + 1e-10 < policy.get("minGain", 3):
         return reject("综合收益未达到要求")
     return dict(record, accepted=True, reason="满足成本与逐样本约束，综合收益达标")
+
+def paired_decision(policy, samples, baseline, candidate):
+    """Score a fresh pair independently of the search population."""
+    from types import SimpleNamespace
+    def side(key, values):
+        return SimpleNamespace(id=key, scores={s: values[s]["score"] for s in samples})
+    seed = side("seed", baseline)
+    view = SimpleNamespace(optimization=policy, samples=samples, candidates=[seed],
+                           costs={"seed": baseline, "final": candidate},
+                           best=lambda: seed, rounds=[], notes={})
+    result = decide(view, side("final", candidate))
+    return {k: result[k] for k in ("accepted", "reason", "gain", "cumulative") if k in result}
+
+
+def measured(result):
+    usage = result.get("usage") or {}
+    return {"tokens": usage.get("tokens", result.get("tokens")),
+            "steps": result.get("steps"), "time": usage.get("elapsed_ms"),
+            "score": result.get("score")}

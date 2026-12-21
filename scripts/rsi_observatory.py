@@ -1220,7 +1220,7 @@ def build_proposals(rows: List[Dict[str, Any]], source: Dict[str, Any]) -> Dict[
         # 同一实验的 proposal 事件与 experiment 事件是同一份快照：保留带判定的事件。
         unique: Dict[str, Dict[str, Any]] = {}
         for version in versions:
-            key = (version["proposalId"] if version.get("patchSha256") else
+            key = (version["proposalId"] + "\0" + str(version.get("baseRev")) if version.get("patchSha256") else
                    (version["experimentId"] or version["eventId"])) + "\u0000" + version["artifactSha256"]
             kept = unique.get(key)
             if kept is None or version["kind"] == "experiment":
@@ -1230,7 +1230,6 @@ def build_proposals(rows: List[Dict[str, Any]], source: Dict[str, Any]) -> Dict[
         experiment_ids = sorted({item["experimentId"] for item in all_versions
                                  if item["experimentId"]})
         validations = [item for item in all_versions if item["kind"] == "experiment" and item["evaluation"]]
-        decisions = [item["decision"] for item in all_versions if item["decision"]]
         items.append({
             "proposalId": proposal_id,
             "name": latest["name"],
@@ -1245,7 +1244,7 @@ def build_proposals(rows: List[Dict[str, Any]], source: Dict[str, Any]) -> Dict[
             "baselineEventId": versions[0]["eventId"],
             "experimentIds": experiment_ids,
             "versionCount": len(versions),
-            "decision": latest["decision"] or (decisions[-1] if decisions else ""),
+            "decision": latest["decision"],
             "expected": latest.get("expected", ""),
             "risk": latest.get("risk", ""),
             "rollback": latest.get("rollback", ""),

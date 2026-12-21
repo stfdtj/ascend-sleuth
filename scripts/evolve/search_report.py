@@ -10,6 +10,9 @@ def summarize(result, candidates, title, event_id):
     facts = {"schema": 1, "experiment": result["experiment"], "eventId": event_id,
              "title": title or result["experiment"], "target": result.get("target"),
              "component": result.get("component"), "stop": result.get("stop_reason"),
+             "optimization": result.get("optimization") or {},
+             "executor": result.get("executor_digest"),
+             "adjustedRounds": result.get("adjusted_rounds") or [],
              "arms": []}
     for arm in result.get("arms") or []:
         rows = candidates(arm)
@@ -59,7 +62,7 @@ def summarize(result, candidates, title, event_id):
             costs = usage.get(cid) or {}
             if set(costs) == required and all(type(v) is int and v >= 0 for v in costs.values()):
                 points.append([sum(costs.values())/len(required), sum(values.values())/len(required)])
-        facts["arms"].append({"points": points,"name": arm.get("arm"), "loop": arm.get("loop"),
+        facts["arms"].append({"points": points, "verification": arm.get("verification"),"name": arm.get("arm"), "loop": arm.get("loop"),
                               "stop": arm.get("stop_reason"), "versions": len(rows),
                               "rounds": arm.get("optimization_rounds") or [],
                               "complete": len(scores), "best": best, "score": arm.get("best_score"),
@@ -118,12 +121,36 @@ def render(facts):
     lines += ["", "## 简要总结", "",
               f"共记录 {total} 个版本，其中 {complete} 个完成同组样本评估。版本数不代表优化轮数。",
               "独立验证结果需核对关联记录，搜索评分不代表验证通过。"]
+    policy = facts.get("optimization") or {}
+    if policy:
+        weights = policy.get("weights", {})
+        labels = [("tokens", "Token 降幅"), ("steps", "步骤降幅"),
+                  ("quality", "均分变化（百分制）"), ("time", "耗时降幅")]
+        goals = [f"{label}权重 {weights.get(key, 1)}" for key, label in labels if policy.get(key)]
+        lines += ["", "## 怎么打分", "", "，".join(goals) + "。",
+                  f"各项按权重求平均，单轮收益须为正且至少达到 {policy.get('minGain', 3)} 分。逐条样本评分不能下降。",
+                  f"相比原始版本，Token 最多增加 {policy.get('tokenTolerance', 5)}%，步骤最多增加 {policy.get('stepTolerance', 5)}%。",
+                  "Token 和步骤由执行器上报，未独立核算。"]
+        if facts.get("executor"):
+            lines.append("独立执行，耗时由外部计时。执行器摘要 " + fmt(facts["executor"]))
+        else:
+            lines.append("没有独立执行环境的记录。")
+        for limit in facts.get("adjustedRounds", []):
+            lines.append(f"运行中将轮数上限调整为 {limit}。")
     for index, a in enumerate(facts["arms"], 1):
         lines += ["", f"### 第 {index} 组实验", "",
                   "涉及修改 " + ("、".join(sorted({f for c in a["changes"] for f in c["files"]})) or "未记录文件变化"),
                   "相对原始版本的平均得分变化 " + fmt(a["delta"]),
                   (f"得分提高 {len(a['up'])} 个样本，下降 {len(a['down'])} 个样本。" if a["delta"] is not None else "缺少同组对照。"),
                   "修改原因与逐轮决策请阅读 report.md；未记录的原因不从得分反推。"]
+        verification = a.get("verification") or {}
+        lines += ["", "#### 独立样本对照", "",
+                  fmt(verification.get("reason") or "尚未独立验证")]
+        for i, result in enumerate(verification.get("results") or [], 1):
+            values = result.get("cumulative", {})
+            terms = [f"{label}降幅 {values[k]:+.2f}%" for k, label in
+                     (("tokens", "Token"), ("steps", "步骤"), ("time", "耗时")) if k in values]
+            lines.append(f"- 第 {i} 次 · " + fmt(result["reason"]) + " " + "，".join(terms))
         if a.get("points"):
             lines += ["", f"![平均 Token 与样本均分](frontier-{index}.svg)", "",
                       f"纳入 {len(a['points'])} 个有完整成本和评分的版本。绿色表示成本与均分的前沿，重合的点会叠加。"]
@@ -145,6 +172,17 @@ def render(facts):
                         ("time", "耗时降幅", "%"), ("quality", "均分变化", " 分（百分制）")) if k in values]
                     if terms:
                         lines += ["", label + "，" + "，".join(terms)]
+        if rounds:
+            rejected = [row for row in rounds if not row["accepted"]]
+            lines += ["", "#### 复盘与建议", ""]
+            if rejected:
+                lines.append("未采纳的原因包括" + "、".join(dict.fromkeys(fmt(r["reason"]) for r in rejected)) + "。")
+            if verification.get("status") == "passed":
+                lines.append("配对复测达到目标。提交前仍须核对正式验证、目标提交与实际补丁。")
+            elif verification.get("status") == "failed":
+                lines.append("探索收益未在独立样本上复现。保留原始版本，检查退化和计量缺口。")
+            else:
+                lines.append("先补充独立样本和对照测量，再判断能否推广。")
         if a["changes"]:
             lines += ["", "每项变化对应整个版本，不能据此归因到某个文件。"]
     lines += ["", "## 核对依据", "", "- 评估边界 " + fmt(facts.get("boundaryId")),

@@ -40,6 +40,7 @@ class ExperimentSession:
         self.arm_index = 0
         self.phase = "arm"  # arm | eval | done
         self.loop: Any = None
+        self.pair = {}
         self.eval_loop: Any = None
         self.eval_arm: str = ""
         self.arm_results: List[Dict[str, Any]] = []
@@ -88,6 +89,10 @@ class ExperimentSession:
             self._start_arm()
         if self.phase == "arm":
             action = self.loop.next_action()
+            if action["kind"] in ("reflect", "optimize") and self.automation.get("adjustments"):
+                action["user_update"] = self.automation["adjustments"][-1]["instruction"]
+                if self.loop.id == "reapo":
+                    self.loop.pending = dict(action)
             if action.get("kind") == "stop":
                 self._finish_loop(str(action.get("reason") or "complete"))
             else:
@@ -99,6 +104,9 @@ class ExperimentSession:
                 return self.pending
         if self.phase == "eval":
             action = self.eval_loop.next_action()
+            if self.pair and action["kind"] != "stop":
+                action["verification"] = self.pair["side"]
+                action["repeat"] = len(self.pair["results"]) + 1
             if action.get("kind") == "stop":
                 self._finish_eval()
             else:
@@ -125,7 +133,12 @@ class ExperimentSession:
         action = pending["action"]
         usage = read_usage(result)
         if pending.get("eval"):
+            if self.pair and "tokens" not in usage and type(result.get("tokens")) is int and result["tokens"] >= 0:
+                usage = dict(usage, tokens=result["tokens"])
             self.eval_loop.apply(action, result)
+            if self.pair:
+                from .loops.optimization import measured
+                self.pair[self.pair["side"]][action["sample_id"]] = measured(result)
         else:
             self.loop.apply(action, result)
         self.measurements.record(action, usage)
@@ -202,8 +215,10 @@ class ExperimentSession:
         self._arm_seed_text = seed_text
         self._arm_seed_files = seed_files
         self.loop = spec.factory(cfg)
-        if self.loop.id == "gepa":
-            self.loop.optimization = self.prep.get("optimization", {})
+        if self.loop.id in ("gepa", "reapo"):
+            self.loop.optimization = dict(self.prep.get("optimization") or {})
+            if self.loop.optimization and self.automation.get("adjustments"):
+                self.loop.optimization["maxRounds"] = self.automation["adjustments"][-1]["maxRounds"]
         self.measurements = Measurements()
         self.phase = "arm"
 
@@ -221,7 +236,20 @@ class ExperimentSession:
             result["seed_files_digest"] = content_digest(self._arm_seed_files)
         result["stop_reason"] = stop_reason or str(result.get("stop_reason") or "")
         self.arm_results.append(result)
-        if self._wants_eval(result):
+        if self.prep.get("optimization") and result.get("loop") in ("gepa", "reapo"):
+            ids = self.spec.samples[self.spec.eval_role]
+            if not result.get("best_id") or result["best_id"] == "seed":
+                result["verification"] = {"status": "unverified", "reason": "没有已采纳的修改"}
+            elif not ids or not result.get("search_samples") or set(ids).intersection(result["search_samples"]):
+                result["verification"] = {"status": "unverified", "reason": "缺少与探索集分开的验证样本"}
+            elif len(ids) * 2 * self.prep["optimization"].get("repetitions", 1) > self.prep["optimization"].get("verificationBudget", float("inf")):
+                result["verification"] = {"status": "unverified", "reason": "独立验证预算不足，未启动对照"}
+            else:
+                self.pair = {"side": "baseline", "baseline": {}, "candidate": {}, "results": []}
+                self._start_eval(result)
+                return
+            self._advance_arm()
+        elif self._wants_eval(result):
             self._start_eval(result)
         else:
             self._advance_arm()
@@ -235,24 +263,54 @@ class ExperimentSession:
     def _start_eval(self, result: Dict[str, Any]) -> None:
         self.eval_arm = result["arm"]
         samples = list(self.spec.samples[self.spec.eval_role])
+        if self.pair.get("side") == "baseline":
+            result = dict(result, best_skill=self._arm_seed_text, best_files=self._arm_seed_files)
         self.eval_loop = BaselineLoop(
             seed_skill=str(result.get("best_skill") or ""), samples=samples,
             seed_files=dict(result["best_files"]) if isinstance(result.get("best_files"), dict) else None,
             target=self.spec.target, component=self.spec.component,
             budget=Budget(target_runs=len(samples)),
         )
+        if self.phase != "eval":
+            self.measurements = Measurements()
         self.phase = "eval"
-        self.measurements = Measurements()
 
     def _finish_eval(self) -> None:
+        averaged = None
+        if self.pair:
+            from .loops.optimization import paired_decision
+            result = self.arm_results[-1]
+            pair = self.pair
+            if pair["side"] == "baseline":
+                pair["side"] = "candidate"
+                self._start_eval(result)
+                return
+            policy = self.prep["optimization"]
+            ids = self.spec.samples[self.spec.eval_role]
+            comparison = paired_decision(policy, ids, pair["baseline"], pair["candidate"])
+            for side in ("baseline", "candidate"):
+                comparison[side] = {sid: pair[side][sid]["score"] for sid in ids}
+            pair["results"].append(comparison)
+            if len(pair["results"]) < policy.get("repetitions", 1):
+                pair.update(side="baseline", baseline={}, candidate={})
+                self._start_eval(result)
+                return
+            if all("candidate" in row for row in pair["results"]):
+                averaged = {sid: sum(row["candidate"][sid] for row in pair["results"]) /
+                            len(pair["results"]) for sid in ids}
+            failed = next((r for r in pair["results"] if not r["accepted"]), None)
+            result["verification"] = {"status": "failed" if failed else "passed",
+                "reason": failed["reason"] if failed else "所有配对复测均达标",
+                "results": pair["results"], "samples": len(ids)}
+            self.pair = {}
         evaluated = self.eval_loop.result()
-        scores = dict(evaluated.get("scores") or {})
+        scores = averaged or dict(evaluated.get("scores") or {})
         mean = (round(sum(scores.values()) / len(scores), 9) if scores else None)
         if self.arm_results:
             self.arm_results[-1]["eval_role"] = self.spec.eval_role
             self.arm_results[-1]["eval_scores"] = scores
             self.arm_results[-1]["eval_score"] = mean
-            self.arm_results[-1]["eval_calls"] = evaluated.get("calls")
+            self.arm_results[-1]["eval_calls"] = self.measurements.evaluation_rollouts or evaluated.get("calls")
             self.measurements.finish()
             self.arm_results[-1]["eval_measurements"] = self.measurements.result()
         self.eval_loop = None
@@ -272,7 +330,10 @@ class ExperimentSession:
     def result(self) -> Dict[str, Any]:
         stopped = self.stop_reason in ("user_stop", "time_limit", "target_score")
         arms = list(self.arm_results)
-        if stopped and self.loop is not None:
+        if stopped and self.phase == "eval" and self.pair:
+            arms[-1] = dict(arms[-1], verification={"status": "unverified",
+                "reason": "独立验证中断", "results": self.pair["results"]})
+        if stopped and self.phase == "arm" and self.loop is not None:
             arm = self.spec.arms[self.arm_index]
             arms.append(dict(self.loop.result(), arm=arm.name, loop=arm.loop,
                              run_id=f"{self.spec.id}/{arm.name}", stop_reason=self.stop_reason))
@@ -291,6 +352,9 @@ class ExperimentSession:
             "composition": self.spec.composition,
             "eval_role": self.spec.eval_role,
             "primary_arm": primary,
+            "optimization": self.prep.get("optimization") or {},
+            "executor_digest": self.automation.get("executor_digest"),
+            "adjusted_rounds": [a["maxRounds"] for a in self.automation.get("adjustments", [])],
             "primary_eval_score": (primary_result or {}).get("eval_score"),
             "arms": arms,
             "done": self.phase == "done" or stopped,
@@ -311,6 +375,7 @@ class ExperimentSession:
                       "state": self.loop.to_dict()}
                      if self.loop is not None and self.arm_index < len(self.spec.arms)
                      else None),
+            "pair": self.pair,
             "eval_loop": (self.eval_loop.to_dict() if self.eval_loop is not None else None),
             "eval_arm": self.eval_arm,
             "arm_results": list(self.arm_results),
@@ -352,6 +417,7 @@ class ExperimentSession:
             if not isinstance(raw_loop, dict) or not raw_loop.get("state"):
                 raise ExperimentError("experiment loop state must be an object")
             session.loop = restore_loop(str(raw_loop.get("id") or ""), raw_loop["state"])
+        session.pair = data.get("pair") or {}
         raw_eval = data.get("eval_loop")
         session.eval_loop = BaselineLoop.from_dict(raw_eval) if raw_eval else None
         session.eval_arm = str(data.get("eval_arm") or "")

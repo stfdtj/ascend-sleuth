@@ -327,7 +327,7 @@ test('一级入口按实验、实验监控、分析、提案和资源组织', ()
   const { plugin } = loadPlugin()
   const labels = plugin.__test.TABS.map((item) => item.label)
   assert.equal(JSON.stringify(labels),
-    JSON.stringify(['实验', '实验监控', '分析', '提案与交付', '资源']))
+    JSON.stringify(['实验', '实验监控', '分析', '资源']))
   const text = visibleTextOf(panel('Page', { sessionId: '' }))
   for (const label of labels) assert.ok(text.includes(label), label)
   assert.ok(!text.includes('开始页'))

@@ -341,6 +341,32 @@ class PrepTest(unittest.TestCase):
         command = run_cli("experiment", "arms", "next", "--state", str(state))
         self.assertEqual(command.returncode, 0, command.stderr)
         self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["loop"]["state"]["optimization"], settings)
+        changed = prep.action_run_control(self.root, self.base, {
+            "prepId": started["prepId"], "command": "adjust", "maxRounds": 3,
+            "instruction": "减少重复读取"})
+        self.assertTrue(changed["ok"], changed)
+        self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["loop"]["state"]["optimization"]["maxRounds"], 3)
+        (self.root / "eval" / "holdout.yaml").write_text("entries: []", encoding="utf-8")
+        second = sample.with_name("S-2.yaml")
+        second.write_text(sample.read_text(encoding="utf-8").replace("S-1","S-2")
+                          .replace("repo#1","repo#2").replace("路由命中测试样本","新问题"), encoding="utf-8")
+        draft = {"goal": "配对测试", "target": "skill", "component": "diagnose.routing_hints",
+                 "scopeRegions": ["diagnose.routing_hints"], "loop": "gepa",
+                 "optimization": settings, "samples": {"train": ["S-1"], "eval": ["S-2"]}, "evalRole":"eval"}
+        pair = prep.action_design_start(self.root, self.base, {"draft": draft})
+        self.assertTrue(pair["ok"], pair)
+        command = run_cli("experiment", "arms", "next", "--state", pair["state"])
+        self.assertEqual(command.returncode, 0, command.stderr)
+        raw = json.loads(Path(pair["state"]).read_text(encoding="utf-8"))
+        self.assertEqual(raw["loop"]["state"]["samples"], ["S-1"])
+        known = self.root / "knowledge" / "S-2.yaml"
+        known.parent.mkdir(exist_ok=True)
+        known.write_text("answer: leaked", encoding="utf-8")
+        command = run_cli("experiment", "arms", "next", "--state", pair["state"])
+        self.assertIn("E_INPUT_DRIFT", command.stderr)
+        with self.assertRaisesRegex(prep.PrepError, "已收录"):
+            prep.action_design_start(self.root, self.base, {"draft": draft})
+
 
     def test_workbench_rejects_changed_policy_and_sample(self):
         result = prep.action_generate(self.root, self.base, {"draft": self.draft()})

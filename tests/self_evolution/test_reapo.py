@@ -129,6 +129,27 @@ class ReapoTest(unittest.TestCase):
         self.assertEqual(loop.result()["best_id"], "seed")
         self.assertEqual(loop.next_action()["reason"], "rounds")
 
+    def test_cost_round_survives_restore(self):
+        loop = ReapoLoop("seed", ["a"], rounds=3)
+        loop.optimization = {"tokens": True, "maxRounds": 1}
+        score(loop, 1, steps=10, usage={"tokens": 100})
+        tool(loop, "revise", text="shorter", reason="去掉重复读取")
+        tool(loop, "evaluate")
+        score(loop, 1, steps=10, usage={"tokens": 80})
+        loop = ReapoLoop.from_dict(loop.to_dict())
+        self.assertEqual(loop.next_action()["reason"], "max_rounds")
+        self.assertEqual(loop.result()["best_id"], "c1")
+        self.assertEqual(loop.rounds[0]["gain"], 20)
+
+    def test_target_gain_stops_before_round_limit(self):
+        loop = ReapoLoop("seed", ["a"], rounds=3)
+        loop.optimization = {"tokens": True, "targetGain": 20}
+        score(loop, 1, steps=10, usage={"tokens": 100})
+        tool(loop, "revise", text="shorter", reason="减少检索")
+        tool(loop, "evaluate")
+        score(loop, 1, steps=10, usage={"tokens": 80})
+        self.assertEqual(loop.next_action()["reason"], "target_gain")
+
     def test_rollout_and_worker_budget(self):
         short = ReapoLoop("seed", ["a", "b"], budget=Budget(target_runs=1))
         self.assertEqual(short.next_action()["reason"], "target_runs_budget")

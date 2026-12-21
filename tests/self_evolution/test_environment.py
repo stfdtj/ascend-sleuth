@@ -22,3 +22,41 @@ class EnvironmentTest(unittest.TestCase):
             self.assertEqual(after['knowledge']['fileCount'], 1)
             self.assertFalse(after['knowledge']['statusKnown'])
             self.assertNotIn('second', str(after))
+
+
+    def test_only_judge_sees_expected(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from evolve import isolated_executor as executor
+        sample = SimpleNamespace(input={"title": "symptom"}, expected={"answer": "hidden"})
+        session = SimpleNamespace(prep={"bundle": "/tmp/base/workspace/prep/run"}, evaluation_boundary={"id": "test"})
+        with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
+            store.return_value.require.return_value = sample
+            invoke.side_effect = [{"output": "diagnosis", "score": 1, "steps": 4, "tokens": 10},
+                                  {"score": 0, "feedback": "sensitive"}]
+            result = executor.dispatch(session, {"eval": True, "action": {"sample_id":"s1",
+                "kind":"evaluate", "skill":"instructions"}}, "target", ["target"], ["judge"], Path("tools"), 5)
+            self.assertEqual(result["score"], 0)
+            self.assertNotIn("feedback", result)
+            self.assertNotIn("hidden", str(invoke.call_args_list[0]))
+            self.assertIn("hidden", str(invoke.call_args_list[1]))
+
+    def test_missing_sandbox_fails_closed(self):
+        from unittest.mock import patch
+        from evolve import isolated_executor as executor
+        with patch.object(executor.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(ValueError, "bubblewrap"):
+                executor.invoke(Path("tools"), "target", ["runner"], {}, 5)
+
+    def test_executor_identity_tracks_files_and_arguments(self):
+        from evolve.isolated_executor import identity
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "target").mkdir()
+            script = root / "target" / "main"
+            script.write_bytes(b"first")
+            commands = {"target": ["main"]}
+            initial = identity(root, commands)
+            self.assertNotEqual(initial, identity(root, {"target": ["main", "new"]}))
+            script.write_bytes(b"second")
+            self.assertNotEqual(initial, identity(root, commands))

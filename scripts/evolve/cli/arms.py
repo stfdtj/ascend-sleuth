@@ -83,8 +83,18 @@ def _check_inputs(session: ExperimentSession, *, initializing: bool = False) -> 
         from ..loops.optimization import validate
         options = manifest.get("optimization", {})
         validate(options)
+        if options and manifest.get("environment"):
+            from ..environment import capture
+            frozen = manifest["environment"]
+            now = capture(Path(manifest["root"]))
+            if (now["knowledge"]["summary"] != frozen["knowledge"]["summary"]
+                    or now["commit"] != frozen["commit"] or now["codeSummary"] != frozen["codeSummary"]):
+                raise ExperimentError("E_INPUT_DRIFT：代码或知识库已变化，请恢复实验基线")
+        adjustments = session.automation.get("adjustments", [])
+        if options and adjustments:
+            options = dict(options, maxRounds=adjustments[-1]["maxRounds"])
         session.prep["optimization"] = options
-        if session.loop and session.loop.id == "gepa" and session.loop.optimization != options:
+        if session.loop and session.loop.id in ("gepa", "reapo") and session.loop.optimization != options:
             raise ExperimentError("E_INPUT_DRIFT：优化规则已变化")
         if not initializing and (snapshot.get("manifest") != sha256_text(text)
                                 or snapshot.get("state") != _freeze_inputs(session)):
@@ -721,6 +731,9 @@ def cmd_arms_apply(args: argparse.Namespace) -> int:
         kind = pending["action"].get("kind")
         if args.kind and args.kind != kind:
             raise ExperimentError(f"pending action is {kind!r}, not {args.kind!r}")
+        if session.automation.get("executor_digest"):
+            raise ExperimentError("独立执行期间不能手工提交回执")
+        session.automation["manual_or_external"] = True
         result = action_result(args, kind)
         action_id = pending["action"].get("action_id")
         if action_id is not None and "action_id" not in result:
@@ -776,7 +789,8 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
     atomically so a restart does not repeat an already completed external call.
     """
     state = Path(args.state)
-    receipt_path = Path(str(state) + ".action-result.json")
+    isolated = getattr(args, "isolated_executor_dir", None)
+    receipt_path = Path(str(state) + (".isolated-result.json" if isolated else ".action-result.json"))
     try:
         from ..stage_runner import StageError, load_argv
         commands = {
@@ -798,6 +812,17 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
             if session.paused:
                 status = "paused"
                 break
+            bound = session.automation.get("executor_digest")
+            if isolated:
+                from ..isolated_executor import identity
+                current = identity(Path(isolated), commands)
+                if session.automation.get("manual_or_external") or (bound and current != bound):
+                    raise ExperimentError("执行方式或独立执行器发生变化，请重新建立实验")
+                session.automation["executor_digest"] = current
+            elif bound:
+                raise ExperimentError("不能从独立执行切换到普通执行")
+            else:
+                session.automation["manual_or_external"] = True
             before_pending = session.pending
             pending = session.next_action()
             _save(state, session)
@@ -818,24 +843,32 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
             if not actor:
                 raise ExperimentError(
                     f"action kind {action.get('kind')!r} has no registered actor")
+            _guard_sealed(session, pending)
             command = commands.get(actor)
             if command is None:
                 status = "missing_executor:" + str(actor)
                 break
             key = session.action_key()
+            if isolated:
+                key = current + ":" + key
             receipt = None
             if receipt_path.is_file():
                 stored = json.loads(receipt_path.read_text(encoding="utf-8"))
                 if stored.get("action_key") == key:
                     receipt = stored.get("result")
             if receipt is None:
-                process = subprocess.run(command, cwd=args.cwd or None,
+                if isolated:
+                    from ..isolated_executor import dispatch
+                    receipt = dispatch(session, pending, actor, command, commands.get("judge"),
+                                       Path(isolated), args.timeout)
+                else:
+                    process = subprocess.run(command, cwd=args.cwd or None,
                                          input=json.dumps(pending, ensure_ascii=False),
                                          capture_output=True, text=True, encoding="utf-8",
                                          timeout=args.timeout, check=False)
-                if process.returncode:
-                    raise ExperimentError("external executor failed: " + process.stderr[-1500:])
-                receipt = json.loads(process.stdout)
+                    if process.returncode:
+                        raise ExperimentError("external executor failed: " + process.stderr[-1500:])
+                    receipt = json.loads(process.stdout)
                 if not isinstance(receipt, dict):
                     raise ExperimentError("external executor must return a JSON object")
                 write_json_atomic(receipt_path, {"action_key": key, "result": receipt})
@@ -1170,6 +1203,7 @@ def register(experiment_subparsers: argparse._SubParsersAction) -> None:
 
     drive = sub.add_parser("drive", help="用外部执行命令推进已初始化实验")
     drive.add_argument("--state", required=True)
+    drive.add_argument("--isolated-executor-dir", help="Linux 独立执行器目录，仅含受信任的离线程序及其依赖")
     drive.add_argument("--target-command", default="", help="目标评估器 JSON argv")
     drive.add_argument("--worker-command", default="", help="优化 Worker JSON argv")
     drive.add_argument("--judge-command", default="", help="判分器 JSON argv")

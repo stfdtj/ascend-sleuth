@@ -393,7 +393,7 @@ async function main() {
   if (exploreRegion) setChecked(exploreRegion, true)
   tree = await draw()
   const exploreSample = findInput(tree, (node) => node.type === 'input'
-    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 ' + testSample.id)
+    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 ' + (testSample.displayName || testSample.title || '未命名样本'))
   check(Boolean(exploreSample), '首次加载后可选评估样本')
   if (exploreSample) setChecked(exploreSample, true)
   tree = await draw()
@@ -509,6 +509,9 @@ async function main() {
   check(textOf(tree).indexOf('Summary') >= 0 || textOf(tree).indexOf('Unnamed') >= 0,
     '提案详情有 Summary')
   check(textOf(tree).indexOf('未记录') >= 0, '缺失字段标未记录')
+  if (testProposal.decision !== 'accept') {
+    check(findButton(tree, '创建 PR').props.disabled && textOf(tree).includes('正式验证通过后可创建 PR'), '未通过验证的提案不能创建 PR')
+  } else {
   check(click(findButton(tree, '创建 PR')), '从详情创建 PR 任务')
   tree = await draw()
   const prTarget = findInput(tree, node => node.props['aria-label'] === '目标仓库')
@@ -523,6 +526,7 @@ async function main() {
   check(textOf(tree).includes('PR 任务已生成') && textOf(tree).includes('新建对话并填入指令'), '真实准备桥返回新对话与复制指令入口')
   check(textOf(tree).includes('https://git.company.example/team/project.git'), '指令提交到选中的其他远端')
 
+  }
   check(click(findButton(tree, '派生新提案')), '从提案详情派生新提案')
   tree = await draw()
   const derivedRequirement = findInput(tree, (node) => node.props['aria-label'] === '改动要求')
@@ -575,7 +579,7 @@ async function main() {
     setValue(proposalSelect, testProposal.proposalId)
     tree = await draw()
     const sampleBox = findInput(tree, (node) => node.type === 'input'
-      && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 ' + testSample.id)
+      && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 ' + (testSample.displayName || testSample.title || '未命名样本'))
     check(Boolean(sampleBox), '有评估样本可选')
     if (sampleBox) setChecked(sampleBox, true)
     tree = await draw()

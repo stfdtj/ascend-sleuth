@@ -139,7 +139,10 @@ class AgentRsiSession:
             return {"kind": "stop", "reason": "baseline_control"}
         best = self.best()
         if self.optimization:
-            if len(self.rounds) >= self.optimization.get("maxRounds", 5):
+            from .optimization import reached_target
+            if reached_target(self.optimization, self.rounds):
+                return {"kind": "stop", "reason": "target_gain"}
+            elif len(self.rounds) >= self.optimization.get("maxRounds", 5):
                 return {"kind": "stop", "reason": "max_rounds"}
             limit = self.optimization.get("noGainRounds", 3)
             if len(self.rounds) >= limit and not any(r["accepted"] for r in self.rounds[-limit:]):

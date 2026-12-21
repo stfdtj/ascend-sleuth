@@ -65,6 +65,52 @@ def drive(session, limit=300):
     raise AssertionError("experiment did not stop")
 
 
+class PairedVerificationTest(unittest.TestCase):
+    def run_pair(self, regression, budget=4, interrupt=False):
+        session = ExperimentSession(spec(arms=[arm("gepa", "gepa", params={"population": 2},
+                                                    budget={"target_runs": 8})]))
+        session.prep = {"optimization": {"tokens": True, "repetitions": 2, "verificationBudget": budget}}
+        seen = []
+        for _ in range(16):
+            pending = session.next_action()
+            if pending.get("kind") == "stop":
+                break
+            action = pending["action"]
+            if action["kind"] == "reflect":
+                receipt = {"text": "improved", "change": "减少重复检索"}
+            else:
+                candidate = action["skill"] == "improved"
+                if pending.get("eval"):
+                    self.assertEqual(action["sample_id"], "d1")
+                    if interrupt:
+                        session.stop()
+                        arms = session.result()["arms"]
+                        self.assertEqual(len(arms), 1)
+                        return arms[0]["verification"]
+                    seen.append((action["verification"], action["repeat"]))
+                receipt = {"score": 0 if regression and len(seen) == 4 else 1,
+                           "steps": 3, "usage": {"tokens": 70 if candidate else 100}}
+            session.apply(pending, receipt)
+            session = ExperimentSession.from_dict(json.loads(json.dumps(session.to_dict())))
+        if budget < 4:
+            self.assertEqual(seen, [])
+            return session.arm_results[0]["verification"]
+        self.assertEqual(seen, [("baseline", 1), ("candidate", 1), ("baseline", 2), ("candidate", 2)])
+        return session.arm_results[0]["verification"]
+
+    def test_insufficient_budget(self):
+        self.assertIn("预算不足", self.run_pair(False, budget=3)["reason"])
+
+    def test_stop_in_verification(self):
+        self.assertEqual(self.run_pair(False, interrupt=True)["status"], "unverified")
+
+    def test_resume_each_step(self):
+        self.assertEqual(self.run_pair(False)["status"], "passed")
+
+    def test_one_regression_blocks_result(self):
+        self.assertEqual(self.run_pair(True)["status"], "failed")
+
+
 class ExperimentSpecTest(unittest.TestCase):
     def test_elapsed_limit_stops_pending_action_and_preserves_partial_result(self):
         session = ExperimentSession(spec())

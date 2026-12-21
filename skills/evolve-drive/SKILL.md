@@ -44,7 +44,11 @@ description: >
 
 启动时记录代码提交、未提交差异、知识库文件清单与内容摘要、模型配置、样本及评分规则版本。内容摘要由程序计算，保存实际使用内容以便复现。冻结环境，知识库为修改对象时只允许候选声明的差异。每轮探索前先归因，列出证据、影响样本和假设。上一轮改变主要开销时更新归因，并记录为何转向。
 
-设置了 optimization 的任务使用 GEPA。每次 evaluate 回执在顶层填写实际诊断步骤 steps、tokens，耗时填 usage.elapsed_ms。缺测留空，不以工具调用或模型调用代替。reflect 用 --result-file 交回候选内容及 change 字段，简述问题证据、本轮目标与修改思路，不包含标准答案。change_direction 为真时换方向。每个完成全样本评测的新候选计一轮，初始版本不计。轮数上限与算法预算同时有效，以先达到的条件为准。
+设置了 optimization 的任务按用户选择使用 GEPA 或 ReAPO。使用独立验证时将手选探索样本写入 samples.train，独立样本写入 samples.eval，evalRole 使用 eval。不得把验证样本交给搜索者，禁止用同源问题凑数。GEPA 仅探索时允许只传 eval，报告标记未独立验证。验证由状态机逐次派发原始版本及最终候选，按 verification、repeat 分别执行，禁止复用探索回执。复测次数由 repetitions 决定。用户调整只影响后续动作，按 user_update 更新方向，不能变更评分标准。ReAPO 用 revise 的 reason 记录修改依据。
+
+离线独立执行可通过 experiment arms drive 的 --isolated-executor-dir 指定 Linux 受信程序目录。target、judge、worker 子目录分别只读挂载为 /executor。使用 bubblewrap 关闭网络，隐藏仓库与用户目录。目标接收 input 和 candidate，返回 output、tokens、steps。独立评分器接收 input、output、expected，返回 score。耗时由父进程计量，步骤与 Token 仍来自执行器。未启动该模式时不得声称已使用系统隔离。独立样本对照仅用于筛选，正式提案仍走固定补丁与基线的验证流程。
+
+每次 evaluate 回执在顶层填写实际诊断步骤 steps、tokens，耗时填 usage.elapsed_ms。缺测留空，不以工具调用或模型调用代替。reflect 用 --result-file 交回候选内容及 change 字段，简述问题证据、本轮目标与修改思路，不包含标准答案。change_direction 为真时换方向。每个完成全样本评测的新候选计一轮，初始版本不计。轮数上限与算法预算同时有效，以先达到的条件为准。
 
 默认最多五轮，连续三轮无有效收益停止，连续两轮失败换方向。遵从面板的轮数、容忍度和最小收益设置。正确率不下降，原本正确的样本不能新增错误。成本约束始终与原始版本比较，本轮收益另与上一最佳版比较。缺少指标时先说明并补测，禁止用模型调用次数冒充诊断步骤。默认目标等权，按实际测量的改善比例加权，接近门槛或存在波动时复测。成本任务中算法若满分提前结束，报告算法限制，不绕过算法停止规则重启。
 

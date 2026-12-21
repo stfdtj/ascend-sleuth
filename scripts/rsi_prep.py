@@ -1508,8 +1508,24 @@ def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict
                 raise PrepError("E_SAMPLES", f"样本库没有可用记录 {sample_id}") from exc
             if sample.status != "active" or sample.purpose in {"regression", "test", "holdout"}:
                 raise PrepError("E_SAMPLES", f"{sample_id} 不可用于自主探索，请改选可用样本")
-    if draft.get("optimization") and draft.get("loop") != "gepa":
-        raise PrepError("E_DESIGN_FIELDS", "逐轮成本与收益判定目前仅支持 GEPA")
+    if draft.get("optimization") and draft.get("loop") not in ("gepa", "reapo"):
+        raise PrepError("E_DESIGN_FIELDS", "逐轮成本与收益判定目前支持 GEPA 和 ReAPO")
+    if draft.get("optimization") and "train" in groups:
+        if draft.get("evalRole", "eval") != "eval" or not groups.get("eval"):
+            raise PrepError("E_SAMPLES", "独立验证需要单独的评估样本")
+        if set(groups["train"]) & set(groups["eval"]):
+            raise PrepError("E_SAMPLES", "探索和验证不能使用同一条样本")
+        guard_isolated_samples(SimpleNamespace(root=str(root)), groups["train"], groups["eval"])
+        import hashlib
+        def signature(sid):
+            value = store.require(sid).input
+            return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).digest()
+        if set(map(signature, groups["train"])) & set(map(signature, groups["eval"])):
+            raise PrepError("E_SAMPLES", "探索和验证样本的问题内容重复")
+        known = {path.stem.casefold() for path in (root / "knowledge").rglob("*.yaml")}
+        for sid in groups["eval"]:
+            if sid.casefold() in known:
+                raise PrepError("E_SAMPLES", "知识库已收录同名案例，请更换独立验证样本")
     draft = dict(draft, traceName=str(draft["goal"]).strip()[:60], experimentName="auto-" + uuid.uuid4().hex[:16])
     generated = action_generate(root, base, {"draft": draft})
     if not generated.get("ok"):
@@ -1759,6 +1775,8 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         "budget": dict(effective.get("budget") or {}),
     }
     # 只有循环声明了 seed 才写进 arm；baseline 的 params 白名单为空，写 seed 会被 spec 拒绝。
+    if draft.get("optimization") and loop_id == "gepa" and selection.get("train"):
+        arm["roles"] = {"eval": "train"}
     if loop_spec is not None and "seed" in loop_spec.params:
         arm["params"]["seed"] = seed_value
     if effective.get("recipe"):
@@ -2626,6 +2644,12 @@ def _monitor_budget(state: Dict[str, Any]) -> Dict[str, Any]:
         values = budget.get("used") if isinstance(budget.get("used"), dict) else {}
         used["target_runs"] += int(values.get("target_runs") or 0)
         used["target_runs"] += int(result.get("eval_calls") or 0)
+        if result.get("eval_calls"):
+            evaluation = result.get("eval_measurements") or {}
+            if (evaluation.get("usage_coverage") or {}).get("tokens") == result["eval_calls"]:
+                used["tokens"] += int(evaluation.get("tokens") or 0)
+            else:
+                tokens_known = False
         used["worker_calls"] += int(values.get("worker_calls") or 0)
         if "tokens" in values:
             used["tokens"] += int(values.get("tokens") or 0)
@@ -2648,6 +2672,14 @@ def _monitor_budget(state: Dict[str, Any]) -> Dict[str, Any]:
         if "tokens" in eval_values:
             used["tokens"] += int(eval_values.get("tokens") or 0)
         else:
+            tokens_known = False
+    if state.get("pair"):
+        measurement = state.get("measurements") or {}
+        # The in-flight pair has several baseline loops. Count their shared ledger once.
+        count = measurement.get("evaluation_rollouts", 0)
+        used["target_runs"] += count - int(eval_values.get("target_runs") or 0)
+        used["tokens"] += (measurement.get("totals") or {}).get("tokens", 0) - int(eval_values.get("tokens") or 0)
+        if count > measurement.get("coverage", {}).get("tokens", 0):
             tokens_known = False
     automation = state.get("automation") if isinstance(state.get("automation"), dict) else {}
     automation_limits = automation.get("limits") if isinstance(automation.get("limits"), dict) else {}
@@ -2844,6 +2876,7 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             "stopReason": result.get("stop_reason"), "sampleIds": arm_samples[name],
             "bestId": result.get("best_id"), "bestScore": result.get("best_score"),
             "recipe": config.get("recipe"),
+            "verification": result.get("verification"),
             "rounds": result.get("optimization_rounds") or [],
             "observations": {key: result[key] for key in (
                 "select_stage", "pareto", "reflected", "epoch", "epochs", "batches_done",
@@ -2986,6 +3019,7 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         "policyInfo": _monitor_policy(bundle),
         "environment": row.get("environment"),
         "optimization": row.get("optimization"),
+        "adjustments": (state.get("automation") or {}).get("adjustments", []),
         "anchor": anchor(decisions["next"]),
         "historyAnchor": anchor(events[0]["seq"]) if full and events else None,
         "hasEarlier": has_earlier,
@@ -3322,6 +3356,7 @@ def action_report_history(root: Path, base: Path, payload: Dict[str, Any]) -> Di
                 if payload.get("includeChanges") is True:
                     row["changes"] = arm["changes"]
                     row["rounds"] = arm.get("rounds") or []
+                    row["verification"] = arm.get("verification")
                 rows.append(row)
         except (KeyError, TypeError, ValueError):
             skipped += 1
@@ -3519,7 +3554,7 @@ def action_run_session_bind(root: Path, base: Path, payload: Dict[str, Any]) -> 
 def action_run_control(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
     prep_id = str(payload.get("prepId") or "")
     command = str(payload.get("command") or "")
-    if not NAME_RE.match(prep_id) or command not in ("pause", "resume", "approve", "stop"):
+    if not NAME_RE.match(prep_id) or command not in ("pause", "resume", "approve", "stop", "adjust"):
         return {"ok": False, "errors": ["运行标识或控制动作不合法"]}
     state_path = _candidate_state(root, base, prep_id)
     if state_path is None:
@@ -3529,12 +3564,22 @@ def action_run_control(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             if not locked:
                 raise ExperimentError("运行状态锁不可用")
             session = ExperimentSession.from_dict(json.loads(state_path.read_text(encoding="utf-8")))
-            if command in ("approve", "resume"):
+            if command in ("approve", "resume", "adjust"):
                 from evolve.cli.arms import _append_event, _check_inputs
                 _check_inputs(session)
             else:
                 from evolve.cli.arms import _append_event
-            if command == "pause":
+            if command == "adjust":
+                limit = payload.get("maxRounds")
+                if (not session.prep.get("optimization") or session.phase != "arm"
+                        or session.stop_reason or type(limit) is not int or not 1 <= limit <= 1000):
+                    return {"ok": False, "errors": ["只能在优化期间设置 1 到 1000 轮"]}
+                note = str(payload.get("instruction") or "").strip()[:1000]
+                changes = session.automation.setdefault("adjustments", [])
+                changes.append({"maxRounds": limit, "instruction": note, "at": _now_stamp()})
+                if session.loop and hasattr(session.loop, "optimization"):
+                    session.loop.optimization = dict(session.loop.optimization, maxRounds=limit)
+            elif command == "pause":
                 if session.phase == "done":
                     raise ExperimentError("实验已经结束")
                 session.paused = True
@@ -3547,7 +3592,7 @@ def action_run_control(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             else:
                 session.approve(str(payload.get("actionKey") or ""))
             atomic_write_text(state_path, json.dumps(session.to_dict(), ensure_ascii=False, indent=2) + "\n")
-            _append_event(session, "control", reason=command, control=command)
+            _append_event(session, "control", reason=(f"调整至 {limit} 轮" if command == "adjust" else command), control=command)
             run_path = state_path.parent / "run.json"
             stored = _read_json(run_path)
             if stored is not None:
@@ -5226,6 +5271,16 @@ def _delivery_action(root, base, payload, action):
             return {"ok": False, "reason": "no_candidate",
                     "errors": ["这条提案没有固定补丁（旧记录），不能创建 PR。" + LEGACY_PROPOSAL_HINT]}
         proposal = proposal_from_record(record)
+        if action in ("agent-task", "create"):
+            from evolve.store import open_store
+            artifact = record["artifact"]
+            reference = {"id": proposal.id, "base_rev": artifact["base_rev"],
+                         "patch_sha256": artifact["sha256"]}
+            matched = [e.get("data") or {} for e in open_store(base).read("experiment")
+                       if e.get("proposal_id") == proposal.id
+                       and (e.get("data") or {}).get("proposal_ref") == reference]
+            if not matched or (matched[-1].get("conclusion") or {}).get("decision") != "accept":
+                return {"ok": False, "errors": ["此提交与补丁尚无通过的正式验证，请先补充验证。"]}
         if action == "agent-task":
             return delivery.prepare_agent_task(root, base, proposal, payload)
         return (delivery.prepare if action == "preview" else delivery.create)(root, base, proposal, payload)

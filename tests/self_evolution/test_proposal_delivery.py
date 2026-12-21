@@ -419,9 +419,10 @@ class DeliveryTest(unittest.TestCase):
         fresh = self.preview(draft=False)
         self.assertFalse(fresh["plan"]["validationApplicable"])
         self.assertIn("尚未重新验证", fresh["plan"]["body"])
-        result = self.confirm(fresh)
-        self.assertFalse(result["delivery"]["validation_applicable"])
-        self.assertFalse(self.prs[0]["isDraft"])
+        with self.assertRaisesRegex(delivery.DeliveryError, "重新验证"):
+            self.confirm(fresh)
+        self.assertEqual(self.pushes, 0)
+        self.assertEqual(self.prs, [])
 
     def test_auth_permission_push_failures_and_retry(self):
         preview = self.preview()
@@ -492,12 +493,12 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(self.prs, [])
 
     def test_existing_pr_exposes_original_and_actual_base(self):
-        self.advance()
         preview = self.preview()
-        self.assertFalse(preview["plan"]["validationApplicable"])
         self.confirm(preview)
+        self.advance()
+        self.prs[0]["baseRefOid"] = commit_rev(self.root, "refs/heads/main")
         existing = self.preview()["existing"]
-        self.assertEqual(existing["base_sha"], preview["plan"]["targetSha"])
+        self.assertEqual(existing["base_sha"], self.prs[0]["baseRefOid"])
         self.assertEqual(existing["prepared_base_sha"], preview["plan"]["targetSha"])
         self.assertEqual(existing["proposal_ref"]["base_rev"], self.proposal.artifact["base_rev"])
         self.assertNotEqual(existing["base_sha"], existing["proposal_ref"]["base_rev"])

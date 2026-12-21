@@ -35,6 +35,13 @@ class SearchReportTest(unittest.TestCase):
              "decision": {"accepted": False}},
         ]
 
+    def test_policy_and_metering(self):
+        result = dict(self._result(), optimization={"tokens": True, "weights": {"tokens": 2}},
+                      adjusted_rounds=[4], executor_digest="demo")
+        report = render(summarize(result, self._rows, "test", "event"))
+        for expected in ("Token 降幅权重 2", "上限调整为 4", "未独立核算", "执行器摘要 demo"):
+            self.assertIn(expected, report)
+
     def test_plot_requires_paired_usage(self):
         from evolve.search_report import frontier_svg
         result = self._result()

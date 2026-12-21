@@ -382,6 +382,8 @@ def prepare_batch_delivery(root, base, proposals, validation_path, payload):
     _require_native_delivery(root, payload)
     _require_trusted_delivery(base, proposals)
     validation = json.loads(Path(validation_path).read_text(encoding="utf-8"))
+    if validation.get("decision") != "accept":
+        raise DeliveryError("组合正式验证尚未通过，无法准备交付")
     if validation.get("schema") != "rsi-proposal-batch-validation-v1":
         raise DeliveryError("组合验证记录格式不正确")
     values = defaults(root)
@@ -440,6 +442,8 @@ def create_batch_delivery(root, base, proposals, payload):
         validation = Path(plan["validationPath"])
         if hashlib.sha256(validation.read_bytes()).hexdigest() != plan["validationSha256"]:
             raise DeliveryError("组合验证记录已变化")
+        if json.loads(validation.read_text(encoding="utf-8")).get("decision") != "accept":
+            raise DeliveryError("组合正式验证未通过")
         sha = _fetch_target(root, plan["targetRepo"], plan["targetBranch"])
         if sha != plan["targetSha"]:
             raise DeliveryError("目标分支已变化，请重新组合验证")
@@ -669,7 +673,7 @@ def prepare_agent_task(root, base, proposal, payload):
         "若补丁不能应用或目标基线改变导致需要修改补丁，先生成适配的新提案版本并重新验证，再提交；"
         "不能把修改后的内容继续标为原提案或沿用旧验证。目标中已有的修改不重复提交。",
         "即使补丁可以直接应用，只要目标基线与任务的原基线不同，旧验证结论也不适用于新基线。"
-        "未重新验证时只创建 Draft，并在正文写明原基线、目标基线与新基线尚未验证，不能把旧 accept 写成目标已验证。",
+        "仅当目标提交、补丁摘要及最近一次正式验证通过记录一致时才可创建 PR。缺少有效验证时停止并报告需补验的版本。",
         "根据最终真实 diff、提案目标及实际执行的检查自动撰写 PR 标题和正文，遵循仓库 PR 模板。"
         "不要让用户代写实现方案或 PR 文案；未验证项明确写出，不宣称测试通过。",
         "提交前按提案 ID、补丁 SHA256 和目标分支查询已有 PR / MR，避免重复创建。可用时复用已有匹配项；"
@@ -1015,6 +1019,8 @@ def create(root, base, proposal, payload):
         application = apply_on(root, proposal, sha)
         if not application["applies"]:
             raise DeliveryError("补丁与目标分支冲突：" + json.dumps(application["conflicts"], ensure_ascii=False))
+        if plan.get("targetSha") != fixed["base_rev"]:
+            raise DeliveryError("目标提交与验证基线不同，请在新基线上重新验证")
         work = directory / (identifier + "-worktree")
         if not work.exists():
             try:
