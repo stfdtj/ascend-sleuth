@@ -565,7 +565,7 @@ test('一键启动在保存会话关联失败后可以只修复关联', async ()
     (node) => node.props['aria-label'] === '选择修改范围 diagnose.routing_hints'))
   tree = await runtime.render(plugin.__test.ExplorePanel, props, 2)
   toggleRuntimeCheckbox(findRuntimeInput(tree, (node) => node.type === 'input'
-    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 S-EVAL'))
+    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 评估样本'))
   tree = await runtime.render(plugin.__test.ExplorePanel, props, 2)
   setRuntimeValue(findRuntimeInput(tree, (node) => node.type === 'textarea'
     && node.props['aria-label'] === '初始版本'), '初始正文')
@@ -732,7 +732,7 @@ test('首次异步加载配置后保留默认配方，直接生成会带上算�
     (node) => node.props['aria-label'] === '选择修改范围 diagnose.routing_hints'))
   tree = await runtime.render(plugin.__test.ExplorePanel, Object.assign({}, props, { boot }), 3)
   const sample = findRuntimeInput(tree, (node) => node.type === 'input'
-    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 S-EVAL')
+    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 评估样本')
   assert.ok(sample)
   sample.props.onChange({ target: { checked: true } })
   tree = await runtime.render(plugin.__test.ExplorePanel, Object.assign({}, props, { boot }), 3)
@@ -792,7 +792,7 @@ test('半自动一键生成执行包、建立状态并提交会话指令', async
     (node) => node.props['aria-label'] === '选择修改范围 diagnose.routing_hints'))
   tree = await runtime.render(plugin.__test.ExplorePanel, props, 2)
   const sample = findRuntimeInput(tree, (node) => node.type === 'input'
-    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 S-EVAL')
+    && node.props.type === 'checkbox' && node.props['aria-label'] === '选择样本 评估样本')
   sample.props.onChange({ target: { checked: true } })
   tree = await runtime.render(plugin.__test.ExplorePanel, props, 2)
   setRuntimeValue(findRuntimeInput(tree, (node) => node.type === 'textarea'
@@ -1781,11 +1781,11 @@ test('归因建议带入来源、目标和初始版本，不把 Trace 当评估�
   assert.ok(runtimeText(explore).includes('来自归因建议'))
   assert.ok(runtimeText(explore).includes('Trace 只作归因证据'))
   assert.ok(runtimeText(explore).includes('搜索得分不能替代独立验证'))
-  assert.equal(findRuntimeInput(explore, (node) => node.props['aria-label'] === '选择样本 S-EVAL')
+  assert.equal(findRuntimeInput(explore, (node) => node.props['aria-label'] === '选择样本 评估样本')
     .props.checked, false)
   assert.ok(!calls.some((call) => call.action === 'seed-slice'))
   toggleRuntimeCheckbox(findRuntimeInput(explore,
-    (node) => node.props['aria-label'] === '选择样本 S-EVAL'))
+    (node) => node.props['aria-label'] === '选择样本 评估样本'))
   explore = await runtime.render(loaded.plugin.__test.ExplorePanel, {
     initialView: 'new',
     boot: BOOT, prep: async (action, payload) => {
@@ -2017,7 +2017,7 @@ test('Page 把归因建议送入探索表单并保留归因绑定', async () => 
     '初始版本正文')
   assert.ok(runtimeText(tree).includes('来自归因建议'))
   assert.ok(runtimeText(tree).includes('来源 source-1'))
-  assert.equal(findRuntimeInput(tree, (node) => node.props['aria-label'] === '选择样本 S-EVAL')
+  assert.equal(findRuntimeInput(tree, (node) => node.props['aria-label'] === '选择样本 评估样本')
     .props.checked, false)
   const prepareCall = calls.find((call) => call.action === 'attribution-prepare')
   assert.ok(prepareCall)
@@ -2778,4 +2778,36 @@ test('切换算法会清空不兼容样本与本次覆盖并说明', async () =>
   assert.ok(text.includes('不兼容的 1 条样本选择已移除'))
   assert.equal(findRuntimeInput(tree,
     (node) => node.props['aria-label'] === '选择样本 S-REG'), null)
+})
+
+test('自主优化将轮数和手选样本传入设计会话，空目标可启动', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const calls = []
+  const props = {boot: BOOT, runs: [], prep: async (action, payload) => {
+    calls.push({action,payload}); return {ok:true, sessionId:'new-session'}
+  }}
+  let tree = await runtime.render(plugin.__test.DesignExperiment, props, 3)
+  assert.equal(findRuntimeButton(tree,'开始优化').props.disabled, true)
+  findRuntimeButton(tree,'全选当前结果').props.onClick()
+  tree = await runtime.render(plugin.__test.DesignExperiment, props, 3)
+  assert.equal(findRuntimeButton(tree,'开始优化').props.disabled, false)
+  await findRuntimeButton(tree,'开始优化').props.onClick()
+  const request = calls.find(x=>x.action==='design-session')
+  assert.ok(request)
+  const input = JSON.parse(request.payload.instruction.split('\n').at(-1))
+  assert.deepEqual(input.sampleIds,['S-EVAL'])
+  assert.equal(input.optimization.maxRounds,5)
+  assert.equal(input.optimization.tokenTolerance,5)
+})
+
+test('批量取消当前筛选结果保留其他已选样本', async () => {
+  const runtime = makeStatefulRuntime()
+  const {plugin} = loadPlugin({},runtime.React)
+  let result
+  const tree = await runtime.render(plugin.__test.SampleChecks, {
+    items:BOOT.samples,selected:['S-EVAL','OTHER'],onChange:ids=>{result=Array.from(ids)},
+  },2)
+  findRuntimeButton(tree,'取消当前结果').props.onClick()
+  assert.deepEqual(result,['OTHER'])
 })

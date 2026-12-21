@@ -71,6 +71,18 @@ def render(facts):
              "以下为搜索记录。正式验证结果请核对关联提案。", "",
              "实验 " + fmt(facts["experiment"]) + " · 归档 " + fmt(facts["eventId"]),
              "停止原因 " + fmt(facts["stop"]), "更新时间 " + fmt(facts.get("generatedAt"))]
+    total = sum(a["versions"] for a in facts["arms"])
+    complete = sum(a["complete"] for a in facts["arms"])
+    lines += ["", "## 简要总结", "",
+              f"共记录 {total} 个版本，其中 {complete} 个完成同组样本评估。版本数不代表优化轮数。",
+              "独立验证结果需核对关联记录，搜索评分不代表验证通过。"]
+    for index, a in enumerate(facts["arms"], 1):
+        lines += ["", f"### 第 {index} 组实验", "",
+                  "涉及修改 " + ("、".join(sorted({f for c in a["changes"] for f in c["files"]})) or "未记录文件变化"),
+                  "相对原始版本的平均得分变化 " + fmt(a["delta"]),
+                  f"得分提高 {len(a['up'])} 个样本，下降 {len(a['down'])} 个样本。",
+                  "修改原因与逐轮决策请阅读 report.md；未记录的原因不从得分反推。"]
+    lines += ["", "## 搜索记录明细", ""]
     for a in facts["arms"]:
         lines += ["", "## " + fmt(a["name"]) + " · " + fmt(a["loop"]), "",
                   f"- 记录版本 {a['versions']} 个，确认完整评估 {a['complete']} 个。",

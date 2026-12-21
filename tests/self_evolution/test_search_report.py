@@ -48,6 +48,9 @@ class SearchReportTest(unittest.TestCase):
         self.assertIn("# 实验结果 · 路由实验", text)
         self.assertIn("不能据此归因到某个文件", text)
         self.assertIn("未记录", text)
+        self.assertIn("共记录 2 个版本", text)
+        self.assertIn("得分提高 1 个样本，下降 0 个样本", text)
+        self.assertIn("独立验证结果需核对关联记录", text)
 
 
 if __name__ == "__main__":
