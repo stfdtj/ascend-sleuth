@@ -71,6 +71,13 @@ def render(facts):
              "以下为搜索记录。正式验证结果请核对关联提案。", "",
              "实验 " + fmt(facts["experiment"]) + " · 归档 " + fmt(facts["eventId"]),
              "停止原因 " + fmt(facts["stop"]), "更新时间 " + fmt(facts.get("generatedAt"))]
+    environment = facts.get("environment") or {}
+    knowledge = environment.get("knowledge") or {}
+    lines += ["", "## 实验版本", "", "代码提交 " + fmt(environment.get("commit")),
+              "代码改动摘要 " + fmt(environment.get("codeSummary")),
+              "知识库内容摘要 " + fmt(knowledge.get("summary")),
+              "知识文件数量 " + fmt(knowledge.get("fileCount")),
+              "知识库本地修改 " + (str(len(knowledge.get("localChanges") or [])) if knowledge.get("statusKnown") else "未记录")]
     total = sum(a["versions"] for a in facts["arms"])
     complete = sum(a["complete"] for a in facts["arms"])
     lines += ["", "## 简要总结", "",

@@ -1077,6 +1077,9 @@ def _write_search_report(session: ExperimentSession, result: Dict[str, Any],
     facts["policyHash"] = session.config_snapshot.get("policy_hash")
     facts["usage"] = _usage(result["arms"])
     facts["generatedAt"] = now_iso()
+    manifest_path = bundle / "manifest.json"
+    if manifest_path.is_file():
+        facts["environment"] = json.loads(manifest_path.read_text(encoding="utf-8")).get("environment")
     atomic_write_text(bundle / "report.generated.md", render(facts))
     write_json_atomic(bundle / "report.generated.json", facts)
 

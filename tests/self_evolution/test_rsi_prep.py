@@ -1056,6 +1056,18 @@ class PrepTest(unittest.TestCase):
         state.update({"phase": "done", "stop_reason": "complete"})
         self.assertEqual(prep._monitor_status(row, state), "completed")
 
+    def test_environment_and_preferences_survive_bundle_restore(self):
+        options = {"maxRounds": 4, "tokenTolerance": 0}
+        generated = prep.action_generate(self.root, self.base, {
+            "draft": self.draft(optimization=options)})
+        self.assertTrue(generated["ok"], generated)
+        manifest = json.loads((self.root / generated["dir"] / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["optimization"], options)
+        self.assertIn("summary", manifest["environment"]["knowledge"])
+        restored = prep.action_prep_load(self.root, self.base, {"id": generated["id"]})
+        self.assertTrue(restored["ok"], restored)
+        self.assertEqual(restored["draft"]["optimization"], options)
+
     def test_generate_rejects_candidate_sample(self):
         path = self.root / "eval" / "samples" / "C-1.yaml"
         path.write_text(SAMPLE.replace("id: S-1", "id: C-1")
@@ -1784,8 +1796,8 @@ class WorkbenchProposalTest(PrepTest):
         bundle = prep.action_generate(self.root, self.base, {"draft": self.draft(experimentName="")})
         self.assertTrue(bundle["ok"], bundle)
         self.assertEqual(bundle["id"], "skill-routing-hints-gepa")
-        self.assertIn("诊断说明", bundle["traceName"])
-        self.assertIn("GEPA", bundle["traceName"])
+        self.assertTrue(bundle["traceName"])
+        self.assertNotIn("GEPA", bundle["traceName"])
         manifest = json.loads((self.root / bundle["dir"] / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["traceName"], bundle["traceName"])
         self.assertEqual(manifest["traceId"], bundle["id"])

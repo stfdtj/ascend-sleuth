@@ -258,6 +258,8 @@ def _sample_row(root: Path, store: SampleStore, sample: Any) -> Dict[str, Any]:
         "sourceKind": source,
         "path": rel_path(root, path) if path.is_file() else "",
         "title": clip(title, 160),
+        "displayName": clip(re.sub(r"^\[Bug\]:?\s*", "", title, flags=re.I), 48) or "未命名样本",
+        "domain": str((sample.input or {}).get("domain") or (sample.input or {}).get("category") or "其他场景"),
     }
 
 
@@ -1207,7 +1209,7 @@ def _trace_name(draft: Dict[str, Any], target: str, component: str, loop_id: str
         area = component.split(".")[-1].replace("_", " ")
     label = TRACE_TARGET_LABEL.get(target, target or "实验")
     algorithm = TRACE_LOOP_LABEL.get(loop_id, loop_id or "搜索")
-    return ("{} · {} · {}".format(label, area or "实验", algorithm))[:60]
+    return (str(draft.get("goal") or "").strip() or "优化" + (area or label))[:60]
 
 
 def _default_experiment_id(target: str, component: str, loop_id: str) -> str:
@@ -1879,10 +1881,17 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
     commands = _commands(root, files["experiment"], state, files["policy"])
     task = _task_markdown(draft, spec, protocol, materials, commands,
                           seed_sha, sample_digests, head)
+    from evolve.environment import capture
+    environment = capture(root)
+    optimization = draft.get("optimization") or {}
+    if not isinstance(optimization, dict):
+        raise PrepError("E_INPUT", "优化设置必须是对象")
     manifest = {
         "schema": PREP_SCHEMA,
         "id": prep_id,
         "kind": "experiment",
+        "environment": environment,
+        "optimization": optimization,
         "traceName": trace_name,
         "traceId": prep_id,
         "createdAt": created,
@@ -2331,6 +2340,8 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any], *,
                 row["decisionLogError"] = str(exc)
     manifest = _read_json(bundle / "manifest.json") or {}
     row["name"] = str(manifest.get("traceName") or row["prepId"])
+    row["environment"] = manifest.get("environment")
+    row["optimization"] = manifest.get("optimization")
     row["elapsedSeconds"] = max(0, int((session.measurements.finished or time.time()) -
         session.automation.get("started_epoch", session.measurements.started)))
     best_id = histories[-1].get("best_id") if session.loop is not None else None
@@ -2966,6 +2977,8 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         "startedAt": run.get("started_at") or row.get("startedAt"),
         "finishedAt": run.get("finished_at") or row.get("finishedAt"),
         "policyInfo": _monitor_policy(bundle),
+        "environment": row.get("environment"),
+        "optimization": row.get("optimization"),
         "anchor": anchor(decisions["next"]),
         "historyAnchor": anchor(events[0]["seq"]) if full and events else None,
         "hasEarlier": has_earlier,
@@ -3194,6 +3207,7 @@ def action_prep_load(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[st
             "scopeRegions": list(spec.scope_regions or [spec.component]),
             "scopeInclude": [str(item) for item in manifest.get("scopeInclude") or []],
             "scopeExclude": [str(item) for item in manifest.get("scopeExclude") or []],
+            "optimization": manifest.get("optimization") or {},
             "maxSeconds": manifest.get("maxSeconds"),
             "targetScore": manifest.get("targetScore"),
             "baseRev": spec.base_rev or str(manifest.get("baseRev") or ""),

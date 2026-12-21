@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const CHANNEL = '/rsi-observatory'
-    const PLUGIN_VERSION = '0.31.1'
+    const PLUGIN_VERSION = '0.32.0'
     const PANEL_ID = 'rsi-observatory'
     const PANEL_LABEL = '实验台'
 
@@ -1273,9 +1273,13 @@ window.__ModuleLoader__.load({
 
     function SampleChecks(props) {
       const [query, setQuery] = React.useState('')
+      const [group, setGroup] = React.useState('')
+      const category = item => item.domain || item.category || '其他场景'
+      const groups = [...new Set((props.items || []).filter(item=>canUseSample(item,props.rule)).map(category))]
       const [onlySelected, setOnlySelected] = React.useState(false)
       const items = (props.items || []).filter(function (item) {
         if (!canUseSample(item, props.rule)) return false
+        if (group && category(item)!==group) return false
         if (onlySelected && !(props.selected || []).includes(item.id)) return false
         const text = query.trim().toLowerCase()
         if (!text) return true
@@ -1289,6 +1293,7 @@ window.__ModuleLoader__.load({
           class: 'rsi-input', placeholder: '搜索场景、模型或故障现象', value: query,
           onChange: function (event) { setQuery(event.target.value) },
         }),
+        h('select',{class:'rsi-select','aria-label':'样本领域',value:group,onChange:e=>setGroup(e.target.value)},h('option',{value:''},'全部领域'),groups.map(name=>h('option',{key:name,value:name},name))),
         h('div', {class:'rsi-row'},
           h('span', {class:'rsi-hint'}, '当前可选 '+items.length+' 条 · 已选 '+selected.length+' 条'),
           h('button', {type:'button',class:'rsi-btn',onClick:()=>props.onChange([...new Set([...selected,...items.map(x=>x.id)])])}, '全选当前结果'),
@@ -1462,6 +1467,8 @@ window.__ModuleLoader__.load({
       React.useEffect(()=>{if(props.intent&&props.onConsumeIntent)props.onConsumeIntent()},[])
       const [preview,setPreview]=React.useState(false)
       const [sampleIds,setSampleIds]=React.useState([])
+      const [sampleOpen,setSampleOpen]=React.useState(false)
+      const [launchGuard]=React.useState({busy:false})
       const [settings,setSettings]=React.useState({maxRounds:5,noGainRounds:3,tokenTolerance:5,stepTolerance:5,minGain:3,tokens:true,steps:true,quality:false,time:false})
       const updateSetting=(key,value)=>setSettings(current=>({...current,[key]:value}))
       const [busy,setBusy]=React.useState(false)
@@ -1498,7 +1505,8 @@ window.__ModuleLoader__.load({
       if(props.hidden)return null
       const boot=props.boot
       async function begin(){
-        if((!goal.trim()&&!sampleIds.length)||busy||!boot)return
+        if((!goal.trim()&&!sampleIds.length)||busy||launchGuard.busy||!boot)return
+        launchGuard.busy=true
         setBusy(true);setError('');setNotice('');setFallback('')
         const instruction=[
           '请在当前仓库执行自主优化。先阅读 skills/evolve-drive/SKILL.md 的「自主优化」章节，按照该流程完成方案、登记和持续执行。',
@@ -1520,9 +1528,17 @@ window.__ModuleLoader__.load({
           setFallback(instruction)
           if(err.code==='E_NO_SESSION')setNotice(agentSessionNotice(startAgentSession(instruction,boot.root)))
           else setError(String(err.message||err))
-        }finally{setBusy(false)}
+        }finally{launchGuard.busy=false;setBusy(false)}
       }
-      return h('section',{class:'rsi-card',style:{maxWidth:'760px',margin:'20px auto',padding:'24px'}},
+      return h('div',{style:{display:'flex',gap:16,alignItems:'flex-start',flexWrap:'wrap'}},
+        h('aside',{class:'rsi-card',style:{flex:'0 1 260px',maxHeight:'70vh',overflowY:'auto'},'aria-label':'最近实验'},
+          h('h3',null,'最近实验'),
+          runList.slice().sort((a,b)=>String(b.startedAt||'').localeCompare(String(a.startedAt||''))).slice(0,20).map(item=>h('div',{key:item.prepId,style:{marginBottom:12}},
+            h('button',{class:'rsi-link',onClick:()=>props.onMonitor(item.prepId)},item.name||'未命名实验'),
+            h('p',{class:'rsi-hint'},item.summary||item.stopReason||'查看进度与实验结果'),
+            h('span',{class:'rsi-meta'},formatAt(item.startedAt)))),
+          !runList.length?h('p',{class:'rsi-hint'},'还没有实验记录'):null),
+        h('section',{class:'rsi-card',style:{flex:'1 1 440px',minWidth:0,padding:24}},
         h('h2',{class:'rsi-h3'},'你希望改善什么？'),
         !session&&pendingIds.length?h('details',{class:'rsi-fold'},
           h('summary',null,'找回未登记的设计会话 · '+pendingIds.length),
@@ -1536,8 +1552,11 @@ window.__ModuleLoader__.load({
           h('p',{class:'rsi-hint'},'填写当前仓库内的文件路径、诊断记录编号或期望结论。这里只传递引用和文字，不上传文件，不自动加入评测集。'),
           h('textarea',{class:'rsi-textarea',rows:3,maxLength:8000,'aria-label':'参考材料',value:materials,
             disabled:busy||!!session,onChange:e=>setMaterials(e.target.value)})),
-        h('details',{class:'rsi-fold'},h('summary',null,'选择样本 · 已选 '+sampleIds.length+' 条'),
-          h(SampleChecks,{items:boot?.samples || [],selected:sampleIds,onChange:setSampleIds})),
+        h('button',{class:'rsi-btn',disabled:busy||!!session,onClick:()=>setSampleOpen(true)},'选择样本 · 已选 '+sampleIds.length+' 条'),
+        sampleOpen?h('div',{role:'dialog','aria-modal':true,'aria-label':'选择实验样本',style:{position:'fixed',inset:'6vh 8vw',zIndex:1000,background:'var(--rsi-bg, white)',padding:24,overflowY:'auto',boxShadow:'0 0 0 100vmax #0007'}},
+          h('h3',null,'选择实验样本'),h(SampleChecks,{items:boot?.samples || [],selected:sampleIds,onChange:setSampleIds}),
+          h('p',{class:'rsi-hint'},'样本数量与用途取决于当前数据源。样本不足时可补充样本或调整范围，独立验证不足将单独标记。'),
+          h('button',{class:'rsi-btn',onClick:()=>setSampleOpen(false)},'确认选择')):null,
         h('details',{class:'rsi-fold'},h('summary',null,'优化设置'),
           h('p',{class:'rsi-hint'},'诊断正确率不下降，原来正确的样本不能新增错误。以下设置将传给执行会话。'),
           [['tokens','降低 Token'],['steps','减少步骤'],['quality','提高正确率'],['time','缩短耗时']].map(([key,label])=>h('label',{key},h('input',{type:'checkbox',checked:settings[key],onChange:e=>updateSetting(key,e.target.checked)}),label+' ')),
@@ -1552,7 +1571,7 @@ window.__ModuleLoader__.load({
         session?h('button',{class:'rsi-link',onClick:()=>{setSession('');setRun('');setGoal('');setMaterials('');setNotice('');setError('')}},'另起任务（保留原会话）'):null,
         notice?h('p',{role:'status',class:'rsi-hint'},notice):null,
         (props.error||error)?h(ErrorBox,{message:props.error||error}):null,
-        fallback?h('details',null,h('summary',null,'查看指令'),h('textarea',{class:'rsi-textarea',readOnly:true,value:fallback})):null)
+        fallback?h('details',null,h('summary',null,'查看指令'),h('textarea',{class:'rsi-textarea',readOnly:true,value:fallback})):null))
     }
 
     function WildOption(){
@@ -3552,6 +3571,23 @@ window.__ModuleLoader__.load({
             h('button', { class: 'rsi-btn', onClick: function () { act('proposal-delivery', { repo: repo, number: Number(number), url: prUrl }) } }, '核对并关联 PR'))))
     }
 
+    function evidenceStatus(item) {
+      const records=item.records||[]
+      const latest=records.slice().sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))[0]||{}
+      const evaluation=latest.evaluation||{}
+      const decision=item.decision||latest.decision||evaluation.decision
+      const reason=asText(evaluation.reason||item.reason)
+      if(!decision)return {label:'验证记录缺失',reason:'未找到关联判定，请先检查记录，避免重复实验。'}
+      if(decision==='accept')return {label:'验证通过',reason}
+      if(decision==='reject')return {label:'验证未通过',reason}
+      if(/退化|新增错误|耗时增加|成本上升/.test(reason))return {label:'存在退化，需要检查',reason}
+      if(/样本不足|小样本/.test(reason))return {label:'验证样本不足',reason}
+      if(/未测量|缺少.*(成本|耗时|内存)|成本.*缺失/.test(reason))return {label:'缺少成本数据',reason}
+      if(/波动|不稳定/.test(reason))return {label:'收益尚不稳定',reason}
+      if(/最小下降|超出预算|未达到/.test(reason))return {label:'收益或成本未达到要求',reason}
+      return {label:'需要补充验证证据',reason:reason||'具体缺口未记录，请先核对原始实验。'}
+    }
+
     function ProposalDetail(props) {
       const item = props.item
       if (!item) return h(Empty, { text: '先在上面的提案列表里选一条。' })
@@ -3560,6 +3596,7 @@ window.__ModuleLoader__.load({
       const sourceText = source.kind === 'algorithm' ? 'candidate（见 candidate 来源）' : Object.keys(source).filter(function (key) { return source[key] })
         .map(function (key) { return key + '=' + source[key] }).join(' · ')
       const attribution = item.workbench && item.workbench.attribution
+      const evidence = evidenceStatus(item)
       const missing = []
       if (!item.summary) missing.push('Summary')
       if (!item.target) missing.push('目标对象')
@@ -3572,7 +3609,14 @@ window.__ModuleLoader__.load({
       if (!sourceText) missing.push('来源记录')
       if (!(attribution && attribution.id)) missing.push('关联归因')
       return h('div', { class: 'rsi-card' },
-        h('h3', { class: 'rsi-h3' }, '提案详情'),
+        h('h3', { class: 'rsi-h3' }, item.summary || '提案详情'),
+        h('p',{class:'rsi-hint'},evidence.label+' · '+evidence.reason),
+        item.decision!=='accept'?h('details',{class:'rsi-fold'},h('summary',null,'新开对话补充验证'),
+          h(AgentAction,{root:props.root,instruction:[
+            '请为以下提案补充验证。先核对现有运行与版本，已有运行时接回，避免重复。',
+            '读取 skills/evolve-drive/SKILL.md 并通过现有 validation-package 流程准备原始版本与候选的对照。不得直接改判或创建 PR。',
+            '仅使用授权样本，隔离答案与独立验证集，记录代码及知识库版本。明确缺口后补充测量，将结果关联回原提案。',
+            JSON.stringify({proposalId:item.proposalId,status:evidence.label,reason:evidence.reason})].join('\n')})):null,
         h('dl', { class: 'rsi-kv' },
           h('dt', null, '提案编号'), h('dd', null, item.proposalId),
           h('dt', null, 'Summary'), h('dd', null, dash(item.summary)),
@@ -6539,6 +6583,10 @@ window.__ModuleLoader__.load({
           h('div', { class: 'rsi-between' },
             h('div', null,
               h('h3', { class: 'rsi-h3' }, '实验监控'),
+              data?.environment?h('details',null,h('summary',null,'实验版本 · '+shortId(data.environment.commit||'未记录',12)),
+                h('p',null,'分支 '+(data.environment.branch||'未记录')+' · 提交 '+(data.environment.commit||'未记录')),
+                h('p',null,'知识库内容摘要 '+(data.environment.knowledge?.summary||'未记录')),
+                h('p',null,'知识文件 '+(data.environment.knowledge?.fileCount??'未记录')+' 个 · 本地修改 '+(data.environment.knowledge?.statusKnown?(data.environment.knowledge.localChanges||[]).length:'未记录')+' 项')):null,
               h('div', { class: 'rsi-row' },
                 h('select', {
                   class: 'rsi-select', style: { maxWidth: '360px' }, value: selected,
@@ -7145,7 +7193,7 @@ window.__ModuleLoader__.load({
       TABS, Page, ExplorePanel, AttributionPanel, ProposalPanel, ValidationPanel, ResourcesPanel,
       MonitorPanel, MonitorTrend, CandidateTreeNode, DesignExperiment,
       AttributionResult, TraceEvidence,
-      ConfigPanel, ConfigFields, VersionTree, ProposalList, ProposalDetail, PRTracking, CandidateSource, SearchCandidates, DiffView, CandidateChanges, diffFiles, SampleChecks,
+      ConfigPanel, ConfigFields, VersionTree, evidenceStatus, ProposalList, ProposalDetail, PRTracking, CandidateSource, SearchCandidates, DiffView, CandidateChanges, diffFiles, SampleChecks,
       AgentAction, AgentStatus, ScoringCard, Tip, Field, deliveryValidationText,
       ExperimentDetail, CompareView, ParetoView, MetricHelp, StageTrack, HistoryList, TrustPanel,
       ConditionTable, ResultMetricTable, CompareStats, CandidateMatrix, ValidationRecordList,

@@ -2789,10 +2789,13 @@ test('自主优化将轮数和手选样本传入设计会话，空目标可启�
   }}
   let tree = await runtime.render(plugin.__test.DesignExperiment, props, 3)
   assert.equal(findRuntimeButton(tree,'开始优化').props.disabled, true)
+  findRuntimeButton(tree,'选择样本 · 已选 0 条').props.onClick()
+  tree = await runtime.render(plugin.__test.DesignExperiment, props, 3)
   findRuntimeButton(tree,'全选当前结果').props.onClick()
   tree = await runtime.render(plugin.__test.DesignExperiment, props, 3)
   assert.equal(findRuntimeButton(tree,'开始优化').props.disabled, false)
-  await findRuntimeButton(tree,'开始优化').props.onClick()
+  await Promise.all([findRuntimeButton(tree,'开始优化').props.onClick(),findRuntimeButton(tree,'开始优化').props.onClick()])
+  assert.equal(calls.filter(x=>x.action==='design-session').length,1)
   const request = calls.find(x=>x.action==='design-session')
   assert.ok(request)
   const input = JSON.parse(request.payload.instruction.split('\n').at(-1))
@@ -2810,4 +2813,13 @@ test('批量取消当前筛选结果保留其他已选样本', async () => {
   },2)
   findRuntimeButton(tree,'取消当前结果').props.onClick()
   assert.deepEqual(result,['OTHER'])
+})
+
+test('证据状态保留未知，按实际缺口生成说明', () => {
+  const {plugin} = loadPlugin()
+  const status=plugin.__test.evidenceStatus
+  assert.equal(status({}).label,'验证记录缺失')
+  assert.equal(status({decision:'insufficient',records:[{evaluation:{reason:'未测量实际耗时或峰值内存'}}]}).label,'缺少成本数据')
+  assert.equal(status({decision:'insufficient',records:[{evaluation:{reason:'离线小样本对照'}}]}).label,'验证样本不足')
+  assert.equal(status({decision:'accept'}).label,'验证通过')
 })
