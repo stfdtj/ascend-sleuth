@@ -1486,7 +1486,7 @@ def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict
     if not isinstance(draft, dict) or not str(draft.get("goal") or "").strip():
         raise PrepError("E_GOAL", "请在 draft.goal 填写优化目标")
     allowed = {"goal", "goalPreset", "target", "component", "scopeRegions", "loop",
-               "recipe", "evalRole", "samples", "userRules", "scopeInclude", "scopeExclude"}
+               "recipe", "evalRole", "samples", "userRules", "scopeInclude", "scopeExclude", "optimization"}
     extra = set(draft) - allowed
     if extra:
         raise PrepError("E_DESIGN_FIELDS", "自主优化不接受这些配置：" + "、".join(sorted(extra)))
@@ -1508,7 +1508,9 @@ def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict
                 raise PrepError("E_SAMPLES", f"样本库没有可用记录 {sample_id}") from exc
             if sample.status != "active" or sample.purpose in {"regression", "test", "holdout"}:
                 raise PrepError("E_SAMPLES", f"{sample_id} 不可用于自主探索，请改选可用样本")
-    draft = dict(draft, experimentName="auto-" + uuid.uuid4().hex[:16])
+    if draft.get("optimization") and draft.get("loop") != "gepa":
+        raise PrepError("E_DESIGN_FIELDS", "逐轮成本与收益判定目前仅支持 GEPA")
+    draft = dict(draft, traceName=str(draft["goal"]).strip()[:60], experimentName="auto-" + uuid.uuid4().hex[:16])
     generated = action_generate(root, base, {"draft": draft})
     if not generated.get("ok"):
         return generated
@@ -1884,8 +1886,11 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
     from evolve.environment import capture
     environment = capture(root)
     optimization = draft.get("optimization") or {}
-    if not isinstance(optimization, dict):
-        raise PrepError("E_INPUT", "优化设置必须是对象")
+    from evolve.loops.optimization import validate
+    try:
+        validate(optimization)
+    except ValueError as exc:
+        return {"ok": False, "errors": [str(exc)]}
     manifest = {
         "schema": PREP_SCHEMA,
         "id": prep_id,
@@ -2340,6 +2345,7 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any], *,
                 row["decisionLogError"] = str(exc)
     manifest = _read_json(bundle / "manifest.json") or {}
     row["name"] = str(manifest.get("traceName") or row["prepId"])
+    row["goal"] = manifest.get("goal")
     row["environment"] = manifest.get("environment")
     row["optimization"] = manifest.get("optimization")
     row["elapsedSeconds"] = max(0, int((session.measurements.finished or time.time()) -
@@ -2838,6 +2844,7 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             "stopReason": result.get("stop_reason"), "sampleIds": arm_samples[name],
             "bestId": result.get("best_id"), "bestScore": result.get("best_score"),
             "recipe": config.get("recipe"),
+            "rounds": result.get("optimization_rounds") or [],
             "observations": {key: result[key] for key in (
                 "select_stage", "pareto", "reflected", "epoch", "epochs", "batches_done",
                 "accepted", "rollback_policy", "active_id", "shrink_threshold",
@@ -3314,6 +3321,7 @@ def action_report_history(root: Path, base: Path, payload: Dict[str, Any]) -> Di
                     continue
                 if payload.get("includeChanges") is True:
                     row["changes"] = arm["changes"]
+                    row["rounds"] = arm.get("rounds") or []
                 rows.append(row)
         except (KeyError, TypeError, ValueError):
             skipped += 1
@@ -3429,6 +3437,13 @@ def action_run_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[st
     state_file = bundle / "state.json"
     run_file = bundle / "run.json"
     existing_run = _read_json(run_file)
+    if state_file.is_file():
+        saved = _read_json(state_file)
+        if isinstance(saved, dict) and isinstance(saved.get("automation"), dict):
+            automation = saved["automation"]
+            if (automation.get("mode", "manual") != mode or
+                    set(automation.get("approvals") or []) != set(approvals)):
+                return {"ok": False, "errors": ["已有运行的执行方式或审批设置不同，请使用原设置接回。"]}
     if existing_run:
         problem = _run_state_problem(root, str(existing_run.get("state") or ""))
         if not problem:

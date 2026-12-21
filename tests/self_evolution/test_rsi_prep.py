@@ -321,6 +321,27 @@ class PrepTest(unittest.TestCase):
                 "goal": "定位异常", "samples": {"eval": ["S-1"]}}})
         self.assertFalse((self.base / "workspace" / "prep").exists())
 
+    def test_design_optimization_reaches_live_loop(self):
+        sample = self.root / "eval" / "samples" / "S-1.yaml"
+        sample.write_text(SAMPLE.replace("purpose: regression", "purpose: evaluation"), encoding="utf-8")
+        if not (self.root / ".git").exists():
+            subprocess.run(["git", "-C", str(self.root), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(self.root), "config", "user.email",
+                            "prep@example.com"], check=True)
+            subprocess.run(["git", "-C", str(self.root), "config", "user.name", "Prep"], check=True)
+            subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "prep fixture"], check=True)
+        settings = {"maxRounds": 2, "tokens": True}
+        started = prep.action_design_start(self.root, self.base, {"draft": {
+            "goal": "减少检索", "target": "skill", "component": "diagnose.routing_hints",
+            "scopeRegions": ["diagnose.routing_hints"], "loop": "gepa",
+            "optimization": settings, "samples": {"eval": ["S-1"]}}})
+        self.assertTrue(started.get("ok"), started)
+        state = Path(started["state"])
+        command = run_cli("experiment", "arms", "next", "--state", str(state))
+        self.assertEqual(command.returncode, 0, command.stderr)
+        self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["loop"]["state"]["optimization"], settings)
+
     def test_workbench_rejects_changed_policy_and_sample(self):
         result = prep.action_generate(self.root, self.base, {"draft": self.draft()})
         self.assertTrue(result["ok"], result.get("errors"))
@@ -1057,7 +1078,7 @@ class PrepTest(unittest.TestCase):
         self.assertEqual(prep._monitor_status(row, state), "completed")
 
     def test_environment_and_preferences_survive_bundle_restore(self):
-        options = {"maxRounds": 4, "tokenTolerance": 0}
+        options = {"maxRounds": 4, "tokenTolerance": 0, "tokens": True}
         generated = prep.action_generate(self.root, self.base, {
             "draft": self.draft(optimization=options)})
         self.assertTrue(generated["ok"], generated)

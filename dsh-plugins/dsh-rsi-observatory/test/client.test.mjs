@@ -2823,3 +2823,21 @@ test('证据状态保留未知，按实际缺口生成说明', () => {
   assert.equal(status({decision:'insufficient',records:[{evaluation:{reason:'离线小样本对照'}}]}).label,'验证样本不足')
   assert.equal(status({decision:'accept'}).label,'验证通过')
 })
+
+test('最近实验先显示归档摘要和决策，用户主动查看过程后才打开监控', async () => {
+  const runtime = makeStatefulRuntime()
+  const {plugin} = loadPlugin({},runtime.React)
+  const monitors=[]
+  const props={boot:BOOT,runs:[{prepId:'case-a',name:'降低检索成本'}],
+    onMonitor:id=>monitors.push(id),
+    prep:async()=>({items:[{prepId:'case-a',versions:2,delta:0,improved:0,declined:0,
+      rounds:[{number:1,accepted:true,change:'去掉重复读取',reason:'成本下降',gain:8,cumulative:{tokens:16,steps:0}}]}]})}
+  let tree=await runtime.render(plugin.__test.DesignExperiment,props,4)
+  assert.ok(runtimeText(tree).includes('Token ↓16.0%'))
+  findRuntimeButton(tree,'降低检索成本').props.onClick()
+  tree=await runtime.render(plugin.__test.DesignExperiment,props,4)
+  assert.deepEqual(monitors,[])
+  assert.ok(runtimeText(tree).includes('去掉重复读取'))
+  findRuntimeButton(tree,'查看运行过程').props.onClick()
+  assert.deepEqual(monitors,['case-a'])
+})

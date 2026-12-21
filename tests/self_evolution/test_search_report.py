@@ -35,6 +35,15 @@ class SearchReportTest(unittest.TestCase):
              "decision": {"accepted": False}},
         ]
 
+    def test_plot_requires_paired_usage(self):
+        from evolve.search_report import frontier_svg
+        result = self._result()
+        result["arms"][0]["token_usage"] = {"seed": {"S-1": 10}, "c1": {"other": 6}}
+        facts = summarize(result, self._rows, "测试", "E")
+        self.assertEqual(facts["arms"][0]["points"], [[10, 0]])
+        self.assertIn("frontier-1.svg", render(facts))
+        self.assertEqual(frontier_svg([[10, .5], [10, .5], [12, .8]]).count("<circle"), 3)
+
     def test_summarizes_version_level_change_and_file_diff(self):
         facts = summarize(self._result(), self._rows, "路由实验", "E-1")
         arm = facts["arms"][0]

@@ -102,6 +102,10 @@ class AgentRsiSession:
         self.candidates: List[Snapshot] = [seed]
         self.reflected: List[str] = []
         self.pending_reflect: Optional[str] = None
+        self.optimization = {}
+        self.rounds = []
+        self.costs = {}
+        self.notes = {}
         self.token_usage: Dict[str, Dict[str, int]] = {}
 
     # -- 兼容：旧代码读 calls / max_metric_calls ---------------------------
@@ -134,11 +138,17 @@ class AgentRsiSession:
         if self.select_stage.id == "select.none" or self.propose_stage.id == "propose.none":
             return {"kind": "stop", "reason": "baseline_control"}
         best = self.best()
-        if best is not None and all(score >= 1.0 for score in best.scores.values()) and not self._cost_failures(best):
+        if self.optimization:
+            if len(self.rounds) >= self.optimization.get("maxRounds", 5):
+                return {"kind": "stop", "reason": "max_rounds"}
+            limit = self.optimization.get("noGainRounds", 3)
+            if len(self.rounds) >= limit and not any(r["accepted"] for r in self.rounds[-limit:]):
+                return {"kind": "stop", "reason": "no_gain"}
+        if not self.optimization and best is not None and all(score >= 1.0 for score in best.scores.values()) and not self._cost_failures(best):
             return {"kind": "stop", "reason": "perfect_score"}
         if len(self.candidates) >= self.population:
             return {"kind": "stop", "reason": "population"}
-        parent = self._select_parent()
+        parent = best if self.optimization else self._select_parent()
         if parent is None:
             return {"kind": "stop", "reason": "no_unreflected_pareto"}
         if not self.budget.can_spend("worker_calls"):
@@ -152,6 +162,12 @@ class AgentRsiSession:
         failures.extend(self._cost_failures(parent))
         action = {"kind": "reflect", "candidate_id": parent.id,
                   "failures": failures}
+        if self.optimization:
+            action["round"] = len(self.rounds) + 1
+            action["optimization"] = dict(self.optimization)
+            action["change_direction"] = len(self.rounds) >= 2 and not any(r["accepted"] for r in self.rounds[-2:])
+            action["observations"] = self.costs.get(parent.id, {})
+            action["previous_decisions"] = self.rounds[-2:]
         if parent.files:
             action["files"] = dict(parent.files)
             action["file_paths"] = sorted(parent.files)
@@ -247,11 +263,26 @@ class AgentRsiSession:
         if kind == "evaluate":
             if "score" not in result:
                 raise GepaError("evaluate result requires score")
+            usage = result.get("usage") or {}
+            tokens = result.get("tokens", usage.get("tokens"))
             self.record_evaluation(
                 str(action.get("candidate_id") or ""), str(action.get("sample_id") or ""),
-                result["score"], str(result.get("feedback") or ""), result.get("tokens"),
+                result["score"], str(result.get("feedback") or ""), tokens,
             )
+            if self.optimization:
+                from .optimization import decide
+                cid, sid = action["candidate_id"], action["sample_id"]
+                self.costs.setdefault(cid, {})[sid] = {
+                    "tokens": tokens, "steps": result.get("steps"), "time": usage.get("elapsed_ms")}
+                candidate = self._candidate(cid)
+                if cid != "seed" and len(candidate.scores) == len(self.samples):
+                    self.rounds.append(decide(self, candidate))
         elif kind == "reflect":
+            if self.optimization:
+                note = result.get("change")
+                if not isinstance(note, str) or not note.strip():
+                    raise GepaError("请在 change 中说明本轮归因、修改思路与目标")
+                self.notes[f"c{len(self.candidates)}"] = note.strip()[:500]
             if self.pending_reflect is None:
                 raise GepaError("no reflect action pending")
             parent = self._candidate(str(self.pending_reflect or ""))
@@ -299,6 +330,10 @@ class AgentRsiSession:
         return self.selector.choose(self.candidates, self.samples, self.reflected)
 
     def best(self) -> Optional[Snapshot]:
+        if self.optimization:
+            accepted = next((r["candidate"] for r in reversed(self.rounds) if r["accepted"]), "seed")
+            current = self._candidate(accepted)
+            return current if len(current.scores) == len(self.samples) else None
         complete = [c for c in self.candidates if len(c.scores) == len(self.samples)]
         if not complete:
             return None
@@ -327,6 +362,7 @@ class AgentRsiSession:
             "calls": self.calls,
             "max_metric_calls": self.max_metric_calls,
             "budget": self.budget.to_dict(),
+            "optimization_rounds": list(self.rounds),
             "token_usage": self.token_usage,
             "cost_increase_ratio": self.cost_increase_ratio,
             "population": len(self.candidates),
@@ -340,6 +376,7 @@ class AgentRsiSession:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "state_schema": GEPA_STATE_SCHEMA,
+            "optimization": self.optimization, "costs": self.costs, "notes": self.notes,
             "loop": self.id,
             "samples": list(self.samples),
             "max_metric_calls": self.max_metric_calls,
@@ -355,6 +392,7 @@ class AgentRsiSession:
             "pending_reflect": self.pending_reflect,
             "calls": self.calls,
             "budget": self.budget.to_dict(),
+            "optimization_rounds": list(self.rounds),
             "token_usage": self.token_usage,
             "cost_increase_ratio": self.cost_increase_ratio,
             "decision_log": str(self.decision_log.path) if self.decision_log else None,
@@ -392,6 +430,10 @@ class AgentRsiSession:
             select_stage=str(data.get("select_stage") or "select.best"),
             propose_stage=str(data.get("propose_stage") or "propose.agent"),
         )
+        session.optimization = data.get("optimization") or {}
+        session.rounds = data.get("optimization_rounds") or []
+        session.costs = data.get("costs") or {}
+        session.notes = data.get("notes") or {}
         session.candidates = candidates
         session.reflected = list(data.get("reflected") or [])
         session.pending_reflect = data.get("pending_reflect")

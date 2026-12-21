@@ -202,6 +202,8 @@ class ExperimentSession:
         self._arm_seed_text = seed_text
         self._arm_seed_files = seed_files
         self.loop = spec.factory(cfg)
+        if self.loop.id == "gepa":
+            self.loop.optimization = self.prep.get("optimization", {})
         self.measurements = Measurements()
         self.phase = "arm"
 

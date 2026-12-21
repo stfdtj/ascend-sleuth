@@ -125,3 +125,28 @@ class AgentGepaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class OptimizationRoundsTest(unittest.TestCase):
+    def test_restore_and_guard(self):
+        loop = GepaSession("original", ["a"], max_metric_calls=20, population=8)
+        loop.optimization = dict(maxRounds=5, noGainRounds=2, tokens=True)
+        loop.apply(loop.next_action(), dict(score=1, tokens=100, steps=10))
+        for i, (tokens, steps, score) in enumerate([(80,10,1),(50,11,1),(30,10,0)]):
+            action = loop.next_action()
+            self.assertEqual(action["round"], i+1)
+            loop.apply(action, dict(text="changed"+str(i), change="减少重复读取"))
+            loop.apply(loop.next_action(), dict(score=score,tokens=tokens,steps=steps))
+            loop = GepaSession.from_dict(loop.to_dict())
+        self.assertEqual(loop.best().id,"c1")
+        self.assertEqual(loop.rounds[0]["gain"],20)
+        self.assertEqual(loop.next_action()["reason"],"no_gain")
+
+    def test_budget_and_missing_steps(self):
+        loop = GepaSession("original", ["a"], max_metric_calls=20, population=8)
+        loop.optimization = dict(maxRounds=1, tokens=True)
+        loop.apply(loop.next_action(), dict(score=1,tokens=100,steps=10))
+        loop.apply(loop.next_action(), dict(text="changed",change="减少检索"))
+        loop.apply(loop.next_action(), dict(score=1,tokens=20))
+        self.assertIn("缺少",loop.rounds[0]["reason"])
+        self.assertEqual(loop.best().id,"seed")
+        self.assertEqual(loop.next_action()["reason"],"max_rounds")

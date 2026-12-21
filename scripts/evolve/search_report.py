@@ -53,13 +53,48 @@ def summarize(result, candidates, title, event_id):
             files = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
             if files:
                 changes.append({"id": cid, "parent": parent, "files": files, "delta": delta(cid, parent)})
-        facts["arms"].append({"name": arm.get("arm"), "loop": arm.get("loop"),
+        points = []
+        usage = arm.get("token_usage") or {}
+        for cid, values in scores.items():
+            costs = usage.get(cid) or {}
+            if set(costs) == required and all(type(v) is int and v >= 0 for v in costs.values()):
+                points.append([sum(costs.values())/len(required), sum(values.values())/len(required)])
+        facts["arms"].append({"points": points,"name": arm.get("arm"), "loop": arm.get("loop"),
                               "stop": arm.get("stop_reason"), "versions": len(rows),
+                              "rounds": arm.get("optimization_rounds") or [],
                               "complete": len(scores), "best": best, "score": arm.get("best_score"),
                               "delta": change, "down": losses, "up": gains, "changes": changes,
                               "rejected": [r["candidate_id"] for r in rows
                                            if (r.get("decision") or {}).get("accepted") is False]})
     return facts
+
+
+def frontier_svg(points):
+    """Paired cost and quality only. No sample names or candidate text."""
+    low, high = min(x for x, y in points), max(x for x, y in points)
+    def xy(x, y):
+        px = 330 if high == low else 65 + 530*(x-low)/(high-low)
+        return round(px, 2), round(241-210*y, 2)
+    front = []
+    for x, y in sorted(points, key=lambda pair: (pair[0], -pair[1])):
+        if not front or y > front[-1][1]:
+            front.append((x, y))
+    path = " ".join(f"{x},{y}" for x, y in (xy(*pair) for pair in front))
+    lines = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 310">',
+             '<rect width="660" height="310" fill="white"/>',
+             '<g font-family="sans-serif" font-size="13" fill="#24364b">',
+             '<text x="18" y="18">样本均分</text><text x="300" y="295">平均 Token</text>']
+    for v in (0, .25, .5, .75, 1):
+        y = xy(low, v)[1]
+        lines.append(f'<path d="M65 {y}h530" stroke="#d6dfe7"/><text x="23" y="{y+4}">{v}</text>')
+    for v in sorted({low, high}):
+        lines.append(f'<text text-anchor="middle" x="{xy(v, 0)[0]}" y="264">{v:.1f}</text>')
+    lines.append(f'<polyline points="{path}" fill="none" stroke="#07846c" stroke-width="2"/>')
+    for pair in points:
+        x, y = xy(*pair)
+        color = "#07846c" if tuple(pair) in front else "#57769b"
+        lines.append(f'<circle cx="{x}" cy="{y}" r="5" fill="{color}"/>')
+    return "".join(lines) + "</g></svg>"
 
 
 def render(facts):
@@ -87,25 +122,31 @@ def render(facts):
         lines += ["", f"### 第 {index} 组实验", "",
                   "涉及修改 " + ("、".join(sorted({f for c in a["changes"] for f in c["files"]})) or "未记录文件变化"),
                   "相对原始版本的平均得分变化 " + fmt(a["delta"]),
-                  f"得分提高 {len(a['up'])} 个样本，下降 {len(a['down'])} 个样本。",
+                  (f"得分提高 {len(a['up'])} 个样本，下降 {len(a['down'])} 个样本。" if a["delta"] is not None else "缺少同组对照。"),
                   "修改原因与逐轮决策请阅读 report.md；未记录的原因不从得分反推。"]
-    lines += ["", "## 搜索记录明细", ""]
-    for a in facts["arms"]:
-        lines += ["", "## " + fmt(a["name"]) + " · " + fmt(a["loop"]), "",
-                  f"- 记录版本 {a['versions']} 个，确认完整评估 {a['complete']} 个。",
-                  "- 搜索最优 " + fmt(a["best"]) + "，算法评分 " + fmt(a["score"]),
-                  "- 算法停止原因 " + fmt(a["stop"]),
-                  "- 相对初始版的同组样本均分变化 " + fmt(a["delta"])]
-        if a["delta"] is not None:
-            lines += ["- 得分上升的样本 " + (fmt("、".join(a["up"])) if a["up"] else "无"),
-                      "- 得分下降的样本 " + (fmt("、".join(a["down"])) if a["down"] else "无")]
-        if a["rejected"]:
-            lines.append("- 明确拒绝的候选 " + fmt("、".join(a["rejected"])))
+        if a.get("points"):
+            lines += ["", f"![平均 Token 与样本均分](frontier-{index}.svg)", "",
+                      f"纳入 {len(a['points'])} 个有完整成本和评分的版本。绿色表示成本与均分的前沿，重合的点会叠加。"]
+        rounds = a.get("rounds") or []
+        if rounds:
+            count = sum(1 for row in rounds if row["accepted"])
+            lines += ["", f"共完成 {len(rounds)} 轮，采纳 {count} 轮。",
+                      "停止原因 " + fmt(a["stop"]), "",
+                      "成本降幅以正数表示节省，负数表示增加。综合收益按选中目标的权重计算。"]
+            for row in rounds:
+                lines += ["", f"#### 第 {row['number']} 轮 · " + ("采纳" if row["accepted"] else "未采纳"),
+                          "", fmt(row["change"]), "", fmt(row["reason"])]
+                if "gain" in row:
+                    lines.append(f"综合收益 {row['gain']:.2f} 分")
+                for key, label in (("incremental", "相比上一最佳版本"), ("cumulative", "相比原始版本")):
+                    values = row.get(key, {})
+                    terms = [f"{name} {values[k]:+.2f}{unit}" for k, name, unit in (
+                        ("tokens", "Token 降幅", "%"), ("steps", "步骤降幅", "%"),
+                        ("time", "耗时降幅", "%"), ("quality", "均分变化", " 分（百分制）")) if k in values]
+                    if terms:
+                        lines += ["", label + "，" + "，".join(terms)]
         if a["changes"]:
-            lines += ["", "### 文件与版本变化", "", "每项变化对应整个版本，不能据此归因到某个文件。", ""]
-            for item in a["changes"]:
-                lines.append("- " + fmt(item["parent"]) + " → " + fmt(item["id"]) +
-                             "，均分变化 " + fmt(item["delta"]) + "，涉及 " + fmt("、".join(item["files"])))
+            lines += ["", "每项变化对应整个版本，不能据此归因到某个文件。"]
     lines += ["", "## 核对依据", "", "- 评估边界 " + fmt(facts.get("boundaryId")),
               "- 策略摘要 " + fmt(facts.get("policyHash"))]
     for key, value in (facts.get("usage") or {}).get("values", {}).items():
