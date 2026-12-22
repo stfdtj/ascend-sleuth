@@ -394,6 +394,66 @@ class PrepTest(unittest.TestCase):
                 "goal": "定位异常", "samples": {"eval": ["S-1"]}}})
         self.assertFalse((self.base / "workspace" / "prep").exists())
 
+    def test_autonomous_specialized_algorithms(self):
+        (self.root / "eval" / "holdout.yaml").write_text("entries: []\n", encoding="utf8")
+        for n in range(1, 4):
+            sample = SAMPLE.replace("S-1", f"S-{n}").replace("regression", "evaluation")
+            sample = sample.replace("测试样本", f"测试样本{n}").replace("#1", f"#{n}")
+            (self.root / "eval" / "samples" / f"S-{n}.yaml").write_text(sample, encoding="utf-8")
+        if not (self.root / ".git").exists():
+            for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Prep", "-c",
+                         "user.email=test@example.com", "commit", "-qm", "fixture"]):
+                subprocess.run(["git", "-C", str(self.root), *args], check=True)
+        draft = {"goal": "检查规则贡献", "loop": "loo", "target": "skill",
+                 "component": "diagnose.routing_hints", "optimization": {"quality": True, "maxRounds": 1},
+                 "samples": {"audit": ["S-1"]}, "auditUnits": ["路由提示与追问顺序。"]}
+        def start(d):
+            plan = prep.ACTIONS["plan"](self.root, self.base, {"draft": d})
+            self.assertTrue(plan.get("ok"), plan)
+            self.assertEqual(plan["plan"]["algorithm"], d["loop"])
+            result = prep.action_design_start(self.root, self.base, {"draft": dict(d, plan=plan["plan"])})
+            self.assertTrue(result.get("ok"), result)
+            return ExperimentSession.from_dict(json.loads(Path(result["state"]).read_text(encoding="utf8")))
+        session = start(draft)
+        def answer(r, score):
+            session.apply(r, {"score": score, "calls": [{"id": "1"}], "memory_disabled": True,
+                             "memory_used": False, "steps": 2, "usage": {"tokens": 10, "elapsed_ms": 50},
+                             "candidate": r["candidate"]})
+        session.automation["executor_digest"] = "test"
+        first = session.next_action()
+        self.assertIn("路由提示与追问顺序。", first["action"]["skill"])
+        answer(first, 1)
+        second = session.next_action()
+        self.assertNotIn("路由提示与追问顺序。", second["action"]["skill"])
+        answer(second, 0)
+        session.next_action()
+        self.assertEqual(session.arm_results[0]["utilities"]["rule-1"], 1)
+        draft.pop("auditUnits")
+        draft.update(loop="skillopt", samples={"train": ["S-1"], "dev": ["S-2"], "eval": ["S-3"]})
+        session = start(draft)
+        session.automation["executor_digest"] = "test"
+        for _ in range(2):
+            action = session.next_action()
+            self.assertNotEqual(action["action"]["sample_id"], "S-3")
+            answer(action, 0)
+        reflect = session.next_action()
+        self.assertEqual(reflect["action"]["kind"], "reflect")
+        session.apply(reflect, {"text": "new", "attribution": "a", "evidence": "e", "hypothesis": "h"})
+        answer(session.next_action(), 1)
+        session.next_action()
+        for side, score in (("baseline", 0), ("candidate", 1)):
+            session = ExperimentSession.from_dict(session.to_dict())
+            action = session.next_action()
+            self.assertEqual(action["action"]["sample_id"], "S-3")
+            self.assertEqual(action["action"]["verification"], side)
+            answer(action, score)
+            session.next_action()
+        self.assertEqual(session.arm_results[0]["verification"]["status"], "passed")
+        self.assertEqual(session.arm_results[0]["search_samples"], ["S-2"])
+        self.assertEqual(session.arm_results[0]["batch_reviews"][0]["evidence"], "e")
+        with self.assertRaises(prep.PrepError):
+            prep.action_design_start(self.root, self.base, {"draft": dict(draft, loop="baseline")})
+
     def test_design_optimization_reaches_live_loop(self):
         sample = self.root / "eval" / "samples" / "S-1.yaml"
         sample.write_text(SAMPLE.replace("purpose: regression", "purpose: evaluation"), encoding="utf-8")
@@ -832,6 +892,22 @@ class PrepTest(unittest.TestCase):
         draft = self.draft(algorithmKind="policy", policyId="alphaevolve",
                            scenarioPath="scenario.json", loop="", recipe="",
                            seed={}, samples={})
+        auto = {"goal": "筛选提案", "loop": "alphaevolve", "scenarioPath": "scenario.json"}
+        preview = prep.ACTIONS["plan"](self.root, self.base, {"draft": auto})
+        self.assertTrue(preview["preview"])
+        self.assertFalse((self.base / "workspace" / "prep").exists())
+        task = prep.action_design_start(self.root, self.base, {"draft": dict(auto, plan=preview["plan"])})
+        self.assertIn("--policy alphaevolve", task["commands"]["run"])
+        bundle = Path(task["absolute"])
+        archive = bundle / "proposals.jsonl"
+        run = run_cli("experiment", "search", "--root", str(self.root), "--scenario",
+                      str(bundle / "scenario.json"), "--policy", "alphaevolve", "--archive", str(archive))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(json.loads(run.stdout)["selected"])
+        self.assertTrue(archive.is_file())
+        with self.assertRaises(prep.PrepError):
+            prep.action_design_start(self.root, self.base, {"draft": dict(auto, plan=dict(
+                preview["plan"], scenarioDigest="changed"))})
         generated = prep.action_generate(self.root, self.base, {"draft": draft})
         self.assertTrue(generated["ok"], generated.get("errors"))
         listed = prep.action_preps(self.root, self.base)

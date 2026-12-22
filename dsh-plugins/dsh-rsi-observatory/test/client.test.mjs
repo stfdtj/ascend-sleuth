@@ -2791,6 +2791,8 @@ test('自主优化将轮数和手选样本传入设计会话，空目标可启�
   assert.equal(input.optimization.tokenTolerance,5)
   assert.equal('loop' in input,false)
   assert.match(request.payload.instruction,/不预设 GEPA/)
+  for(const name of ['ReAPO','SkillOpt','LOO','AlphaEvolve','Baseline 仅作自动对照'])
+    assert.ok(request.payload.instruction.includes(name))
   assert.match(request.payload.instruction,/plan/)
 })
 
@@ -2910,6 +2912,25 @@ test('样本弹窗关闭撤销勾选，单独粘贴网址和路径可请求查�
   assert.match(sent,/material-matches/)
   assert.match(sent,/"requestId":"[0-9a-f]{32}"/)
   assert.equal(JSON.parse(sent.split('\n').at(-1)).materials,materials)
+})
+
+test('按已有评分筛选提案时不强制先查找诊断样本',async()=>{
+  const runtime=makeStatefulRuntime()
+  const {plugin}=loadPlugin({},runtime.React)
+  const requests=[]
+  const props={boot:BOOT,runs:[],prep:async(action,payload)=>{
+    requests.push([action,payload])
+    return {ok:true,sessionId:'S'}
+  }}
+  const draw=()=>runtime.render(plugin.__test.DesignExperiment,props,1)
+  let tree=await draw()
+  setRuntimeValue(findRuntimeInput(tree,n=>n.props['aria-label']==='优化目标'),'按现有评分筛选提案')
+  setRuntimeValue(findRuntimeInput(tree,n=>n.props['aria-label']==='参考材料'),'scenario.json')
+  tree=await draw()
+  await findRuntimeButton(tree,'开始优化').props.onClick()
+  assert.equal(requests[0][0],'design-session')
+  assert.match(requests[0][1].instruction,/commands.run/)
+  assert.match(requests[0][1].instruction,/scenario.json/)
 })
 
 test('材料匹配回填只显示可探索样本，保持未勾选',async()=>{

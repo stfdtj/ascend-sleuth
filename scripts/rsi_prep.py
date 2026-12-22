@@ -1286,6 +1286,10 @@ def _experiment_plan(draft: Dict[str, Any], *, target: str, component: str,
     if not reason:
         if loop_id == "reapo":
             reason = "单文本修改且提供独立验证样本，选择 ReAPO"
+        elif loop_id == "skillopt":
+            reason = "按训练批次反思和合并修改，用开发集筛选候选，再独立复测"
+        elif loop_id == "loo":
+            reason = "逐条移除规则，对照原文评估贡献，不生成修改候选"
         elif loop_id == "gepa" and not independent:
             reason = "仅有探索样本，选择兼容的 GEPA 探索并标记未独立验证"
         elif loop_id == "gepa":
@@ -1331,6 +1335,14 @@ def _experiment_plan(draft: Dict[str, Any], *, target: str, component: str,
         },
         "autoBaseline": True,
     }
+    if loop_id == "skillopt":
+        plan["stopConditions"] = ["达到批次上限或算法预算", "开发集连续多批未提高", "用户暂停或停止"]
+    if loop_id == "loo":
+        plan["auditUnits"] = draft.get("auditUnits")
+        plan["validation"] = {"method": "ablation", "note": "同一批样本分别评估完整文本与移除单条规则的文本"}
+        plan["stopConditions"] = ["完成逐条审计或达到执行预算"]
+        if supplied.get("auditUnits") != plan["auditUnits"] and supplied:
+            raise PrepError("E_PLAN", "待审计规则与预览方案不一致")
     if supplied:
         if supplied.get("algorithm") and str(supplied["algorithm"]) != loop_id:
             raise PrepError("E_PLAN", "实验方案算法与实际配置不一致")
@@ -1395,8 +1407,16 @@ def _generate_policy(root: Path, base: Path, draft: Dict[str, Any]) -> Dict[str,
         except ProposalError as exc:
             return {"ok": False,
                     "errors": [f"场景 candidates[{index}] 校验失败：{exc}"]}
+    plan = {"schema": "rsi-plan-v1", "algorithm": policy_id,
+            "reason": draft.get("algorithmReason") or "按已有评分和目标筛选提案，不启动诊断搜索",
+            "scenarioDigest": source_scenario_sha, "candidateCount": len(candidates),
+            "sampleCount": len(samples), "autoBaseline": False}
+    supplied = draft.get("plan") or {}
+    if supplied and (not isinstance(supplied, dict) or supplied.get("algorithm") != policy_id
+                     or supplied.get("scenarioDigest") != source_scenario_sha):
+        raise PrepError("E_PLAN", "提案选择方案或场景已变化，请重新预览")
     if draft.get("_validateOnly"):
-        return {"ok": True}
+        return {"ok": True, "preview": True, "kind": "policy", "plan": plan}
     prep_id = _safe_id(str(draft.get("experimentName") or ""), draft)
     bundle = base / "workspace" / "prep" / prep_id
     if bundle.exists() and any(bundle.iterdir()) and not draft.get("overwrite"):
@@ -1448,7 +1468,7 @@ def _generate_policy(root: Path, base: Path, draft: Dict[str, Any]) -> Dict[str,
         "id": prep_id,
         "traceName": str(draft.get("traceName") or draft.get("experimentName") or prep_id)[:60],
         "traceId": prep_id,
-        "policy": policy_id,
+        "policy": policy_id, "plan": plan,
         "createdAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "root": str(root),
         "head": _git_head(root),
@@ -1480,7 +1500,7 @@ def _generate_policy(root: Path, base: Path, draft: Dict[str, Any]) -> Dict[str,
             "task": rel_path(root, task_file),
             "manifest": rel_path(root, manifest_file),
         },
-        "commands": {"run": command},
+        "commands": {"run": command}, "plan": plan,
         "warnings": [],
         "task": task,
         "manifest": manifest,
@@ -1613,13 +1633,21 @@ def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict
         raise PrepError("E_GOAL", "请在 draft.goal 填写优化目标")
     allowed = {"goal", "goalPreset", "target", "component", "scopeRegions", "loop",
                "recipe", "evalRole", "samples", "userRules", "scopeInclude", "scopeExclude",
-               "optimization", "plan", "algorithmReason"}
+               "optimization", "plan", "algorithmReason", "auditUnits", "scenarioPath",
+               "algorithmKind", "policyId"}
     extra = set(draft) - allowed
     if extra:
         raise PrepError("E_DESIGN_FIELDS", "自主优化不接受这些配置：" + "、".join(sorted(extra)))
     sid = payload.get("agentSessionId", "")
     if not isinstance(sid, str) or (sid and not AGENT_SESSION_RE.fullmatch(sid)):
         raise PrepError("E_SESSION", "会话标识无效，请使用宿主提供的标识")
+    if draft.get("loop") == "alphaevolve" or draft.get("algorithmKind") == "policy":
+        if draft.get("loop") not in (None, "", "alphaevolve") or draft.get("policyId", "alphaevolve") != "alphaevolve":
+            raise PrepError("E_PLAN", "提案选择策略与算法不一致")
+        package = action_generate(root, base, {"draft": dict(draft, policyId="alphaevolve", experimentName="auto-" + uuid.uuid4().hex[:16])})
+        if package.get("ok"):
+            package["prepId"] = package["id"]
+        return package
     groups = draft.get("samples")
     if not isinstance(groups, dict) or not groups:
         raise PrepError("E_SAMPLES", "请从现有样本库选择可用于探索的样本")
@@ -1635,19 +1663,28 @@ def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict
                 raise PrepError("E_SAMPLES", f"样本库没有可用记录 {sample_id}") from exc
             if sample.status != "active" or sample.purpose in {"regression", "test", "holdout"}:
                 raise PrepError("E_SAMPLES", f"{sample_id} 不可用于自主探索，请改选可用样本")
-    if draft.get("optimization") and draft.get("loop") not in ("gepa", "reapo"):
-        raise PrepError("E_DESIGN_FIELDS", "逐轮成本与收益判定目前支持 GEPA 和 ReAPO")
+    if draft.get("loop") not in ("gepa", "reapo", "skillopt", "loo"):
+        raise PrepError("E_DESIGN_FIELDS", "请选择 GEPA、ReAPO、SkillOpt、LOO 或 AlphaEvolve，Baseline 仅作对照")
+    if draft["loop"] in ("skillopt", "loo") and not draft.get("optimization"):
+        raise PrepError("E_DESIGN_FIELDS", "自主执行需要保留优化设置和诊断计量")
+    if draft["loop"] == "skillopt" and set(groups) != {"train", "dev", "eval"}:
+        raise PrepError("E_SAMPLES", "SkillOpt 需要独立的 train、dev、eval 三组样本")
+    if draft["loop"] == "loo" and set(groups) != {"audit"}:
+        raise PrepError("E_SAMPLES", "LOO 只接受 audit 审计样本")
     if draft.get("optimization") and "train" in groups:
         if draft.get("evalRole", "eval") != "eval" or not groups.get("eval"):
             raise PrepError("E_SAMPLES", "独立验证需要单独的评估样本")
         if set(groups["train"]) & set(groups["eval"]):
             raise PrepError("E_SAMPLES", "探索和验证不能使用同一条样本")
-        guard_isolated_samples(SimpleNamespace(root=str(root)), groups["train"], groups["eval"])
+        exploration = groups["train"] + groups.get("dev", [])
+        guard_isolated_samples(SimpleNamespace(root=str(root)), exploration, groups["eval"])
         import hashlib
         def signature(sid):
             value = store.require(sid).input
             return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).digest()
-        if set(map(signature, groups["train"])) & set(map(signature, groups["eval"])):
+        if set(map(signature, groups["train"])) & set(map(signature, groups.get("dev", []))):
+            raise PrepError("E_SAMPLES", "训练与开发样本的问题内容重复")
+        if set(map(signature, exploration)) & set(map(signature, groups["eval"])):
             raise PrepError("E_SAMPLES", "探索和验证样本的问题内容重复")
         known = {path.stem.casefold() for path in (root / "knowledge").rglob("*.yaml")}
         for sid in groups["eval"]:
@@ -1676,6 +1713,25 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
     draft = payload.get("draft") if isinstance(payload.get("draft"), dict) else {}
     _standard_scope_only(payload)
     _standard_scope_only(draft)
+    if draft.get("loop") == "alphaevolve":
+        draft = dict(draft, algorithmKind="policy", policyId="alphaevolve")
+    if draft.get("algorithmKind") == "policy" and payload.get("dryRun"):
+        if draft.get("scenarioPaths"):
+            return {"ok": False, "errors": ["自主预览请提供单个场景文件"]}
+        return _generate_policy(root, base, dict(draft, _validateOnly=True))
+    if draft.get("loop") == "skillopt" and draft.get("optimization"):
+        pools = draft.get("samples") or {}
+        if not all(pools.get(k) for k in ("train", "dev", "eval")) or draft.get("evalRole","eval") != "eval":
+            raise PrepError("E_SAMPLES", "SkillOpt 自主优化需要 train、dev 和独立 eval")
+        if len(set().union(*pools.values())) != sum(map(len, pools.values())):
+            raise PrepError("E_SAMPLES", "SkillOpt 的训练、开发和验证样本不能重叠")
+    if draft.get("loop") == "loo" and draft.get("optimization"):
+        units = draft.get("auditUnits")
+        if not isinstance(units, list) or not units or not all(
+                isinstance(u, str) and u.strip() for u in units) or len(set(units)) != len(units):
+            raise PrepError("E_ARGS", "LOO 需要 auditUnits，逐条提供不重复的规则原文")
+        draft = dict(draft, evalRole="audit", override={"params": {"units": [
+            {"id": "rule-" + str(n), "label": text} for n, text in enumerate(units, 1)]}})
     parent_candidate = draft.get("parentCandidate")
     if parent_candidate:
         if draft.get("algorithmKind") == "policy":
@@ -1886,7 +1942,11 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         loop_kind = loop_spec.kind if loop_spec is not None else ""
     except ValueError:
         pass
-    if loop_kind != "search":
+    audit = loop_id == "loo" and bool(draft.get("optimization"))
+    if audit:
+        if any(seed_text.count(text) != 1 for text in draft["auditUnits"]):
+            errors.append("每条待审计规则必须在初始文本中恰好出现一次")
+    elif loop_kind != "search":
         errors.append("主算法必须是搜索循环；baseline/control 配方只能在「加一条未改动基线对照组」里使用，审计循环不能作为主算法。")
     arms: List[Dict[str, Any]] = []
     if draft.get("control") and loop_kind == "search":
@@ -1935,7 +1995,7 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         "target": target_id,
         "component": component,
         "composition": "parallel",
-        "primary_arm": arm_name,
+        "primary_arm": "" if audit else arm_name,
         "eval_role": eval_role,
         "seed_text": seed_text,
         "seed_files": seed_files,

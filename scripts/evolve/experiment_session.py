@@ -105,7 +105,7 @@ class ExperimentSession:
         # Separate verification pool, never exposed to the search loop's Budget.
         policy = self.prep["optimization"]
         ids = self.spec.samples[self.spec.eval_role]
-        groups = [arm for arm in self.spec.arms if arm.loop in ("gepa", "reapo")]
+        groups = [arm for arm in self.spec.arms if arm.loop in ("gepa", "reapo", "skillopt")]
         required = 2 * len(ids) * policy.get("repetitions", 1) * len(groups)
         limit = policy.get("verificationBudget", required)
         separate = all(not set(ids).intersection(s for rows in self.spec.data_for(arm).values()
@@ -156,7 +156,22 @@ class ExperimentSession:
                 action = {"kind": "stop", "reason": "tokens_budget"}
             else:
                 action = self.loop.next_action()
-            if action["kind"] in ("reflect", "optimize") and self.prep.get("optimization"):
+            if self.loop.id == "skillopt" and self.prep.get("optimization") and action.get("phase") == "train":
+                limit = self.prep["optimization"].get("noGainRounds", 3)
+                if self.loop.batches_done >= limit and not any(
+                        item.meta.get("dev_decision", {}).get("accepted") for item in self.loop.history[-limit:]):
+                    action = {"kind": "stop", "reason": "no_gain"}
+            if self.loop.id == "loo" and self.prep.get("optimization") and action["kind"] == "evaluate":
+                rule = next(u.label for u in self.loop.units if u.id == action["unit_id"])
+                text = self._arm_seed_text
+                if not rule or text.count(rule) != 1:
+                    raise ExperimentError("待审计规则缺失或无法唯一定位")
+                action["skill"] = text if action["variant"] == "full" else text.replace(rule, "", 1)
+                action["candidate_id"] = action["variant"]
+            if self.loop.id == "skillopt" and action["kind"] in ("reflect", "merge") and self.prep.get("optimization"):
+                action["optimization"] = dict(self.prep["optimization"])
+                action["required_review"] = ["attribution", "evidence", "hypothesis"]
+            elif action["kind"] in ("reflect", "optimize") and self.prep.get("optimization"):
                 action["optimization"] = dict(self.loop.optimization)
                 action["previous_decisions"] = self.loop.rounds[-2:]
                 action["observations"] = self.loop.costs.get(action.get("candidate_id"), {})
@@ -256,7 +271,11 @@ class ExperimentSession:
                     if not isinstance(value, str) or not value.strip():
                         raise ExperimentError("本轮缺少归因、证据或可验证假设 " + key)
                     review[key] = value.strip()[:500]
-                self.automation["review"] = review
+                if self.loop.id == "skillopt":
+                    self.automation.setdefault("batch_reviews", []).append(
+                        dict(review, batch=action.get("batch"), epoch=action.get("epoch")))
+                else:
+                    self.automation["review"] = review
         usage = read_usage(result)
         if pending.get("eval"):
             if self.pair and "tokens" not in usage and type(result.get("tokens")) is int and result["tokens"] >= 0:
@@ -271,7 +290,7 @@ class ExperimentSession:
         else:
             before = len(getattr(self.loop, "rounds", []) or []) if self.prep.get("optimization") else 0
             self.loop.apply(action, result)
-            if self.prep.get("optimization") and len(self.loop.rounds) > before:
+            if self.prep.get("optimization") and len(getattr(self.loop, "rounds", [])) > before:
                 self.loop.rounds[-1].update(self.automation.pop("review", {}))
                 self.activate_adjustment()
         self.measurements.record(action, usage)
@@ -347,6 +366,9 @@ class ExperimentSession:
         cfg["tokens"] = arm.budget.get("tokens")
         self._arm_seed_text = seed_text
         self._arm_seed_files = seed_files
+        if arm.loop == "skillopt" and self.prep.get("optimization"):
+            cap = self.prep["optimization"].get("maxRounds", 5)
+            cfg["max_steps"] = min(cfg.get("max_steps") or cap, cap)
         self.loop = spec.factory(cfg)
         if self.loop.id in ("gepa", "reapo"):
             self.loop.optimization = dict(self.prep.get("optimization") or {})
@@ -381,14 +403,18 @@ class ExperimentSession:
         elif self._arm_seed_files:
             result["seed_files_digest"] = content_digest(self._arm_seed_files)
         result["stop_reason"] = stop_reason or str(result.get("stop_reason") or "")
+        if result["loop"] == "skillopt" and self.prep.get("optimization"):
+            result["search_samples"] = result["dev_samples"]
+            result["batch_reviews"] = self.automation.pop("batch_reviews", [])
         self.arm_results.append(result)
-        if self.prep.get("optimization") and result.get("loop") in ("gepa", "reapo"):
+        if self.prep.get("optimization") and result.get("loop") in ("gepa", "reapo", "skillopt"):
             if "verification" not in self.automation:
                 self.reserve_verification()
             ids = self.spec.samples[self.spec.eval_role]
             if not result.get("best_id") or result["best_id"] == "seed":
                 result["verification"] = {"status": "unverified", "reason": "没有已采纳的修改"}
-            elif not ids or not result.get("search_samples") or set(ids).intersection(result["search_samples"]):
+            elif not ids or not result.get("search_samples") or set(ids).intersection(
+                    result["search_samples"] + list(result.get("train_samples") or [])):
                 result["verification"] = {"status": "unverified", "reason": "缺少与探索集分开的验证样本"}
             elif not self.automation["verification"]["reserved"]:
                 result["verification"] = {"status": "unverified", "reason": "独立验证预算不足，未启动对照"}

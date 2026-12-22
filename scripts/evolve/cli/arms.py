@@ -90,7 +90,7 @@ def _check_inputs(session: ExperimentSession, *, initializing: bool = False) -> 
             algorithm = str(plan.get("algorithm") or "")
             if algorithm:
                 actual = {arm.loop for arm in session.spec.arms
-                          if get_loop(arm.loop).kind == "search"}
+                          if get_loop(arm.loop).kind in ("search", "audit")}
                 if algorithm not in actual:
                     raise ExperimentError("实际执行算法与已保存方案不一致")
             expected_split = plan.get("sampleSplit")
