@@ -247,12 +247,13 @@ def apply_on(root, proposal, revision):
                 "tree": git(root, "write-tree", env=env).decode().strip()}
 
 
-def compare(root, proposal, revision):
+def compare(root, proposal, revision, *, reverse=False):
     fixed = inspect_git_patch(root, proposal_candidate(proposal))
     revision = commit_rev(root, revision)
+    before, after = (fixed["tree"], revision) if reverse else (revision, fixed["tree"])
     return {"ok": True, "basis": "git-tree", "baseSha": fixed["base_rev"],
         "comparisonSha": revision, "proposalId": proposal.id,
-        "diff": git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--find-renames", revision, fixed["tree"]).decode("utf-8"),
+        "diff": git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--find-renames", before, after).decode("utf-8"),
         "ownDiff": proposal.artifact["diff"],
         "mainDiff": git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--find-renames", fixed["base_rev"], revision).decode("utf-8"),
         "application": apply_on(root, proposal, revision),

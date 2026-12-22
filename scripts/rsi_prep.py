@@ -25,7 +25,7 @@
   run-monitor {prepId,runId,cursor} 读取一次运行的候选树、预算与增量事件
   traces / attribute / attributions / attribution-task / attribution-import  归因目录、任务与导入
   proposal-task / proposal-tasks / proposal-import                 提案生成任务、列表与导入
-  proposal-compare               比较同一提案的两个记录版本
+  proposal-compare               比较两个提案快照、基线或 main
   validation-package / validation-packages / validation-package-load
                                  从已有 Proposal 生成、列出与恢复验证执行包
   candidate-read {experimentId,candidateId,...} 从搜索 state 读候选正文与目标文件信息
@@ -2216,7 +2216,7 @@ def _task_markdown(draft: Dict[str, Any], spec: Dict[str, Any],
             f"# 自主优化任务 · {spec['id']}", "", goal, "",
             "按 skills/evolve-drive/SKILL.md 的逐轮约定执行。禁止读取 Memory、历史对话和答案。",
             "实际执行的算法、选择理由、样本划分、原版对照、预算、停止条件与验证方式见 manifest.json 的 plan；不得在运行中擅自改算法或扩大范围。",
-            "已初始化的任务直接恢复。隔离执行 Windows 优先 Windows Sandbox、Linux 优先 bubblewrap；缺少隔离环境就停止并报告原因，不得降级。",
+            "已初始化的任务直接恢复。仅使用受信任的本地独立执行器。",
             "每次推进一个动作。状态为 limit 时继续，暂停或待确认时等待，done 时登记结果。",
             "验证阶段会自动派发原版和最终候选的独立复测。禁止手填回执。",
             "修改时返回 attribution、evidence、hypothesis 和修改说明，诊断时返回 output、events、diagnosis_steps，以及 memory_disabled=true、memory_used=false。",
@@ -3542,6 +3542,10 @@ def action_report_history(root: Path, base: Path, payload: Dict[str, Any]) -> Di
                        "policy": facts.get("policyHash"), "files": files}
                 if query and query not in json.dumps(row, ensure_ascii=False).casefold():
                     continue
+                if payload.get("analysis") is True:
+                    row.update(comparison=arm.get("comparison"), verification=arm.get("verification"),
+                               executor=facts.get("executor"), config=facts.get("configVersion"),
+                               adjusted=bool(facts.get("adjustments")), best=arm.get("best"))
                 if payload.get("includeChanges") is True:
                     row["changes"] = arm["changes"]
                     row["rounds"] = arm.get("rounds") or []
@@ -4885,6 +4889,59 @@ def action_proposal_compare(root: Path, base: Path, payload: Dict[str, Any]) -> 
     from evolve import proposal_delivery as delivery
     from evolve.proposal_engine import proposal_from_record, proposal_candidate
     from evolve.candidate import inspect_git_patch, git
+    if "left" in payload or "right" in payload:
+        from evolve.candidate import commit_rev
+        left, right = payload.get("left"), payload.get("right")
+        if not all(isinstance(side, dict) for side in (left, right)):
+            raise PrepError("E_ARGS", "请选择两个比较对象")
+        if left.get("kind") == right.get("kind") == "proposal":
+            return action_proposal_compare(root, base, {
+                "eventA": left.get("event"), "eventB": right.get("event"), "ordered": True})
+        refs = ({ref["id"]: ref for ref in delivery.main_refs(root, base)}
+                if any(side.get("kind") == "main" for side in (left, right)) else {})
+
+        def resolve(side):
+            if side.get("kind") == "main":
+                ref = refs.get(str(side.get("ref")))
+                if not ref or not ref.get("sha"):
+                    raise PrepError("E_ARGS", "所选 main 不可用，请先刷新引用")
+                return ref["sha"]
+            if side.get("kind") != "baseline" or not side.get("event"):
+                raise PrepError("E_ARGS", "缺少基线对应的提案版本")
+            _, record = _proposal_for_validation(base, {"proposalEventId": side["event"]})
+            return commit_rev(root, (record.get("artifact") or {}).get("base_rev"))
+
+        for side, other in ((left, right), (right, left)):
+            if side.get("kind") != "proposal":
+                continue
+            if not side.get("event"):
+                raise PrepError("E_ARGS", "缺少提案版本")
+            _, record = _proposal_for_validation(base, {"proposalEventId": side["event"]})
+            artifact = record.get("artifact") or {}
+            if not artifact.get("sha256") or not artifact.get("base_rev"):
+                if other.get("kind") != "baseline" or other.get("event") != side["event"]:
+                    raise PrepError("E_ARGS", "旧快照没有完整文件，无法和其他基线比较")
+                from rsi_observatory import _display_diff
+                candidate = dict_of(record.get("candidate"))
+                if side is left:
+                    old, new = candidate.get("old_text"), candidate.get("new_text")
+                    if isinstance(old, str) and isinstance(new, str):
+                        candidate = dict(candidate, old_text=new, new_text=old)
+                        if old == new:
+                            return {"ok": True, "basis": "candidate-text", "diff": "", "identical": True}
+                        record = {"candidate": candidate}
+                    else:
+                        raise PrepError("E_ARGS", "旧记录仅有原始补丁，请将 Baseline 放在左侧查看")
+                diff, basis = _display_diff(record)
+                if diff:
+                    return {"ok": True, "basis": basis, "diff": diff}
+                raise PrepError("E_ARGS", "旧记录缺少可比较的正文或补丁")
+            return delivery.compare(root, proposal_from_record(record), resolve(other), reverse=side is left)
+        before, after = resolve(left), resolve(right)
+        diff = git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary",
+                   "--find-renames", before, after).decode("utf-8")
+        return {"ok": True, "basis": "git-tree", "diff": diff, "identical": not diff,
+                "leftSha": before, "rightSha": after}
     target = payload.get("target")
     refs = delivery.main_refs(root, base) if target else []
     legacy_targets = ("local-main", "remote-main", "upstream-main")
@@ -4912,9 +4969,11 @@ def action_proposal_compare(root: Path, base: Path, payload: Dict[str, Any]) -> 
     proposals = [dict_of(dict_of(row.get("data")).get("proposal")) for row in selected]
     if not all(proposals):
         raise PrepError("E_ARGS", "所选记录没有提案快照")
-    if all(proposal.get("artifact", {}).get("sha256") for proposal in proposals):
+    if all(proposal.get("artifact", {}).get("sha256") and proposal["artifact"].get("base_rev") for proposal in proposals):
         info = [inspect_git_patch(root, proposal_candidate(proposal_from_record(p))) for p in proposals]
-        diff = git(root, "diff", "--binary", "--find-renames", info[1]["tree"], info[0]["tree"]).decode("utf-8")
+        first, second = info if payload.get("ordered") else reversed(info)
+        diff = git(root, "diff", "--no-ext-diff", "--no-textconv", "--binary", "--find-renames",
+                   first["tree"], second["tree"]).decode("utf-8")
         same = str(selected[0].get("proposal_id") or proposals[0].get("id") or "") == \
             str(selected[1].get("proposal_id") or proposals[1].get("id") or "")
         return {"ok": True, "basis": "git-tree", "diff": diff, "identical": not bool(diff),
@@ -4922,7 +4981,7 @@ def action_proposal_compare(root: Path, base: Path, payload: Dict[str, Any]) -> 
                 "label": "另一版本" if same else "另一个 Proposal"}
     identities = [str(row.get("proposal_id") or proposal.get("id") or "")
                   for row, proposal in zip(selected, proposals)]
-    if not identities[0] or identities[0] != identities[1]:
+    if not payload.get("ordered") and (not identities[0] or identities[0] != identities[1]):
         raise PrepError("E_ARGS", "请选择同一提案的两个版本")
     candidates = [dict_of(proposal.get("candidate")) for proposal in proposals]
     full = all(isinstance(candidate.get("new_text"), str) for candidate in candidates)
@@ -6316,17 +6375,9 @@ def action_material_request(root: Path, base: Path, payload: Dict[str, Any]):
     return {"ok": True, "requestId": key, "materials": materials}
 
 
-def action_isolation_check(root: Path, base: Path, payload: Dict[str, Any]):
-    from evolve.isolated_executor import detect_backend
-    backend, detail = detect_backend()
-    return {"ok": bool(backend), "available": bool(backend),
-            "backend": backend, "reason": "" if backend else str(detail)}
-
-
 ACTIONS = {
     "material-matches": material_matches,
     "material-request": action_material_request,
-    "isolation-check": action_isolation_check,
     "proposal-pr-task": action_proposal_pr_task,
     "proposal-pr-bind": action_proposal_pr_bind,
     "proposal-pr-agent-defaults": lambda r, b, p: _delivery_action(r, b, p, "agent-defaults"),

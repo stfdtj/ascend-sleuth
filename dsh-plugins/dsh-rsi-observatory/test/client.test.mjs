@@ -323,11 +323,11 @@ test('模块形态与三个注册面', () => {
   dispose()
 })
 
-test('一级入口按实验、实验监控、分析、提案和资源组织', () => {
+test('分析归入实验监控，不保留独立入口', () => {
   const { plugin } = loadPlugin()
   const labels = plugin.__test.TABS.map((item) => item.label)
   assert.equal(JSON.stringify(labels),
-    JSON.stringify(['实验', '实验监控', '分析', '资源']))
+    JSON.stringify(['实验', '实验监控', '资源']))
   const text = visibleTextOf(panel('Page', { sessionId: '' }))
   for (const label of labels) assert.ok(text.includes(label), label)
   assert.ok(!text.includes('开始页'))
@@ -1117,6 +1117,39 @@ function pluginVersionTree() {
   })
 }
 
+test('对比两侧可独立切换提案、历史快照、main，并交换方向',async()=>{
+  const runtime=makeStatefulRuntime()
+  const {plugin}=loadPlugin({},runtime.React)
+  const calls=[]
+  const props={proposals:[PROPOSALS[0],{proposalId:'P-2',name:'第二项',latestEventId:'E-4',
+    versions:[{eventId:'E-3'},{eventId:'E-4'}]}],refs:[{id:'local-main',label:'本地 main',sha:'abcd'}],
+    initial:{kind:'proposal',proposal:'P-1'},prep:async(action,data)=>{
+      assert.equal(action,'proposal-compare')
+      calls.push(data)
+      return {ok:true,diff:'',identical:true}
+    }}
+  const draw=()=>runtime.render(plugin.__test.ProposalComparison,props,3)
+  let tree=await draw()
+  assert.equal(calls.at(-1).left.kind,'baseline')
+  assert.equal(calls.at(-1).right.event,'E-2')
+  async function choose(label,value){
+    findRuntimeInput(tree,n=>n.props['aria-label']===label).props.onChange({target:{value}})
+    tree=await draw()
+  }
+  await choose('对比对象 A','proposal:P-2')
+  assert.equal(calls.at(-1).left.event,'E-4')
+  await choose('历史版本 A','E-3')
+  await choose('历史版本 B','E-1')
+  findRuntimeButton(tree,'⇄').props.onClick()
+  tree=await draw()
+  assert.equal(calls.at(-1).left.event,'E-1')
+  assert.equal(calls.at(-1).right.event,'E-3')
+  await choose('对比对象 B','main:local-main')
+  assert.equal(calls.at(-1).right.ref,'local-main')
+  await choose('对比对象 A','baseline')
+  assert.equal(calls.at(-1).left.event,'E-2')
+})
+
 test('改动对比默认与 Baseline 对比', () => {
   const text = visibleTextOf(panel('ProposalPanel', {
     rpc: async () => ({}), prep: async () => ({ ok: true, tasks: [] }),
@@ -1238,92 +1271,42 @@ test('验证实验 bootstrap 失败仍可查看记录、详情、样本版本与
   assert.ok(!runtimeText(tree).includes('探索 B'))
 })
 
-test('实验对比展示可比性、统计与条件，帕累托展示方向、前沿和排除原因', async () => {
-  const runtime = makeStatefulRuntime()
-  const { plugin } = loadPlugin({}, runtime.React)
-  const compareData = {
-    schema: 'rsi-observatory-compare-v1',
-    experiments: [
-      { eventId: 'E-a', experimentId: 'EX-A', phase: 'validation', title: '实验 A',
-        at: '2026-12-01T02:00:00Z', decision: 'accept' },
-      { eventId: 'E-b', experimentId: 'EX-B', phase: 'validation', title: '实验 B',
-        at: '2026-12-01T03:00:00Z', decision: 'reject' },
-    ],
-    snapshots: [{ eventId: 'E-a', source: 'event', phase: 'validation', missing: [] },
-      { eventId: 'E-b', source: 'event', phase: 'validation', missing: ['model'] }],
-    comparability: { verdict: '有条件可比', checks: [
-      { id: 'model', level: 'warn', title: '模型不同', detail: '模型 B 不同' },
-    ] },
-    statistics: { available: true, n: 4, confidenceInterval: { low: 0, high: 0.5, mean: 0.2 },
-      significance: { state: 'not_significant', reason: '样本少' }, note: '探索性统计' },
-    resultMetrics: [{ id: 'score', label: 'Score', direction: 'high', present: [true, true],
-      values: [0.5, 0.7], delta: 0.2, rate: 0.4, note: '', role: 'outcome' }],
-    conditions: [{ key: 'model', group: 'evaluation', label: '模型', values: ['a', 'b'],
-      present: [true, true], sources: ['event', 'event'], differs: true }],
-    perSample: { available: false, reason: '没有共同样本' },
-    notes: ['只并列展示'],
-    metricGuide: { score: { what: '主读数', how: '均值', why: '看整体', effect: '展示' } },
-  }
-  const paretoData = {
-    schema: 'rsi-observatory-pareto-v1',
-    metrics: [
-      { id: 'score', label: '主读数', direction: 'high', directionSource: 'scoring.direction' },
-      { id: 'cost.tokens', label: '诊断 Token', direction: 'low', directionSource: 'metric definition' },
-    ],
-    points: [
-      { eventId: 'E-a', experimentId: 'EX-A', phase: 'validation', title: '实验 A',
-        values: [0.8, 100], metricValues: { score: 0.8, 'cost.tokens': 100 },
-        frontier: true, dominatedBy: [] },
-      { eventId: 'E-b', experimentId: 'EX-B', phase: 'validation', title: '实验 B',
-        values: [0.7, 50], metricValues: { score: 0.7, 'cost.tokens': 50 },
-        frontier: true, dominatedBy: [] },
-    ],
-    frontier: ['E-a', 'E-b'],
-    excluded: [{ eventId: 'E-c', experimentId: 'EX-C', title: '实验 C',
-      reasons: ['探索性验证不进入前沿'] }],
-    notes: ['前沿不表示显著、accept 或可以交付'],
-  }
-  const props = {
-    sessionId: 's1', boot: BOOT, proposals: [], validationPackages: [], initialView: 'compare',
-    list: {
-      experiments: [
-        { eventId: 'E-a', experimentId: 'EX-A', phase: 'validation', title: '实验 A',
-          at: '2026-12-01T02:00:00Z', decision: 'accept', target: 'skill' },
-        { eventId: 'E-b', experimentId: 'EX-B', phase: 'validation', title: '实验 B',
-          at: '2026-12-01T03:00:00Z', decision: 'reject', target: 'skill' },
-        { eventId: 'E-c', experimentId: 'EX-C', phase: 'validation', title: '实验 C',
-          at: '2026-12-01T04:00:00Z', decision: 'insufficient', target: 'skill',
-          exploratory: true },
-      ],
-      searches: [],
-    },
-    rpc: async (endpoint, payload) => {
-      assert.equal(endpoint, 'rsi-compare')
-      return payload.mode === 'pareto' ? paretoData : compareData
-    },
-    prep: async () => ({ ok: true }),
-  }
-  let tree = await runtime.render(plugin.__test.ValidationPanel, props)
-  findRuntimeButton(tree, '实验对比').props.onClick()
-  tree = await runtime.render(plugin.__test.ValidationPanel, props)
-  let text = runtimeText(tree)
-  for (const label of ['双实验对比', '帕累托（多实验）', '可比性结论', '有条件可比',
-    '模型不同', '统计判断', '实验 A', '实验 B']) {
-    assert.ok(text.includes(label), label)
-  }
-  findRuntimeButton(tree, '帕累托（多实验）').props.onClick()
-  tree = await runtime.render(plugin.__test.ValidationPanel, props)
-  text = runtimeText(tree)
-  assert.ok(text.includes('探索性验证，不能进入前沿'))
-  findRuntimeInput(tree, n => n.props['aria-label'] === '选择帕累托记录 E-a').props.onChange()
-  tree = await runtime.render(plugin.__test.ValidationPanel, props)
-  findRuntimeInput(tree, n => n.props['aria-label'] === '选择帕累托记录 E-b').props.onChange()
-  tree = await runtime.render(plugin.__test.ValidationPanel, props)
-  text = runtimeText(tree)
-  for (const label of ['跨实验帕累托前沿', '越高越好', '越低越好', '前沿点', '未进入前沿的记录',
-    '探索性验证不进入前沿']) {
-    assert.ok(text.includes(label), label)
-  }
+function analysisFixture(prepId,loop='gepa'){
+  return {prepId,loop,arm:'main',name:prepId,policy:'p',executor:'e',config:'cfg',component:'c',target:'skill',best:'winner',
+    comparison:{models:['m1'],base:'v1',roles:{eval:['q']},seed:7,samplesDigest:{q:'hash'},params:'p',scope:['s'],limits:{runs:4},searchTokens:400},
+    verification:{status:'passed',binding:{status:'verified',candidate:{id:'winner',digest:prepId},baseline:{digest:'original'}},
+      results:[{candidate:{q:1},baseline:{q:0},measurements:{candidate:{q:{tokens:12,steps:3,time:20}}}}]}}
+}
+test('分析按当前实验匹配历史，缺失模型或复测证据不排名',async()=>{
+  const runtime=makeStatefulRuntime()
+  const {plugin}=loadPlugin({},runtime.React)
+  const items=[analysisFixture('A'),analysisFixture('B','reapo'),analysisFixture('C'),analysisFixture('D')]
+  items[3].comparison.models=[]
+  const actions=[]
+  const prep=async(action)=>{actions.push(action);return {ok:true,items}}
+  const tree=await runtime.render(plugin.__test.AnalysisPanel,{selected:'A',arm:'main',prep},4)
+  const text=runtimeText(tree)
+  for(const label of ['严格可比 2','不可比 1','模型不同或未记录','修改方案对比','优化算法对比','历史实验效果与成本','仅一次'])assert.ok(text.includes(label),label)
+  assert.deepEqual(actions,['report-history'])
+  const {analysisRecord,compareRuns}=plugin.__test
+  const a=analysisRecord(items[0])
+  const b=analysisRecord(items[1])
+  assert.equal(compareRuns(a,b).strict,true)
+  b.config='different'
+  assert.equal(compareRuns(a,b).strict,false)
+  assert.ok(compareRuns(a,analysisRecord({...items[1],verification:null})).reasons.length)
+  assert.ok(compareRuns(a,analysisRecord({...items[1],best:'wrong'})).reasons.length)
+})
+test('只有部分样本相同时只比较摘要相同的题，排除不同基线',()=>{
+  const {analysisRecord,compareRuns}=loadPlugin().plugin.__test
+  const a=analysisRecord(analysisFixture('A'))
+  const b=analysisRecord(analysisFixture('B'))
+  b.ids.push('extra')
+  const result=compareRuns(a,b)
+  assert.equal(result.strict,false)
+  assert.equal(result.shared.join(','),'q')
+  b.comparison.base='v2'
+  assert.ok(compareRuns(a,b).reasons.length)
 })
 
 test('实验详情的迟到响应不会覆盖后选中的记录', async () => {
@@ -2962,8 +2945,27 @@ test('候选图保留重合点，使用历史权重解释当轮决策',async()=>
       policy:{steps:true,weights:{steps:3}},incremental:{steps:20},cumulative:{steps:20}}]}
   const tree=await runtime.render(plugin.__test.OptimizationChart,{arm,policy:{tokens:true}},1)
   assert.match(runtimeText(tree),/20.000 × 3/)
-  assert.match(runtimeText(tree),/原版 · 100.00/)
-  assert.match(runtimeText(tree),/第 1 轮 · 100.00/)
+  assert.match(runtimeText(tree),/原版、第 1 轮/)
+  assert.match(runtimeText(tree),/部分点重叠/)
+  assert.match(runtimeText(tree),/平均 Token 100/)
+})
+
+test('切换比较指标更新前沿和读数，缺测时提示原因',async()=>{
+  const runtime=makeStatefulRuntime()
+  const {plugin}=loadPlugin({},runtime.React)
+  const props={arm:{chart:[{id:'seed',tokens:10,steps:4,quality:1},{id:'c1',tokens:20,steps:2,quality:1}]},policy:{tokens:true}}
+  const render=()=>runtime.render(plugin.__test.OptimizationChart,props,1)
+  let tree=await render()
+  const select=value=>findRuntimeInput(tree,n=>n.props['aria-label']==='比较坐标').props.onChange({target:{value}})
+  assert.match(runtimeText(tree),/原版 · 优势方案/)
+  select('steps quality')
+  tree=await render()
+  assert.match(runtimeText(tree),/c1 · 优势方案/)
+  assert.doesNotMatch(runtimeText(tree),/原版 · 优势方案/)
+  assert.match(runtimeText(tree),/平均步骤 4/)
+  select('time quality')
+  tree=await render()
+  assert.match(runtimeText(tree),/没有版本同时记录/)
 })
 
 test('AlphaEvolve 用场景文件生成提案选择任务',async()=>{

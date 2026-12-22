@@ -353,7 +353,7 @@ async function main() {
   if (process.argv.includes('--debug')) {
     process.stdout.write('DEBUG explore text: ' + textOf(tree).slice(0, 1200) + '\n')
   }
-  for (const label of ['实验', '实验监控', '提案与交付', '分析', '资源']) {
+  for (const label of ['实验', '实验监控', '资源']) {
     check(textOf(tree).indexOf(label) >= 0, '顶部有 ' + label)
   }
   check(textOf(tree).indexOf('开始优化') >= 0, '实验首页有自主优化入口')
@@ -407,12 +407,16 @@ async function main() {
   if (generateExplore) click(generateExplore)
   tree = await draw(8)
   check(textOf(tree).indexOf('执行包已生成') >= 0, '首次加载后直接生成成功')
-  const startExplore = findButton(tree, '新建对话并填入指令')
+  let startExplore
+  walk(tree,node=>{
+    if(node?.props?.class==='rsi-agent' && textOf(node).includes('执行受控实验'))
+      startExplore=findButton(node,'新建对话并填入指令')
+  })
   check(click(startExplore), '探索生成后直接新建对话，无需切到执行包列表')
   check(serviceCalls.some((call) => call.type === 'session'
     && call.prompt.includes('执行受控实验')
     && call.prompt.includes('experiment arms init')
-    && call.prompt.includes('workspace/prep/')), '探索对话填入执行包路径和完整任务')
+    && call.prompt.replaceAll('\\','/').includes('workspace/prep/')), '探索对话填入执行包路径和完整任务')
   const exploreGenerate = rpcCalls.filter((call) => call.endpoint === 'rsi-prep'
     && call.payload && call.payload.action === 'generate').slice(-1)[0]
   check(Boolean(exploreGenerate), '记录了探索生成请求')
@@ -482,84 +486,28 @@ async function main() {
   let proposalTab = findButton(tree, '提案与交付')
   check(click(proposalTab), '切到提案与交付')
   tree = await draw()
-  check(textOf(tree).indexOf('提案一览') >= 0, '有提案一览')
-  check(textOf(tree).indexOf(testProposal.name) >= 0, '列出真实提案')
-  const proposalRow = findButton(tree, testProposal.name)
-  check(click(proposalRow), '打开提案详情')
+  check(textOf(tree).includes('提案列表'), '显示提案列表')
+  check(!findButton(tree,'生成提案') && !findButton(tree,'组合验证'), '移除手工生成和组合验证页签')
+  const batch = findButton(tree,'为所选提案提 PR')
+  check(batch && batch.props.disabled, '未选择时不能批量提交')
+  const box = findInput(tree,n=>String(n.props['aria-label']||'').startsWith('选择提案 ')&&!n.props.disabled)
+  check(setChecked(box,true), '勾选未提交的提案')
   tree = await draw()
-  const listTab = findButton(tree, '提案一览')
-  check(click(listTab), '回到提案一览查看版本')
+  check(!findButton(tree,'为所选提案提 PR')?.props.disabled && textOf(tree).includes('已选 1 条'), '可以从列表发起验证和提交')
+  check(textOf(tree).includes('未提 PR'), '显示未提交状态')
+  check(click(findButton(tree,testProposal.name)), '点击提案卡片查看详情')
   tree = await draw()
-  check(textOf(tree).indexOf('版本按记录顺序编号') >= 0, '版本树声明不推断父子关系')
-  check(textOf(tree).indexOf('v1') >= 0, '显示版本节点')
-  if (testProposal.versionCount > 1) {
-    check(textOf(tree).indexOf('v2') >= 0, '显示第二个记录版本')
-  }
-  const versionNode = findVersionButton(tree)
-  check(click(versionNode), '点击版本节点进入对比')
-  tree = await draw()
-  check(textOf(tree).indexOf('Baseline（提案原始版本）') >= 0, '对比默认 Baseline')
-  check(textOf(tree).indexOf('这是记录里的 Baseline→当前版本补丁') >= 0
-    || textOf(tree).indexOf('由记录里的候选正文计算出的差异') >= 0, '显示记录补丁')
-  check(textOf(tree).indexOf('--- a/') >= 0 || textOf(tree).indexOf('@@') >= 0,
-    '补丁含文件头或 hunk')
-  const detailTab = findButton(tree, '提案详情')
-  check(click(detailTab), '切到提案详情')
-  tree = await draw()
-  check(textOf(tree).indexOf('Summary') >= 0 || textOf(tree).indexOf('Unnamed') >= 0,
-    '提案详情有 Summary')
-  check(textOf(tree).indexOf('未记录') >= 0, '缺失字段标未记录')
-  if (testProposal.decision !== 'accept') {
-    check(findButton(tree, '创建 PR').props.disabled && textOf(tree).includes('正式验证通过后可创建 PR'), '未通过验证的提案不能创建 PR')
-  } else {
-  check(click(findButton(tree, '创建 PR')), '从详情创建 PR 任务')
-  tree = await draw()
-  const prTarget = findInput(tree, node => node.props['aria-label'] === '目标仓库')
-  check(prTarget && prTarget.props.value === 'https://git.example.com/team/project.git', '本地自动检测任意平台目标仓库')
-  const prRemote = findInput(tree, node => node.props['aria-label'] === '目标远端')
-  check(Boolean(prRemote) && textOf(prRemote).includes('company'), '目标列表包含当前仓库其他远端')
-  if (prRemote) setValue(prRemote, 'company')
-  tree = await draw()
-  check(findInput(tree, node => node.props['aria-label'] === '目标分支').props.value === 'trunk', '切换远端自动带入对应默认分支')
-  check(click(findButton(tree, '生成 PR 指令')), '无需填写标题正文生成 PR 指令')
-  tree = await draw()
-  check(textOf(tree).includes('PR 任务已生成') && textOf(tree).includes('新建对话并填入指令'), '真实准备桥返回新对话与复制指令入口')
-  check(textOf(tree).includes('https://git.company.example/team/project.git'), '指令提交到选中的其他远端')
+  check(textOf(tree).includes('Summary') || textOf(tree).includes('Unnamed'), '提案详情有摘要')
+  check(textOf(tree).includes('未记录'), '缺失字段标未记录')
+  check(Boolean(findButton(tree,'提 PR')), '提案详情保留提交入口')
+  check(textOf(tree).includes('--- a/') || textOf(tree).includes('@@'), '显示提案补丁')
 
-  }
-  check(click(findButton(tree, '派生新提案')), '从提案详情派生新提案')
+  check(click(findButton(tree,'改动对比')), '详情进入双向改动对比')
   tree = await draw()
-  const derivedRequirement = findInput(tree, (node) => node.props['aria-label'] === '改动要求')
-  check(derivedRequirement && derivedRequirement.props.value === '' && textOf(tree).includes('补充要求（选填）'), '派生提案无需填写改动要求')
-  check(!findInput(tree, (node) => node.props['aria-label'] === '提案修改范围'), '派生提案自动沿用修改范围')
-  check(click(findButton(tree, '生成提案任务')), '留空要求生成派生任务')
-  tree = await draw(8)
-  check(textOf(tree).includes('父提案快照：') && textOf(tree).includes('previous.json'), '派生任务指令引用父提案完整快照')
-
-  const generateTab = findButton(tree, '生成提案')
-  check(click(generateTab), '切到生成提案')
+  check(['A','B'].every(label=>findInput(tree,n=>n.props['aria-label']==='对比对象 '+label)), '左右对象独立选择')
+  check(click(findButton(tree,'⇄')), '交换两侧对象')
   tree = await draw()
-  check(textOf(tree).includes('从搜索候选生成'), '生成提案默认提供候选来源')
-  const proposalSource = findInput(tree, (node) => node.props['aria-label'] === '提案来源')
-  check(Boolean(proposalSource), '可切换到手工提出改动')
-  if (proposalSource) setValue(proposalSource, 'manual')
-  tree = await draw()
-  const nameInput = findInput(tree, (node) => node.type === 'input'
-    && node.props['aria-label'] === 'Proposal 名称')
-  const requirementInput = findInput(tree, (node) => node.type === 'textarea'
-    && node.props['aria-label'] === '改动要求')
-  const regionSelect = findInput(tree, (node) => node.type === 'select'
-    && node.props['aria-label'] === '提案修改范围')
-  check(Boolean(nameInput && requirementInput && regionSelect), '生成提案表单齐全')
-  if (nameInput) setValue(nameInput, 'smoke-proposal-' + Date.now())
-  if (requirementInput) setValue(requirementInput, '冒烟：把路由提示按现象分组')
-  if (regionSelect) setValue(regionSelect, 'diagnose.routing_hints')
-  tree = await draw()
-  const createProposal = findButton(tree, '生成提案任务')
-  check(Boolean(createProposal), '有生成提案任务按钮')
-  if (createProposal) click(createProposal)
-  tree = await draw(8)
-  check(textOf(tree).indexOf('查看完整指令') >= 0, '提案任务给出完整指令')
+  check(findInput(tree,n=>n.props['aria-label']==='对比对象 B')?.props.value==='baseline','交换后保留基线')
 
   section('验证实验')
   let experimentsTab = findButton(tree, '实验')
@@ -630,27 +578,7 @@ async function main() {
   const backButton = findButton(tree, '返回实验记录')
   if (backButton) click(backButton)
   tree = await draw()
-  const compareTab = findButton(tree, '实验对比')
-  check(Boolean(compareTab), '验证实验有实验对比入口')
-  if (compareTab) click(compareTab)
-  tree = await draw(8)
-  check(textOf(tree).indexOf('可比性结论') >= 0, '对比先给可比性结论')
-  check(textOf(tree).indexOf('统计判断') >= 0, '对比展示统计判断')
-  const paretoTab = findButton(tree, '帕累托（多实验）')
-  check(Boolean(paretoTab), '对比内有帕累托模式')
-  if (paretoTab) click(paretoTab)
-  tree = await draw(6)
-  const boxes = findAllInputs(tree, (node) => node.type === 'input'
-    && node.props.type === 'checkbox'
-    && String(node.props['aria-label'] || '').indexOf('选择帕累托记录 ') === 0
-    && !node.props.disabled)
-  for (const box of boxes.slice(0, 20)) setChecked(box, true)
-  tree = await draw(10)
-  check(textOf(tree).indexOf('跨实验帕累托前沿') >= 0, '帕累托模式展示前沿')
-  check(textOf(tree).indexOf('越高越好') >= 0 || textOf(tree).indexOf('越低越好') >= 0,
-    '帕累托展示指标方向')
-  check(textOf(tree).indexOf('未进入前沿的记录') >= 0
-    || textOf(tree).indexOf('没有可进入前沿') >= 0, '帕累托展示排除项')
+  check(!findButton(tree, '实验对比'), '验证页不再手动选择实验对比')
 
   section('资源管理')
   let resourcesTab = findButton(tree, '资源')
@@ -674,10 +602,13 @@ async function main() {
     '配置字段来自真实 YAML')
 
   section('分析')
+  check(click(findButton(tree, '实验监控')), '从资源回到实验监控')
+  tree = await draw(8)
   const analysisTab = findButton(tree, '分析')
   check(click(analysisTab), '切到分析')
   tree = await draw()
-  check(textOf(tree).indexOf('实验报告与文件收益关联') >= 0, '分析页列出实验报告与文件收益关联')
+  check(textOf(tree).includes('可比性概览'), '自动匹配当前实验')
+  check(textOf(tree).indexOf('历史报告与改动文件') >= 0, '分析页列出历史报告与改动文件')
 
   process.stdout.write('\n' + String(passed) + ' passed, ' + String(failures.length) + ' failed\n')
   if (failures.length) {

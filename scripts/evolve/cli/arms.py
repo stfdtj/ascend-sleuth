@@ -858,7 +858,7 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
                 break
             bound = session.automation.get("executor_digest")
             if session.prep.get("optimization") and not isolated:
-                raise ExperimentError("自主优化需要 Linux 隔离执行器，禁止普通会话执行")
+                raise ExperimentError("自主优化需要 受信任的本地独立执行器，禁止普通会话执行")
             if isolated:
                 from ..isolated_executor import identity
                 current = identity(Path(isolated), commands)
@@ -1185,6 +1185,21 @@ def _write_search_report(session: ExperimentSession, result: Dict[str, Any],
     manifest_path = bundle / "manifest.json"
     if manifest_path.is_file():
         facts["environment"] = json.loads(manifest_path.read_text(encoding="utf-8")).get("environment")
+    # Persist comparison conditions without sending prompts or model outputs to the UI.
+    for arm, spec in zip(facts["arms"], session.spec.arms):
+        entries = [e for e in session.automation.get("executions", []) if e.get("arm") == spec.name]
+        calls = [call for entry in entries for call in entry.get("calls", [])]
+        search = [call for entry in entries if not entry.get("side") for call in entry.get("calls", [])]
+        arm["comparison"] = {
+            "base": session.spec.base_rev, "scope": sorted(session.spec.scope_regions),
+            "models": sorted({call["model"] for call in calls}) if calls and all(
+                call.get("model") for call in calls) else [],
+            "samplesDigest": session.dataset.get("sample_digests") or None,
+            "seed": session.spec.seed, "limits": [spec.budget, session.automation.get("limits")],
+            "roles": {k: sorted(v) for k, v in session.spec.samples.items()},
+            "params": sha256_text(json.dumps([spec.params, spec.recipe], sort_keys=True)),
+            "searchTokens": sum(c["input"] + c["output"] for c in search) if search else None,
+        }
     for index, arm in enumerate(facts["arms"], 1):
         for x, y in PAIRS[1:]:
             pairs = [[p[x], p[y]] for p in arm["chart"] if x in p and y in p]

@@ -35,6 +35,32 @@ class SearchReportTest(unittest.TestCase):
              "decision": {"accepted": False}},
         ]
 
+    def test_report_records_conditions_and_separates_search_cost(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from evolve.cli.arms import _write_search_report
+        from evolve.isolated_executor import meter
+        with tempfile.TemporaryDirectory() as folder:
+            def entry(side, tokens):
+                calls = meter([{"model": "M", "request_id": str(tokens),
+                                "input_tokens": tokens, "output_tokens": 1}])
+                return {"arm": "gepa", "side": side, "calls": calls}
+
+            spec = SimpleNamespace(name="gepa", params={}, budget={}, recipe="")
+            session = SimpleNamespace(
+                prep={"bundle": folder}, evaluation_boundary={}, config_snapshot={},
+                automation={"executions": [entry(None, 9), entry("candidate", 15)]},
+                dataset={"sample_digests": {"S-1": "hash"}},
+                spec=SimpleNamespace(arms=[spec], samples={"eval": ["S-1"]}, seed=1,
+                                     base_rev="base", scope_regions=["routing"]))
+            _write_search_report(session, self._result(), "event")
+            facts = json.loads((Path(folder) / "report.generated.json").read_text(encoding="utf-8"))
+            context = facts["arms"][0]["comparison"]
+            self.assertEqual(context["models"], ["M"])
+            self.assertEqual(context["searchTokens"], 10)
+            self.assertEqual(context["samplesDigest"], {"S-1": "hash"})
+
     def test_six_charts_and_historical_weights(self):
         from evolve.search_report import PAIRS, frontier_svg
         from xml.etree import ElementTree

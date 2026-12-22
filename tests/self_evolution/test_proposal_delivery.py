@@ -17,6 +17,28 @@ from tests.self_evolution import test_proposal_git as git_fixture
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_workbench_bidirectional_diff(self):
+        prep = git_fixture.prep
+        event = next(row["event_id"] for row, proposal in prep._proposal_rows(self.base)
+                     if proposal.get("id") == self.proposal.id)
+        version = {"kind": "proposal", "event": event}
+        baseline = {"kind": "baseline", "event": event}
+        main = {"kind": "main", "ref": "local-main"}
+
+        def compare(left, right):
+            return prep.action_proposal_compare(self.root, self.base, {"left": left, "right": right})
+
+        forward = compare(baseline, version)["diff"]
+        reverse = compare(version, baseline)["diff"]
+        self.assertTrue(forward)
+        self.assertEqual(compare(main, version)["diff"], forward)
+        self.assertEqual(compare(version, main)["diff"], reverse)
+        self.assertTrue(compare(baseline, main)["identical"])
+        self.assertTrue(compare(version, version)["identical"])
+        added = [line[1:] for line in forward.splitlines() if line.startswith("+") and not line.startswith("+++")]
+        self.assertTrue(added)
+        self.assertTrue(all("-" + line in reverse.splitlines() for line in added))
+
     def test_batch_preview_rejects_duplicate_fixed_patch(self):
         with self.assertRaisesRegex(delivery.DeliveryError, "重复补丁"):
             delivery.preview_batch(self.root, [self.proposal, self.proposal],

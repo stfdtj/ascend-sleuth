@@ -119,30 +119,32 @@ class EnvironmentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Memory"):
                 identity(root, {"target": ["tool"]})
 
-    def test_missing_sandbox_fails_closed(self):
+    def test_local_executor_uses_fresh_profile_and_role_assets(self):
+        import os
+        import sys
         from unittest.mock import patch
-        from evolve import isolated_executor as executor
-        with patch.object(executor.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(ValueError, "Windows Sandbox|bubblewrap"):
-                executor.invoke(Path("tools"), "target", ["runner"], {}, 5)
+        from evolve.isolated_executor import invoke
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            assets = root / "target"
+            assets.mkdir()
+            (assets / "run.py").write_text(
+                "import json, os, sys\n"
+                "print(json.dumps(dict(home=os.environ['HOME'], cwd=os.getcwd(), "
+                "secret=os.getenv('TEST_SECRET'), data=json.load(sys.stdin))))", encoding="utf-8")
+            with patch.object(os, "environ", dict(os.environ, TEST_SECRET="private")):
+                result = invoke(root, "target", [sys.executable, "/executor/run.py"], {"input": 1}, 10)
+            self.assertEqual(result["_isolation"]["backend"], "local-process")
+            self.assertTrue(assets.samefile(result["cwd"]))
+            self.assertFalse(Path(result["home"]).exists())
+            self.assertIsNone(result["secret"])
+            self.assertEqual(result["data"], {"input": 1})
 
-    def test_backend_priority_prefers_platform_sandbox(self):
-        from unittest.mock import patch
-        from evolve import isolated_executor as executor
-        with patch.object(executor.sys, "platform", "win32"), \
-                patch.object(executor.shutil, "which", side_effect=lambda name:
-                             "C:/WindowsSandbox.exe" if "WindowsSandbox" in name else None):
-            backend, detail = executor.detect_backend()
-            self.assertEqual(backend, "windows-sandbox")
-        with patch.object(executor.sys, "platform", "linux"), \
-                patch.object(executor.shutil, "which", side_effect=lambda name:
-                             "/usr/bin/bwrap" if name == "bwrap" else None):
-            self.assertEqual(executor.detect_backend()[0], "bubblewrap")
-        with patch.object(executor.sys, "platform", "linux"), \
-                patch.object(executor.shutil, "which", return_value=None):
-            backend, detail = executor.detect_backend()
-            self.assertIsNone(backend)
-            self.assertIn("bubblewrap", detail)
+    def test_local_executor_requires_role_directory(self):
+        from evolve.isolated_executor import invoke
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "角色程序目录"):
+                invoke(Path(folder), "judge", ["missing"], {}, 5)
 
     def test_executor_identity_tracks_files_and_arguments(self):
         from evolve.isolated_executor import identity

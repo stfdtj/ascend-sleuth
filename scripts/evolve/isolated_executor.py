@@ -1,31 +1,15 @@
-"""Offline executor protocol. No repository, workspace or inherited credentials in the child."""
+"""Trusted local role processes with fresh profiles, not an OS security boundary."""
 import hashlib
 import json
-import shutil
+import os
+import tempfile
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 from .experiment_session import action_binding, binding_matches
 from .memory_policy import require_memory_receipt
 from .samples import SampleStore
-
-
-def detect_backend():
-    """返回 (后端名, 路径)；Windows 优先 Windows Sandbox，Linux 优先 bubblewrap。"""
-    if sys.platform == "win32":
-        exe = shutil.which("WindowsSandbox") or shutil.which("WindowsSandbox.exe")
-        if exe:
-            return "windows-sandbox", exe
-        return None, "Windows 未找到 Windows Sandbox（WindowsSandbox.exe），未降级为普通进程"
-    if sys.platform.startswith("linux"):
-        exe = shutil.which("bwrap")
-        if exe:
-            return "bubblewrap", exe
-        return None, "Linux 未找到 bubblewrap（bwrap），未降级为普通进程"
-    return None, ("当前平台 " + sys.platform
-                  + " 不支持 Windows Sandbox 或 bubblewrap，未降级为普通进程")
 
 
 def identity(directory, commands):
@@ -53,106 +37,30 @@ def identity(directory, commands):
 
 
 def invoke(directory, role, command, payload, timeout):
-    backend, detail = detect_backend()
-    if not backend:
-        raise ValueError("独立执行不可用：" + str(detail))
     if role not in ("worker", "target", "judge") or not command:
         raise ValueError("独立执行缺少角色或命令")
     assets = directory.resolve() / role
     if assets.is_symlink() or not assets.is_dir():
         raise ValueError("请提供独立的角色程序目录")
-    if backend == "windows-sandbox":
-        result = _invoke_windows_sandbox(assets, command, payload, timeout, detail)
-        result["_isolation"] = {"backend": backend}
-        return result
-    sandbox = detail
-    argv = [sandbox, "--die-with-parent", "--new-session", "--unshare-all",
-            "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
-            "--setenv", "HOME", "/tmp", "--setenv", "PYTHONNOUSERSITE", "1",
-            "--setenv", "XDG_CONFIG_HOME", "/tmp/config", "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-    for name in ("/usr", "/bin", "/lib", "/lib64"):
-        if Path(name).is_dir():
-            argv += ["--ro-bind", name, name]
-    argv += ["--ro-bind", str(assets), "/executor", "--chdir", "/tmp", "--", *command]
-    process = subprocess.run(argv, input=json.dumps(payload), capture_output=True,
-                             text=True, encoding="utf-8", timeout=timeout,
-                             env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    # Keep existing role-relative command lines usable without a mount.
+    argv = [str(assets / arg[len("/executor/"):]) if arg.startswith("/executor/") else arg
+            for arg in command]
+    with tempfile.TemporaryDirectory(prefix="rsi-") as home:
+        env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "PATHEXT")
+               if key in os.environ}
+        env.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                                  "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMP", "TEMP", "TMPDIR"), home))
+        env.update(LANG="C.UTF-8", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONIOENCODING="utf-8")
+        process = subprocess.run(argv, cwd=assets, env=env, input=json.dumps(payload),
+                                 capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     if process.returncode:
         raise ValueError(f"独立执行失败，角色 {role}，退出码 {process.returncode}")
     result = json.loads(process.stdout)
     if not isinstance(result, dict):
         raise ValueError("执行回执必须为对象")
-    result["_isolation"] = {"backend": backend}
+    result["_isolation"] = {"backend": "local-process"}
     return result
-
-
-def _powershell_quote(value):
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def _invoke_windows_sandbox(assets, command, payload, timeout, sandbox):
-    """通过 Windows Sandbox 的映射目录运行角色程序；输入输出只经临时目录交换。"""
-    import tempfile
-    import xml.sax.saxutils as saxutils
-    with tempfile.TemporaryDirectory(prefix="rsi-sandbox-") as temp:
-        work = Path(temp)
-        payload_path = work / "payload.json"
-        payload_path.write_text(json.dumps(payload), encoding="utf-8")
-        script = (
-            "$ErrorActionPreference='Stop'\n"
-            "Set-Location 'C:\\executor'\n"
-            "$p = Start-Process -FilePath " + _powershell_quote(command[0])
-            + " -ArgumentList @(" + ",".join(_powershell_quote(part) for part in command[1:])
-            + ") -WorkingDirectory 'C:\\executor' -RedirectStandardInput 'C:\\work\\payload.json'"
-              " -RedirectStandardOutput 'C:\\work\\stdout.txt'"
-              " -RedirectStandardError 'C:\\work\\stderr.txt' -PassThru -NoNewWindow\n"
-            "$p.WaitForExit()\n"
-            "Set-Content -Path 'C:\\work\\exitcode.txt' -Value $p.ExitCode\n"
-        )
-        (work / "run.ps1").write_text(script, encoding="utf-8")
-        config = (
-            "<Configuration>\n"
-            "  <MappedFolders>\n"
-            "    <MappedFolder><HostFolder>" + saxutils.escape(str(assets))
-            + "</HostFolder><SandboxFolder>C:\\executor</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>\n"
-            "    <MappedFolder><HostFolder>" + saxutils.escape(str(work))
-            + "</HostFolder><SandboxFolder>C:\\work</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>\n"
-            "  </MappedFolders>\n"
-            "  <LogonCommand>\n"
-            "    <Command>powershell -NoProfile -ExecutionPolicy Bypass -File C:\\work\\run.ps1</Command>\n"
-            "  </LogonCommand>\n"
-            "</Configuration>\n"
-        )
-        config_path = work / "run.wsb"
-        config_path.write_text(config, encoding="utf-8")
-        try:
-            process = subprocess.Popen([sandbox, str(config_path)],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as exc:
-            raise ValueError("Windows Sandbox 启动失败：" + str(exc)) from exc
-        exitcode = work / "exitcode.txt"
-        deadline = time.monotonic() + max(1, int(timeout))
-        try:
-            while time.monotonic() < deadline:
-                if exitcode.is_file():
-                    break
-                time.sleep(0.2)
-            else:
-                raise ValueError("Windows Sandbox 执行超时，未降级为普通进程")
-            code = int(exitcode.read_text(encoding="utf-8").strip())
-            if code:
-                raise ValueError("Windows Sandbox 执行失败，退出码 " + str(code))
-            stdout = (work / "stdout.txt").read_text(encoding="utf-8")
-        finally:
-            try:
-                process.kill()
-            except OSError:
-                pass
-        result = json.loads(stdout)
-        if not isinstance(result, dict):
-            raise ValueError("执行回执必须为对象")
-        return result
 
 
 def meter(events):
@@ -168,9 +76,10 @@ def meter(events):
         if (not isinstance(key, str) or not key.strip() or key in calls
                 or any(type(v) is not int or v < 0 for v in values) or not sum(values)):
             raise ValueError("模型调用记录重复或缺少有效用量")
-        calls[key] = values
-    return [{"id": hashlib.sha256(k.encode()).hexdigest(), "input": v[0], "output": v[1]}
-            for k, v in calls.items()]
+        calls[key] = (values, event.get("model"))
+    return [{"id": hashlib.sha256(k.encode()).hexdigest(), "input": v[0], "output": v[1],
+             **({"model": model.strip()} if isinstance(model, str) and model.strip() else {})}
+            for k, (v, model) in calls.items()]
 
 
 def fresh_calls(session, events):

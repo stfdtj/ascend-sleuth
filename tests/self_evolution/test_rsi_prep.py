@@ -541,6 +541,7 @@ class PrepTest(unittest.TestCase):
                              "delta": 0.5}],
             }],
         }
+        facts["arms"][0]["comparison"] = {"models": ["test-model"], "searchTokens": 34}
         (folder / "report.generated.json").write_text(
             json.dumps(facts, ensure_ascii=False), encoding="utf-8")
         listed = prep.action_report_history(self.root, self.base, {"includeChanges": True})
@@ -548,6 +549,10 @@ class PrepTest(unittest.TestCase):
         self.assertEqual(len(listed["items"]), 1)
         self.assertEqual(listed["items"][0]["prepId"], "auto-report")
         self.assertIn("skills/diagnose/SKILL.md", listed["items"][0]["files"])
+        self.assertNotIn("comparison", listed["items"][0])
+        analysis = prep.action_report_history(self.root, self.base, {"analysis": True})
+        self.assertEqual(analysis["items"][0]["comparison"], facts["arms"][0]["comparison"])
+        self.assertEqual(analysis["items"][0]["best"], "c1")
         selected = prep.action_report_history(self.root, self.base, {"prepId": "auto-report"})
         self.assertTrue(selected["ok"], selected)
         self.assertIn("# 实验结果", selected["report"])
