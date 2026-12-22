@@ -45,6 +45,11 @@
 - [ ] **真实配对复测**。固定版本、样本与配置，在授权预算内完成至少 3 次原版与候选配对。逐次核对调用事件、Token、轨迹 Step、父进程墙钟、分数与预算扣减。报告列出配对差值和方差。预算不足标为未验证。
 - [ ] **复核阈值**。现有两次同候选同题运行均得 0.875，Token 分别为 566,306 和 182,337，无法据此推断优化收益。Token 与 Step 各 5% 容忍度、最低收益 3 分、默认复测 2 次均待校准。3 次配对用于验收流程，调整阈值需另附跨样本证据。
 
+## P2　补齐追溯和异常测试
+
+- [x] 保存复算所需的脱敏原始读数、配置版本和公式。报告 JSON 保存 `configVersion`、公式版本/定义、逐轮原始输入与 `recompute`（缺失指标列明）；旧记录渲染时补列缺失指标，不填零。测试：`test_saves_recompute_readings_config_version_and_missing_metrics`。
+- [x] 实测中断恢复、重复回执与多实验组并行验证，确认不重复计费、不覆盖历史判定、搜索不占用预留验证预算。自动化测试覆盖重复回执拒绝与计量不变、多实验组验证预算预留且搜索不扣验证预算、验证中断保留 unverified。测试：`test_duplicate_receipt_is_rejected_without_double_count`、`test_parallel_groups_reserve_verification_without_spending_search_budget`、`test_stop_in_verification`。
+
 P0 未关闭或 目标平台隔离或真实配对缺少证据时，暂缓合入主分支。
 
 ## 未勾选与待实机复验说明
@@ -57,8 +62,3 @@ P0 未关闭或 目标平台隔离或真实配对缺少证据时，暂缓合入�
 - **双平台隔离复验**：未在 Windows/Linux 真机执行标记记忆文件、历史会话和参考答案拒读测试。
 - **真实配对复测与阈值复核**：没有授权模型预算与跨样本证据，未执行 3 次真实配对，也未校准 Token/Step 容忍度、最低收益与默认复测次数。
 - 因此“P0 未关闭或目标平台隔离或真实配对缺少证据时，暂缓合入主分支”的合入条件仍未满足；上面未勾选项目保持待办。
-
-## P2　补齐追溯和异常测试
-
-- [x] 保存复算所需的脱敏原始读数、配置版本和公式。报告 JSON 保存 `configVersion`、公式版本/定义、逐轮原始输入与 `recompute`（缺失指标列明）；旧记录渲染时补列缺失指标，不填零。测试：`test_saves_recompute_readings_config_version_and_missing_metrics`。
-- [x] 实测中断恢复、重复回执与多实验组并行验证，确认不重复计费、不覆盖历史判定、搜索不占用预留验证预算。自动化测试覆盖重复回执拒绝与计量不变、多实验组验证预算预留且搜索不扣验证预算、验证中断保留 unverified。测试：`test_duplicate_receipt_is_rejected_without_double_count`、`test_parallel_groups_reserve_verification_without_spending_search_budget`、`test_stop_in_verification`。
