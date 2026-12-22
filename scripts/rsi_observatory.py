@@ -104,7 +104,7 @@ RESULT_METRIC_LABELS = {
 METRIC_GUIDE = {
     "score": {
         "what": "这条记录的主读数。",
-        "how": "搜索记录取主臂的额外评估均分（eval_score），没有时退回主臂搜索最高均分；验证记录取 candidate 在验证样本上的均分。",
+        "how": "搜索记录优先显示主要实验组的复评均分，没有复评时显示搜索最高均分。验证记录显示新版本在验证样本上的均分。",
         "why": "最快看出改动后的整体表现，但搜索与验证的样本、评分器可能不同。",
         "effect": "只用于展示与比较；接受与否由验证实验的配对判定决定。",
     },
@@ -115,14 +115,14 @@ METRIC_GUIDE = {
         "effect": "与 candidate 逐样本配对，得到 b/c/n 后进入判定。",
     },
     "best_score": {
-        "what": "搜索过程中主臂找到的最高均分。",
+        "what": "搜索过程中主要实验组找到的最高均分。",
         "how": "在搜索样本上对完整评分的候选取均分的最大值（GEPA 并列时短文本、编号小者优先）。",
         "why": "反映搜索能把训练集分数推多高；样本被反复用于指导改动，有过拟合风险。",
         "effect": "决定搜索输出哪个候选，不代表独立收益。",
     },
     "candidates": {
-        "what": "主臂产生的候选个数（含 seed）。",
-        "how": "统计主臂 candidates 列表长度。",
+        "what": "主要实验组产生的版本数量（含原始版本）。",
+        "how": "统计主要实验组的版本总数。",
         "why": "说明搜索走了多远；候选多不等于效果好。",
         "effect": "受 population 与预算上限约束，达到上限即停止。",
     },
@@ -211,8 +211,8 @@ METRIC_GUIDE = {
         "effect": "达到 worker_calls 预算即停止。",
     },
     "usage.tokens": {
-        "what": "本次搜索主臂消耗的 token 总量。",
-        "how": "按搜索主臂的预算已用量记，不按样本取均值。",
+        "what": "本次主要实验组消耗的 token 总量。",
+        "how": "按主要实验组的预算已用量记，不按样本取均值。",
         "why": "说明这次搜索花了多少，与改完以后一次诊断的开销是两件事。",
         "effect": "只用于展示搜索成本；不参与采纳判定，也不能当诊断成本。",
     },
@@ -424,7 +424,7 @@ def judge_info_of(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def primary_score_of(data: Dict[str, Any]) -> Optional[float]:
-    """搜索记录的主臂读数：优先用实验级 eval 均分，缺失则取主臂 best_score。"""
+    """搜索记录的主要实验组读数：优先用实验级 eval 均分，缺失则取主要实验组 best_score。"""
     search = dict_of(data)
     primary = text_of(search.get("primary_arm"))
     rounds = search.get("rounds") if isinstance(search.get("rounds"), list) else []
@@ -585,7 +585,7 @@ def build_search_stages(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     usage_summary = " · ".join(
         "{} {}".format(key, value) for key, value in values.items()
     ) or "没有消耗记录"
-    usage_summary += "（{} 个臂各自预算见事件）".format(len(budget)) if budget else ""
+    usage_summary += "（{} 个实验组各自预算见事件）".format(len(budget)) if budget else ""
 
     candidates = [item for item in (data.get("candidates") or [])
                   if isinstance(item, dict)]
@@ -2002,7 +2002,7 @@ def _build_conditions(snapshots: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         ("algorithm.primary", "主算法", lambda s: _path(s, "algorithm", "primary")),
         ("algorithm.version", "算法版本（不是本次改动的提交）", lambda s: _path(s, "algorithm", "version")),
         ("algorithm.recipe", "recipe", lambda s: _path(s, "algorithm", "recipe")),
-        ("algorithm.primary_arm", "主臂", lambda s: _path(s, "algorithm", "primary_arm")),
+        ("algorithm.primary_arm", "主要实验组", lambda s: _path(s, "algorithm", "primary_arm")),
         ("algorithm.composition", "组合方式", lambda s: _path(s, "algorithm", "composition")),
     ):
         add_static(key, "algorithm", label, getter)
@@ -2022,7 +2022,7 @@ def _build_conditions(snapshots: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "{}={}".format(item.get("name"), item.get("loop") or "—")
                 for item in items if isinstance(item, dict)
             ))
-        rows.append(_condition("algorithm.arms", "algorithm", "臂与循环", values,
+        rows.append(_condition("algorithm.arms", "algorithm", "实验组与算法", values,
                                ["missing" if value is _MISSING
                                 else _snap_source(snapshots[index], "algorithm")
                                 for index, value in enumerate(values)]))
@@ -2384,10 +2384,10 @@ def _build_result_metrics(selected: List[Dict[str, Any]],
                           same_scoring: bool) -> List[Dict[str, Any]]:
     same_phase = len({item.get("phase") for item in selected}) == 1
     definitions = [
-        ("score", "outcome", "high", "主读数：搜索取主臂 eval 均分，验证取 candidate 均分"),
+        ("score", "outcome", "high", "主读数：搜索取主要实验组复评均分，验证取新版本均分"),
         ("baseline_score", "outcome", "high", "验证记录的 baseline 均分"),
-        ("best_score", "outcome", "high", "搜索主臂记录的最高分"),
-        ("candidates", "outcome", "high", "搜索主臂的 candidate 数"),
+        ("best_score", "outcome", "high", "主要实验组记录的最高分"),
+        ("candidates", "outcome", "high", "主要实验组的版本数"),
         ("case_hit", "quality", None, ""),
         ("root_cause", "quality", None, ""),
         ("fix", "quality", None, ""),
@@ -2402,7 +2402,7 @@ def _build_result_metrics(selected: List[Dict[str, Any]],
         ("paired.n", "paired", "high", "成对样本数"),
         ("usage.target_runs", "usage", "low", "搜索记录的已用目标执行次数"),
         ("usage.worker_calls", "usage", "low", "搜索记录的改写模型调用次数"),
-        ("usage.tokens", "usage", "low", "搜索主臂的已用 token 总量"),
+        ("usage.tokens", "usage", "low", "主要实验组的已用 token 总量"),
     ]
     if any(
         _result_value("steps", data, selected[index])[0] is not _MISSING

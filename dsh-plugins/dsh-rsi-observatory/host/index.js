@@ -543,9 +543,9 @@ export function apply(ctx, config) {
           requestId: randomUUID(),
           sessionId: agentSessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: planning
+          content: [{ type: 'text', text: '实验禁止读取 Memory、历史会话和缓存答案。诊断必须新建无记忆环境，关闭自动注入和检索；无法确认时停止诊断并报告。\n' + (planning
             ? instruction + '\n登记时 agentSessionId 使用 ' + JSON.stringify(agentSessionId)
-            : instruction }],
+            : instruction) }],
         }, new AbortController().signal)
       } catch (error) {
         throw codedError('E_SESSION_PROMPT',

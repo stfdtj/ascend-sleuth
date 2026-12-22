@@ -101,6 +101,8 @@ class ExperimentSession:
                     "loop": self.spec.arms[self.arm_index].loop,
                     "action": action,
                 }
+                if action["kind"] == "evaluate" and self.prep.get("memory_policy") == "disabled":
+                    self.pending["memory_policy"] = "disabled"
                 return self.pending
         if self.phase == "eval":
             action = self.eval_loop.next_action()
@@ -114,8 +116,16 @@ class ExperimentSession:
                     "arm": self.eval_arm, "loop": "baseline", "eval": True,
                     "action": action,
                 }
+                if action["kind"] == "evaluate" and self.prep.get("memory_policy") == "disabled":
+                    self.pending["memory_policy"] = "disabled"
                 return self.pending
         return self.next_action()
+
+    def check_memory(self, pending, result):
+        if (self.prep.get("memory_policy") == "disabled"
+                and pending["action"]["kind"] == "evaluate"
+                and (result.get("memory_disabled") is not True or result.get("memory_used"))):
+            raise ExperimentError("未确认禁用 Memory 或已读取记忆，请在无记忆环境重新诊断")
 
     def apply(self, pending: Dict[str, Any], result: Dict[str, Any]) -> None:
         if self.stop_reason in ("user_stop", "time_limit", "target_score"):
@@ -131,6 +141,7 @@ class ExperimentSession:
         if not isinstance(result, dict):
             raise ExperimentError("result must be an object")
         action = pending["action"]
+        self.check_memory(pending, result)
         usage = read_usage(result)
         if pending.get("eval"):
             if self.pair and "tokens" not in usage and type(result.get("tokens")) is int and result["tokens"] >= 0:

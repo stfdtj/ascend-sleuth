@@ -341,6 +341,10 @@ class PrepTest(unittest.TestCase):
         command = run_cli("experiment", "arms", "next", "--state", str(state))
         self.assertEqual(command.returncode, 0, command.stderr)
         self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["loop"]["state"]["optimization"], settings)
+        self.assertEqual(json.loads(command.stdout)["memory_policy"], "disabled")
+        rejected = run_cli("experiment", "arms", "apply", "--state", str(state), "--score", "1")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("Memory", rejected.stderr)
         changed = prep.action_run_control(self.root, self.base, {
             "prepId": started["prepId"], "command": "adjust", "maxRounds": 3,
             "instruction": "减少重复读取"})
@@ -833,7 +837,7 @@ class PrepTest(unittest.TestCase):
 
         def scorer(action):
             if action["kind"] == "evaluate":
-                return {"score": 0.2, "feedback": ""}
+                return {"score": 0.2, "feedback": "", "memory_disabled": True}
             if action["kind"] == "reflect":
                 return {"text": "better routing text"}
             if action["kind"] == "merge":
@@ -883,7 +887,7 @@ class PrepTest(unittest.TestCase):
             if pending.get("kind") == "stop":
                 break
             action = pending["action"]
-            result = ({"score": 0.2, "feedback": ""} if action["kind"] == "evaluate"
+            result = ({"score": 0.2, "feedback": "", "memory_disabled": True} if action["kind"] == "evaluate"
                       else {"text": "更好的路由提示"})
             session.apply(pending, result)
         self.assertTrue(session.next_action().get("action"))
@@ -993,7 +997,7 @@ class PrepTest(unittest.TestCase):
             action = pending["action"]
             if action["kind"] == "evaluate":
                 result = run_cli("experiment", "arms", "apply", "--state", str(state),
-                                 "--kind", "evaluate", "--score", "0.25",
+                                 "--kind", "evaluate", "--memory-disabled", "--score", "0.25",
                                  "--feedback", "missing route", "--tokens", "50")
             elif action["kind"] == "reflect":
                 result = run_cli("experiment", "arms", "apply", "--state", str(state),
@@ -1032,7 +1036,7 @@ class PrepTest(unittest.TestCase):
         if pending.get("kind") != "stop":
             self.assertEqual(pending["action"]["kind"], "evaluate")
             result = run_cli("experiment", "arms", "apply", "--state", str(state),
-                             "--kind", "evaluate", "--score", "0.5")
+                             "--kind", "evaluate", "--memory-disabled", "--score", "0.5")
             self.assertEqual(result.returncode, 0, result.stderr)
         second = prep.action_run_monitor(self.root, self.base, {
             "prepId": "prep-gepa-test", "runId": "prep-gepa-test",

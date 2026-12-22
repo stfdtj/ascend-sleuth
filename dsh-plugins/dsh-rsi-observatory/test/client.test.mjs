@@ -23,7 +23,7 @@ const BOOT = {
   ],
   loops: [
     { id: 'gepa', kind: 'search', targets: ['skill'], roles: ['eval'], params: { population: 4 }, description: '多改法与不同样本优势' },
-    { id: 'baseline', kind: 'control', targets: ['skill'], roles: ['eval'], params: {}, description: '对照臂' },
+    { id: 'baseline', kind: 'control', targets: ['skill'], roles: ['eval'], params: {}, description: '对照组' },
   ],
   recipes: [
     { id: 'gepa-default', loop: 'gepa', description: 'GEPA 默认配方', params: { population: 4 } },
@@ -1135,7 +1135,7 @@ test('验证实验不要求 Seed 与搜索算法，展示评分和约束', () =>
   assert.ok(text.includes('硬约束'))
   assert.ok(text.includes('不配置随机种子或搜索算法'))
   assert.ok(!text.includes('随机种子（'))
-  assert.ok(!text.includes('搜索循环（'))
+  assert.ok(!text.includes('搜索算法（'))
 })
 
 test('验证实验 bootstrap 失败仍可查看记录、详情、样本版本与判定文件状态', async () => {
@@ -2546,7 +2546,7 @@ test('样本选择按用途、状态与算法固定角色过滤，默认范围�
   assert.equal(findRuntimeButton(ready, '开始实验').props.disabled, false)
 })
 
-test('跨实验臂继承关系进入候选树', () => {
+test('跨实验组继承关系进入候选树', () => {
   const { plugin } = loadPlugin()
   const tree = plugin.__test.buildCandidateTree([
     { arm: 'first', candidateId: 'seed', parentIds: [], isInitial: true },
@@ -2561,7 +2561,7 @@ test('跨实验臂继承关系进入候选树', () => {
   assert.equal(tree.byKey['second:seed'].inheritedFromKey, 'first:c1')
 })
 
-test('监控展示残缺日志提示、开始时间与包含臂后复评的 Token', async () => {
+test('监控展示残缺日志提示、开始时间与包含搜索后复评的 Token', async () => {
   const runtime = makeStatefulRuntime()
   const { plugin } = loadPlugin({}, runtime.React)
   const monitor = {
@@ -2586,7 +2586,7 @@ test('监控展示残缺日志提示、开始时间与包含臂后复评的 Toke
   assert.ok(text.includes('尚未写完'))
   assert.ok(text.includes('已跳过 2 条'))
   assert.ok(text.includes('读取警告：读取时跳过了坏行'))
-  assert.ok(text.includes('累计 Token（搜索与臂后复评）'))
+  assert.ok(text.includes('累计 Token（搜索与搜索后复评）'))
   assert.ok(text.includes('2K'))
 })
 
@@ -2840,4 +2840,93 @@ test('最近实验先显示归档摘要和决策，用户主动查看过程后�
   assert.ok(runtimeText(tree).includes('去掉重复读取'))
   findRuntimeButton(tree,'查看运行过程').props.onClick()
   assert.deepEqual(monitors,['case-a'])
+})
+
+test('候选树按逐轮结果切换回退线和拒绝节点，去重日志且保留未判定节点', async () => {
+  const runtime = makeStatefulRuntime()
+  const { plugin } = loadPlugin({}, runtime.React)
+  const t = plugin.__test
+  const { rows, byKey } = t.buildCandidateTree(['seed','c1','c2'].map(candidateId => ({
+    arm:'a', candidateId, parentIds:candidateId === 'seed' ? [] : ['seed'],
+  })))
+  const rounds = [{ candidate:'c1', previous:'seed', accepted:false }]
+  const rollback = { kind:'rollback', fromCandidateId:'c1', candidateId:'seed' }
+  assert.equal(t.graphHistory(rows, [rollback], rounds).length, 1)
+  const props = { rows, byKey, selected:rows[0], pick:()=>{}, wide:true,
+    rollbacks:t.graphHistory(rows, [], rounds) }
+  const draw = () => runtime.render(t.MonitorGraph, props, 1)
+  let tree = await draw()
+  const click = async label => {
+    const button = findRuntimeButton(tree, label)
+    assert.ok(button && !button.props.disabled, label)
+    button.props.onClick()
+    tree = await draw()
+  }
+  assert.match(runtimeText(tree), /回退 c1 → seed/)
+  await click('回退线')
+  assert.doesNotMatch(runtimeText(tree), /回退 c1 → seed/)
+  await click('回退线')
+  assert.match(runtimeText(tree), /回退 c1 → seed/)
+  await click('隐藏拒绝')
+  assert.doesNotMatch(runtimeText(tree), /c1/)
+  assert.match(runtimeText(tree), /c2/)
+  assert.ok(findRuntimeButton(tree,'回退线').props.disabled)
+  await click('显示拒绝')
+  assert.match(runtimeText(tree), /已拒绝/)
+  setRuntimeValue(findRuntimeInput(tree, node=>node.props['aria-label']==='布局'), 'git')
+  tree = await draw()
+  assert.match(runtimeText(tree), /回退至/)
+  await click('回退记录')
+  assert.doesNotMatch(runtimeText(tree), /回退至/)
+  props.rollbacks = []
+  rows[1].decision = {}
+  tree = await draw()
+  assert.ok(findRuntimeButton(tree,'隐藏拒绝').props.disabled)
+  assert.ok(findRuntimeButton(tree,'回退记录').props.disabled)
+})
+
+test('样本弹窗关闭撤销勾选，单独粘贴网址和路径可请求查找样本', async () => {
+  const runtime = makeStatefulRuntime()
+  const {plugin} = loadPlugin({},runtime.React)
+  let sent
+  const props = {boot:BOOT, runs:[], prep:async (action,payload)=>{
+    if(action==='design-session')sent=payload.instruction
+    return {ok:false}
+  }}
+  const draw = ()=>runtime.render(plugin.__test.DesignExperiment,props,1)
+  let tree=await draw()
+  assert.match(runtimeText(tree),/综合收益 =/)
+  for(const label of ['选择样本 · 已选 0 条','全选当前结果','关闭 ×']){
+    findRuntimeButton(tree,label).props.onClick()
+    tree=await draw()
+  }
+  assert.ok(findRuntimeButton(tree,'选择样本 · 已选 0 条'))
+  assert.equal(findRuntimeButton(tree,'关闭 ×'),null)
+  const materials='logs/trace.json\nhttps://example.org/issue'
+  setRuntimeValue(findRuntimeInput(tree,n=>n.props['aria-label']==='参考材料'),materials)
+  tree=await draw()
+  const button=findRuntimeButton(tree,'查找样本')
+  assert.equal(button.props.disabled,false)
+  await button.props.onClick()
+  assert.match(sent,/禁止读取 Memory/)
+  assert.match(sent,/等待选择/)
+  assert.equal(JSON.parse(sent.split('\n').at(-1)).materials,materials)
+})
+
+test('AlphaEvolve 用场景文件生成提案选择任务',async()=>{
+  const runtime=makeStatefulRuntime()
+  const {plugin}=loadPlugin({},runtime.React)
+  let request
+  const props={policy:BOOT.proposalPolicies[0],prep:async(action,payload)=>{
+    request={action,...payload};return {ok:true,task:'execute'}
+  }}
+  const draw=()=>runtime.render(plugin.__test.PolicyExperiment,props,1)
+  let tree=await draw()
+  setRuntimeValue(findRuntimeInput(tree,n=>n.props['aria-label']==='场景文件路径'),'sample.yaml')
+  tree=await draw()
+  await findRuntimeButton(tree,'生成提案选择任务').props.onClick()
+  assert.equal(request.action,'generate')
+  assert.equal(request.draft.algorithmKind,'policy')
+  assert.equal(request.draft.policyId,'alphaevolve')
+  assert.equal(request.draft.scenarioPath,'sample.yaml')
 })

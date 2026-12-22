@@ -127,7 +127,9 @@ def render(facts):
         labels = [("tokens", "Token 降幅"), ("steps", "步骤降幅"),
                   ("quality", "均分变化（百分制）"), ("time", "耗时降幅")]
         goals = [f"{label}权重 {weights.get(key, 1)}" for key, label in labels if policy.get(key)]
-        lines += ["", "## 怎么打分", "", "，".join(goals) + "。",
+        lines += ["", "## 怎么打分", "",
+                  "成本降幅 =（对照总量 − 新版总量）÷ 对照总量 × 100%。评分变化 =（新版均分 − 对照均分）× 100。",
+                  "综合收益 = 各项目标的收益乘以相应权重后求和 ÷ 所选目标权重之和。", "，".join(goals) + "。",
                   f"各项按权重求平均，单轮收益须为正且至少达到 {policy.get('minGain', 3)} 分。逐条样本评分不能下降。",
                   f"相比原始版本，Token 最多增加 {policy.get('tokenTolerance', 5)}%，步骤最多增加 {policy.get('stepTolerance', 5)}%。",
                   "Token 和步骤由执行器上报，未独立核算。"]

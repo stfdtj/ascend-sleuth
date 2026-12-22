@@ -440,7 +440,7 @@ test('rsi-prep run-session 创建会话并提交指令', async () => {
   assert.equal(calls[0].request.cwd, '/repo')
   assert.equal(calls[1].type, 'prompt')
   assert.equal(calls[1].request.sessionId, 'sess-1')
-  assert.equal(calls[1].request.content[0].text, '请开始实验')
+  assert.match(calls[1].request.content[0].text, /禁止读取 Memory.*请开始实验$/s)
   assert.ok(shell.calls.some((call) => String(call.command).includes('rsi_prep.py run-session-bind')))
 })
 

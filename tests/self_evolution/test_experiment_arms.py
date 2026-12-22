@@ -61,7 +61,10 @@ def drive(session, limit=300):
         pending = session.next_action()
         if pending.get("kind") == "stop":
             return pending
-        session.apply(pending, scorer(pending["action"]))
+        reply = scorer(pending["action"])
+        if pending.get("memory_policy") == "disabled":
+            reply["memory_disabled"] = True
+        session.apply(pending, reply)
     raise AssertionError("experiment did not stop")
 
 
@@ -97,6 +100,14 @@ class PairedVerificationTest(unittest.TestCase):
             return session.arm_results[0]["verification"]
         self.assertEqual(seen, [("baseline", 1), ("candidate", 1), ("baseline", 2), ("candidate", 2)])
         return session.arm_results[0]["verification"]
+
+    def test_memory_use_rejected_even_with_disabled_flag(self):
+        session = ExperimentSession(spec())
+        session.prep = {"memory_policy": "disabled"}
+        pending = session.next_action()
+        with self.assertRaisesRegex(ExperimentError, "Memory"):
+            session.apply(pending, {"score": 1, "memory_disabled": True, "memory_used": True})
+        self.assertEqual(session.pending, pending)
 
     def test_insufficient_budget(self):
         self.assertIn("预算不足", self.run_pair(False, budget=3)["reason"])
@@ -817,7 +828,7 @@ class PreparedRunRegistrationTest(unittest.TestCase):
         decisions = Path(str(self.state.resolve()) + ".decisions.jsonl")
         self._run("experiment", "arms", "next", "--state", str(self.state))
         self._run("experiment", "arms", "apply", "--state", str(self.state),
-                  "--kind", "evaluate", "--score", "0.25", "--tokens", "30")
+                  "--kind", "evaluate", "--memory-disabled", "--score", "0.25", "--tokens", "30")
         rows = [json.loads(line) for line in
                 decisions.read_text(encoding="utf-8").splitlines()]
         kinds = [row["kind"] for row in rows]

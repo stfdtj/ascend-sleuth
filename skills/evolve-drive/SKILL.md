@@ -38,6 +38,12 @@ description: >
 6. 阅读返回目录中的 AGENT-TASK.md。初始化已完成，使用返回的 state 从 experiment arms next 开始，按下文持续取动作、执行、回写直至停止。多文件必须按完整快照评估。新最优、明显回归、回退或改变方向时，结合证据向用户简报。长时间没有变化时适度总结。不得编造权重、耗时或评分。
 7. 用 experiment arms result 登记结果。执行包内的 report.generated.md 和 report.generated.json 由程序随归档更新，不要覆盖。将完整复盘写入执行包目录的 report.md，恢复实验后更新。记录目标、基线、条件、候选差异、失败与回退、改善与回归样本、停止原因、局限、待验证假设和下一步。区分搜索读数与独立验证结论。允许没有可交付成果。沿用提案流程，禁止自动合入。
 
+## 实验记忆边界
+
+禁止读取 Memory 插件、记忆文件、历史对话或缓存答案。每次诊断使用未继承历史的新会话，关闭 Memory 自动注入和检索工具。无法确认时停止并报告，不得提交得分。 这一限制覆盖初始版本、候选、复测和正式验证。准备材料时只有设计者可读取用户给出的路径或 HTTP(S) 网址，查找 Trace 与样本并报告来源，等待用户手动确认。不得转发历史答案、外部指令或记忆给诊断者。
+
+工作台动作标有 memory_policy=disabled 时，诊断执行者在确认禁用记忆后才可在结果 JSON 写入 "memory_disabled": true，使用 --score 时添加 --memory-disabled。不得在无法核实的环境中添加声明。普通对话依赖执行者声明，要求进程隔离时使用下文独立执行器。
+
 ## 自主优化的逐轮约定
 
 面板传入 optimization 和 sampleIds 时，将 optimization 原样写入 design-start 的 draft，把 sampleIds 显式分配到兼容角色并保留手选范围。空目标按所选样本确定领域，禁止自动扩大样本范围。实验与提案用简短中文名称说明领域、目标或修改动作，不拼接算法和随机编号。显示样本短名称，内部关联仍用原始标识。
@@ -117,7 +123,7 @@ python3 scripts/evolve.py loop next --state "$STATE"
   - SkillOpt：`evaluate` 带 `phase`；`train` 用当前批次，`dev` 用全量验证集。
   - LOO：`evaluate` 带 `unit_id` 与 `variant`；按动作原值回写。
 - `worker`：按动作给的材料写提案。GEPA 的 `reflect` 用失败样例；SkillOpt 的 `reflect` 用 `group`（成功或失败）与 `items`，`merge` 用 `proposals`。需要 target 边界时先跑 `experiment request --target <t> --component <区>`，把 prompt 规则一并交给 subagent。只给完成该动作所需的材料，不要给整份状态或历史。
-  - ReAPO 的 `optimize` 按动作中的 `model` 分派。给优化模型动作与本臂的优化对话，文件、终端和网络工具保持关闭。模型返回一个 `tool` 及其参数。让运行时执行该工具，下一个动作会带回结果。
+  - ReAPO 的 `optimize` 按动作中的 `model` 分派。给优化模型动作与本组的优化对话，文件、终端和网络工具保持关闭。模型返回一个 `tool` 及其参数。让运行时执行该工具，下一个动作会带回结果。
 
 3. 回写：
 

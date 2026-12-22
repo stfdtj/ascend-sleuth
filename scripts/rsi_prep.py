@@ -94,6 +94,8 @@ SEED_FILES_LIMIT = 100
 SEED_FILES_BYTES_LIMIT = 512 * 1024
 CONFIG_KINDS = ("global", "recipe")
 # 非原生提案策略：只生成独立命令与任务卡，不生成 ExperimentSpec。
+MEMORY_RULE = "禁止读取 Memory 插件、记忆文件、历史对话或缓存答案。每次诊断使用未继承历史的新会话，关闭 Memory 自动注入和检索工具。无法确认时停止并报告，不得提交得分。使用 --result-file 时在评估回执中写入 memory_disabled=true，使用 --score 时附加 --memory-disabled。"
+
 PROPOSAL_POLICIES = {
     "alphaevolve": {
         "label": "AlphaEvolve 提案选择",
@@ -1760,7 +1762,7 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
     except ValueError:
         pass
     if loop_kind != "search":
-        errors.append("主算法必须是搜索循环；baseline/control 配方只能在「加一条未改动基线对照臂」里使用，审计循环不能作为主算法。")
+        errors.append("主算法必须是搜索循环；baseline/control 配方只能在「加一条未改动基线对照组」里使用，审计循环不能作为主算法。")
     arms: List[Dict[str, Any]] = []
     if draft.get("control") and loop_kind == "search":
         control_role = eval_role
@@ -2062,7 +2064,7 @@ def _task_markdown(draft: Dict[str, Any], spec: Dict[str, Any],
     rules = [str(item).strip() for item in draft.get("userRules") or []
              if str(item).strip()]
     lines = [
-        f"# 实验任务：{spec['id']}",
+        f"# 实验任务：{spec['id']}", "", MEMORY_RULE,
         "",
         f"> 目标：{goal}",
         f"> 目标预设：{GOAL_PRESETS.get(draft.get('goalPreset'), {}).get('label', '自定义探索')}；"
@@ -4209,7 +4211,7 @@ def action_candidate_fork(root: Path, base: Path, payload: Dict[str, Any]) -> Di
         raise PrepError("E_FORK_SOURCE", f"无法复核原实验：{exc}") from exc
     arm = next((a for a in session.spec.arms if a.name == candidate["arm"]), None)
     if not arm or session.spec.id != payload["experimentId"]:
-        raise PrepError("E_FORK_SOURCE", "找不到所选候选所属的实验臂")
+        raise PrepError("E_FORK_SOURCE", "找不到所选候选所属的实验组")
     draft.update(patch)
     draft.update(experimentName=_reuse_id(prep_id), control=False, loop=arm.loop,
                  recipe=arm.recipe or "", overwrite=False,
@@ -5470,7 +5472,7 @@ def action_validation_package(root: Path, base: Path, payload: Dict[str, Any]) -
     command = "\n".join(_validation_command(root, proposal_path, validation,
         output if repetitions == 1 else output / ("repeat-" + str(i + 1))) for i in range(repetitions))
     instruction = "\n".join([
-        "# 验证实验：{}".format(name), "",
+        "# 验证实验：{}".format(name), "", MEMORY_RULE, "",
         "提案：`{}`（版本事件 `{}`）。".format(proposal_id, event_id),
         "由你（Agent）执行下面的验证实验；不要要求用户手动跑 runner 或回写 judge。",
         "运行下面命令一次；结果写回 RSIStore，只产出验证结果，不生成新提案。如需 --dry-run 预检，必须另用不同的 --output 目录。",

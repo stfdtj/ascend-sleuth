@@ -59,6 +59,8 @@ def _freeze_inputs(session: ExperimentSession) -> str:
 
 def _check_inputs(session: ExperimentSession, *, initializing: bool = False) -> None:
     # Detect drift in locally prepared runs. This is not an independent evaluator.
+    if session.prep.get("bundle"):
+        session.prep["memory_policy"] = "disabled"
     snapshot = session.prep.get("inputs")
     if not initializing and not snapshot:
         _verify_boundary(session)
@@ -549,6 +551,7 @@ def _prep_session(args: argparse.Namespace, session: ExperimentSession,
     session.prep = {
         "id": _manifest_id(manifest, session.spec.id),
         "bundle": str(bundle),
+        "memory_policy": "disabled",
         "manifest": str(manifest),
         "spec": str(spec_path),
         "started_at": started_at,
@@ -735,6 +738,8 @@ def cmd_arms_apply(args: argparse.Namespace) -> int:
             raise ExperimentError("独立执行期间不能手工提交回执")
         session.automation["manual_or_external"] = True
         result = action_result(args, kind)
+        if kind == "evaluate" and getattr(args, "memory_disabled", False):
+            result["memory_disabled"] = True
         action_id = pending["action"].get("action_id")
         if action_id is not None and "action_id" not in result:
             result["action_id"] = action_id
@@ -871,6 +876,7 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
                     receipt = json.loads(process.stdout)
                 if not isinstance(receipt, dict):
                     raise ExperimentError("external executor must return a JSON object")
+                session.check_memory(pending, receipt)
                 write_json_atomic(receipt_path, {"action_key": key, "result": receipt})
             if action.get("action_id") is not None and "action_id" not in receipt:
                 receipt = {**receipt, "action_id": action["action_id"]}
@@ -1199,6 +1205,8 @@ def register(experiment_subparsers: argparse._SubParsersAction) -> None:
     apply_p = sub.add_parser("apply", help="按动作回写结果")
     apply_p.add_argument("--state", required=True)
     add_action_result_args(apply_p)
+    apply_p.add_argument("--memory-disabled", action="store_true",
+                         help="确认本次诊断已禁用 Memory 注入和检索")
     apply_p.set_defaults(func=cmd_arms_apply)
 
     drive = sub.add_parser("drive", help="用外部执行命令推进已初始化实验")

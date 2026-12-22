@@ -41,6 +41,19 @@ class EnvironmentTest(unittest.TestCase):
             self.assertNotIn("hidden", str(invoke.call_args_list[0]))
             self.assertIn("hidden", str(invoke.call_args_list[1]))
 
+    def test_target_reporting_memory_use_never_reaches_judge(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from evolve import isolated_executor as executor
+        session = SimpleNamespace(prep={"bundle": "/tmp/base/workspace/prep/run"}, evaluation_boundary={"id":"test"})
+        with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
+            store.return_value.require.return_value = SimpleNamespace(input={}, expected={})
+            invoke.return_value = {"output":"answer", "memory_used":True}
+            with self.assertRaisesRegex(ValueError, "Memory"):
+                executor.dispatch(session, {"action":{"sample_id":"s1", "kind":"evaluate"}},
+                                  "target", ["target"], ["judge"], Path("tools"), 5)
+            self.assertEqual(invoke.call_count, 1)
+
     def test_missing_sandbox_fails_closed(self):
         from unittest.mock import patch
         from evolve import isolated_executor as executor

@@ -77,11 +77,13 @@ def dispatch(session, pending, actor, command, judge, directory, timeout):
     start = time.monotonic()
     answer = invoke(directory, "target", command, payload, timeout)
     elapsed = round((time.monotonic() - start) * 1000)
+    if answer.get("memory_used") or answer.get("memory_disabled") is False:
+        raise ValueError("诊断执行器报告 Memory 未禁用，拒绝评分")
     if "output" not in answer:
         raise ValueError("诊断执行器必须返回 output")
     verdict = invoke(directory, "judge", judge, {
         "input": sample.input, "expected": sample.expected, "output": answer["output"]}, timeout)
-    result = {"score": verdict.get("score"), "usage": {"elapsed_ms": elapsed}}
+    result = {"memory_disabled": True, "score": verdict.get("score"), "usage": {"elapsed_ms": elapsed}}
     if not pending.get("eval") and isinstance(verdict.get("feedback"), str):
         result["feedback"] = verdict["feedback"]
     for key in ("tokens", "steps"):
