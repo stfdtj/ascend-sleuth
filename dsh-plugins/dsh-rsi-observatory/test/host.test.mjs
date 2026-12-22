@@ -10,6 +10,15 @@ const listFixture = JSON.parse(readFileSync(new URL('./fixtures/list.json', impo
 const detailFixture = JSON.parse(readFileSync(new URL('./fixtures/detail.json', import.meta.url), 'utf8'))
 const compareFixture = JSON.parse(readFileSync(new URL('./fixtures/compare.json', import.meta.url), 'utf8'))
 
+test('host 版本来自包清单，提 PR 与材料请求动作在主机白名单内', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(__test.PLUGIN_VERSION, manifest.version)
+  assert.ok(__test.PREP_ACTIONS.has('proposal-pr-session'))
+  assert.ok(__test.PREP_ACTIONS.has('proposal-pr-task'))
+  assert.ok(__test.PREP_ACTIONS.has('material-request'))
+  assert.ok(__test.PREP_ACTIONS.has('plan'))
+})
+
 function ok(text) {
   return { exitCode: 0, stdout: { text }, stderr: { text: '' } }
 }
@@ -56,7 +65,10 @@ function makeCtx(services) {
     },
   }
   const ctx = {
-    get(name) { return services[name] },
+    get(name) {
+      if (name === 'tools' && services[name] === undefined) return { getAll() { return [] } }
+      return services[name]
+    },
     inject(names, callback) { callback(webCtx) },
   }
   return { ctx, webCtx, registered }
@@ -408,6 +420,62 @@ test('自主优化在实验创建前发送需求，会话标识随指令下发�
   assert.equal(prompts.length, 1)
   assert.match(prompts[0].content[0].text, /改善日志定位.*sess-plan/s)
   assert.ok(!shell.calls.some(call => String(call.command).includes('run-session-bind')))
+})
+
+test('宿主无法确认记忆关闭时停止创建实验会话并返回原因', async () => {
+  let created = 0
+  const controller = {
+    async create() { created += 1; return { sessionId: 'sess-plan' } },
+    async prompt() { return { accepted: true } },
+  }
+  const shell = makeShell()
+  const { ctx, registered } = makeCtx({
+    shell, sessions: makeSessions(), sessionController: controller,
+    tools: { getAll() { return [{ name: 'memoir_read', description: 'read memory' }] } },
+  })
+  apply(ctx, {})
+  const { body } = await post(registered[0], 'rsi-prep', {
+    sessionId: 's1', action: 'design-session', payload: { instruction: '改善日志定位' },
+  })
+  assert.equal(body.result.ok, false)
+  assert.equal(body.result.error.code, 'E_MEMORY_GUARD')
+  assert.match(body.result.error.message, /memoir_read/)
+  assert.equal(created, 0)
+})
+
+test('提案提 PR 会新建会话并绑定待处理任务', async () => {
+  const calls = []
+  const controller = {
+    async create(request) { calls.push({ type: 'create', request }); return { sessionId: 'sess-pr' } },
+    async prompt(request) { calls.push({ type: 'prompt', request }); return { accepted: true } },
+  }
+  const shell = makeShell((spec) => {
+    const command = String(spec.command)
+    if (command.includes('rsi_prep.py proposal-pr-task')) {
+      return ok(JSON.stringify({
+        ok: true, alreadySubmitted: false, pendingKey: 'a'.repeat(24),
+        instruction: '为所选提案验证并创建 PR',
+      }))
+    }
+    if (command.includes('rsi_prep.py proposal-pr-bind')) {
+      return ok(JSON.stringify({ ok: true }))
+    }
+    return undefined
+  })
+  const { ctx, registered } = makeCtx({
+    shell, sessions: makeSessions(), sessionController: controller,
+  })
+  apply(ctx, {})
+  const { body } = await post(registered[0], 'rsi-prep', {
+    sessionId: 's1', action: 'proposal-pr-session',
+    payload: { items: [{ proposalEventId: 'E-p' }] },
+  })
+  assert.equal(body.result.ok, true)
+  assert.equal(body.result.value.sessionId, 'sess-pr')
+  assert.equal(calls[0].type, 'create')
+  assert.equal(calls[1].type, 'prompt')
+  assert.match(calls[1].request.content[0].text, /为所选提案验证并创建 PR/)
+  assert.ok(shell.calls.some((call) => String(call.command).includes('proposal-pr-bind')))
 })
 
 test('rsi-prep run-session 创建会话并提交指令', async () => {

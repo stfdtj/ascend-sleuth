@@ -68,7 +68,8 @@ class BaselineLoop:
             return {"kind": "stop", "reason": "baseline_control"}
         if not self.budget.can_spend("target_runs"):
             return {"kind": "stop", "reason": "budget"}
-        action = {"kind": "evaluate", "candidate_id": "seed", "sample_id": missing[0]}
+        action = {"kind": "evaluate", "candidate_id": self.snapshot.id,
+                  "sample_id": missing[0]}
         if self.snapshot.files:
             action["files"] = dict(self.snapshot.files)
             action["file_paths"] = sorted(self.snapshot.files)

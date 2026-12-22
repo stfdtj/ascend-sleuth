@@ -32,7 +32,8 @@ class EnvironmentTest(unittest.TestCase):
         session = SimpleNamespace(prep={"bundle": "/tmp/base/workspace/prep/run"}, evaluation_boundary={"id": "test"})
         with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
             store.return_value.require.return_value = sample
-            invoke.side_effect = [{"output": "diagnosis", "score": 1, "steps": 4, "tokens": 10},
+            invoke.side_effect = [{"output": "diagnosis", "score": 1, "steps": 4, "tokens": 10,
+                                   "memory_disabled": True, "memory_used": False},
                                   {"score": 0, "feedback": "sensitive"}]
             result = executor.dispatch(session, {"eval": True, "action": {"sample_id":"s1",
                 "kind":"evaluate", "skill":"instructions"}}, "target", ["target"], ["judge"], Path("tools"), 5)
@@ -48,7 +49,8 @@ class EnvironmentTest(unittest.TestCase):
         session = SimpleNamespace(prep={"bundle": "/tmp/base/workspace/prep/run"}, evaluation_boundary={"id":"test"})
         with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
             store.return_value.require.return_value = SimpleNamespace(input={}, expected={})
-            invoke.return_value = {"output":"answer", "memory_used":True}
+            invoke.return_value = {"output": "answer", "memory_disabled": True,
+                                   "memory_used": True}
             with self.assertRaisesRegex(ValueError, "Memory"):
                 executor.dispatch(session, {"action":{"sample_id":"s1", "kind":"evaluate"}},
                                   "target", ["target"], ["judge"], Path("tools"), 5)
@@ -64,7 +66,8 @@ class EnvironmentTest(unittest.TestCase):
         pending = {"action": {"kind": "evaluate", "sample_id": "s1"}}
         event = {"request_id": "abc", "input_tokens": 19, "output_tokens": 2}
         answer = {"output": "ok", "events": [event], "tokens": 1, "steps": 99,
-                  "diagnosis_steps": ["read", "route"], "usage": {"elapsed_ms": 30000}}
+                  "diagnosis_steps": ["read", "route"], "usage": {"elapsed_ms": 30000},
+                  "memory_disabled": True, "memory_used": False}
         with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
             store.return_value.require.return_value = SimpleNamespace(input={}, expected={})
             invoke.side_effect = [answer, {"score": 1}, answer]
@@ -80,6 +83,33 @@ class EnvironmentTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 executor.meter(events)
 
+    def test_memory_receipt_fields_must_be_explicit_and_consistent(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from evolve import isolated_executor as executor
+        session = SimpleNamespace(prep={"bundle": "/tmp/base/workspace/prep/run"},
+                                  evaluation_boundary={"id": "test"})
+        sample = SimpleNamespace(input={"title": "symptom"}, expected={"answer": "hidden"})
+        pending = {"eval": True, "action": {"sample_id": "s1", "kind": "evaluate",
+                                            "skill": "instructions"}}
+        cases = [
+            {"output": "ok"},
+            {"output": "ok", "memory_disabled": True},
+            {"output": "ok", "memory_disabled": True, "memory_used": None},
+            {"output": "ok", "memory_disabled": True, "memory_used": 0},
+            {"output": "ok", "memory_disabled": "true", "memory_used": False},
+            {"output": "ok", "memory_disabled": False, "memory_used": False},
+            {"output": "ok", "memory_disabled": True, "memory_used": True},
+        ]
+        for reply in cases:
+            with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
+                store.return_value.require.return_value = sample
+                invoke.return_value = reply
+                with self.assertRaisesRegex(ValueError, "Memory"):
+                    executor.dispatch(session, pending, "target", ["t"], ["j"],
+                                      Path("tools"), 5)
+                self.assertEqual(invoke.call_count, 1, reply)
+
     def test_memory_assets_are_rejected(self):
         from evolve.isolated_executor import identity
         with tempfile.TemporaryDirectory() as temp:
@@ -93,8 +123,26 @@ class EnvironmentTest(unittest.TestCase):
         from unittest.mock import patch
         from evolve import isolated_executor as executor
         with patch.object(executor.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(ValueError, "bubblewrap"):
+            with self.assertRaisesRegex(ValueError, "Windows Sandbox|bubblewrap"):
                 executor.invoke(Path("tools"), "target", ["runner"], {}, 5)
+
+    def test_backend_priority_prefers_platform_sandbox(self):
+        from unittest.mock import patch
+        from evolve import isolated_executor as executor
+        with patch.object(executor.sys, "platform", "win32"), \
+                patch.object(executor.shutil, "which", side_effect=lambda name:
+                             "C:/WindowsSandbox.exe" if "WindowsSandbox" in name else None):
+            backend, detail = executor.detect_backend()
+            self.assertEqual(backend, "windows-sandbox")
+        with patch.object(executor.sys, "platform", "linux"), \
+                patch.object(executor.shutil, "which", side_effect=lambda name:
+                             "/usr/bin/bwrap" if name == "bwrap" else None):
+            self.assertEqual(executor.detect_backend()[0], "bubblewrap")
+        with patch.object(executor.sys, "platform", "linux"), \
+                patch.object(executor.shutil, "which", return_value=None):
+            backend, detail = executor.detect_backend()
+            self.assertIsNone(backend)
+            self.assertIn("bubblewrap", detail)
 
     def test_executor_identity_tracks_files_and_arguments(self):
         from evolve.isolated_executor import identity

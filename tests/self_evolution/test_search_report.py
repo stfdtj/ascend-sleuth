@@ -87,6 +87,25 @@ class SearchReportTest(unittest.TestCase):
         self.assertIn("得分提高 1 个样本，下降 0 个样本", text)
         self.assertIn("独立验证结果需核对关联记录", text)
 
+    def test_saves_recompute_readings_config_version_and_missing_metrics(self):
+        result = self._result()
+        result["optimization"] = {"tokens": True, "steps": True}
+        result["arms"][0]["optimization_rounds"] = [{
+            "candidate": "c1", "number": 1, "accepted": True,
+            "policy": {"tokens": True, "steps": True},
+            "change": "减少检索", "reason": "达标",
+            "incremental": {"tokens": 20}, "gain": 8,
+        }]
+        facts = summarize(result, self._rows, "复算", "E")
+        self.assertEqual(facts["formulaVersion"], "weighted-gain-v1")
+        self.assertTrue(facts["configVersion"])
+        recompute = facts["arms"][0]["rounds"][0]["recompute"]
+        self.assertEqual(recompute["missingMetrics"], ["steps"])
+        self.assertEqual(recompute["formula"], "缺少可比指标")
+        text = render(facts)
+        self.assertIn("缺少复算所需指标：steps，不填零", text)
+        self.assertIn("配置版本", text)
+
 
 if __name__ == "__main__":
     unittest.main()

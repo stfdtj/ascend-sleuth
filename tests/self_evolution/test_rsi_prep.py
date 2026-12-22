@@ -94,12 +94,30 @@ class PrepTest(unittest.TestCase):
 
     def test_material_matches_are_scoped_to_one_request(self):
         request = {"requestId": "a" * 32}
+        prep.action_material_request(self.root, self.base,
+                                     dict(request, materials="trace\nlogs/run.log"))
         rows = [{"id": "S-1", "source": "trace", "reason": "匹配现象"}]
-        prep.material_matches(self.root, self.base, dict(request, matches=rows))
-        self.assertEqual(prep.material_matches(self.root, self.base, request)["matches"], rows)
-        self.assertFalse(prep.material_matches(self.root, self.base, {"requestId": "b"*32})["ready"])
+        written = prep.material_matches(self.root, self.base, dict(request, matches=rows))
+        self.assertEqual(written["matches"][0]["basis"], "来源与本次请求材料一致")
+        saved = prep.material_matches(self.root, self.base, request)["matches"]
+        self.assertEqual(saved[0]["id"], "S-1")
+        self.assertEqual(saved[0]["basis"], "来源与本次请求材料一致")
+        with self.assertRaisesRegex(prep.PrepError, "找不到本次材料请求"):
+            prep.material_matches(self.root, self.base, {"requestId": "b"*32})
         with self.assertRaises(prep.PrepError):
             prep.material_matches(self.root, self.base, dict(request, matches=[dict(rows[0], id="unknown")]))
+        with self.assertRaisesRegex(prep.PrepError, "不属于本次请求材料"):
+            prep.material_matches(self.root, self.base, dict(request, matches=[
+                dict(rows[0], source="forged-source")]))
+        with self.assertRaisesRegex(prep.PrepError, "找不到本次材料请求"):
+            prep.material_matches(self.root, self.base, {
+                "requestId": "c" * 32, "matches": rows})
+        # 跨请求：另一个请求登记过的材料来源不能回填到本请求。
+        other = {"requestId": "d" * 32}
+        prep.action_material_request(self.root, self.base, dict(other, materials="other-trace"))
+        with self.assertRaisesRegex(prep.PrepError, "不属于本次请求材料"):
+            prep.material_matches(self.root, self.base, dict(request, matches=[
+                dict(rows[0], source="other-trace")]))
 
     def test_bootstrap_lists_native_surfaces(self):
         data = prep.action_bootstrap(self.root, self.base)
@@ -116,6 +134,52 @@ class PrepTest(unittest.TestCase):
                       [item["id"] for item in data["regions"]])
         self.assertEqual([item["id"] for item in data["samples"]], ["S-1"])
         self.assertEqual(data["defaults"]["target"], "skill")
+
+    def test_bootstrap_dedupes_sample_ids_and_reports_exclusion_reasons(self):
+        runtime = self.base / "samples"
+        runtime.mkdir(parents=True, exist_ok=True)
+        runtime.joinpath("S-1.yaml").write_text(
+            SAMPLE.replace("purpose: regression", "purpose: evaluation"), encoding="utf-8")
+        runtime.joinpath("S-2.yaml").write_text(
+            SAMPLE.replace("id: S-1", "id: S-2"), encoding="utf-8")
+        data = prep.action_bootstrap(self.root, self.base)
+        self.assertEqual(data["sampleSummary"]["records"], 3)
+        self.assertEqual(data["sampleSummary"]["loaded"], 2)
+        self.assertEqual(data["sampleSummary"]["duplicateIds"], ["S-1"])
+        self.assertEqual([row["id"] for row in data["samples"]], ["S-1", "S-2"])
+        self.assertEqual(data["samples"][0]["sourceKind"], "runtime")
+        self.assertIn("runtime", data["samples"][0]["duplicateSources"])
+        self.assertIn("regression", data["samples"][1]["excludeReason"])
+        self.assertEqual(data["sampleSummary"]["selectable"], 1)
+
+    def test_plan_preview_does_not_write_bundle_and_saves_algorithm_reason(self):
+        draft = self.draft(
+            optimization={"tokens": True, "maxRounds": 2},
+            samples={"eval": ["S-1"]}, evalRole="eval",
+            plan={"algorithm": "gepa", "reason": "仅有探索样本，用兼容 GEPA 探索",
+                  "sampleSplit": {"eval": ["S-1"]}})
+        preview = prep.action_generate(self.root, self.base,
+                                       {"draft": draft, "dryRun": True})
+        self.assertTrue(preview["ok"], preview)
+        self.assertTrue(preview["preview"])
+        self.assertEqual(preview["plan"]["algorithm"], "gepa")
+        self.assertIn("GEPA", preview["plan"]["reason"])
+        self.assertEqual(preview["plan"]["validation"]["method"], "none")
+        self.assertIn("未独立验证", preview["plan"]["validation"]["note"])
+        self.assertFalse((self.base / "workspace" / "prep").exists())
+        mismatch = prep.action_generate(self.root, self.base, {
+            "draft": dict(draft, plan={"algorithm": "reapo", "reason": "x"})
+        })
+        self.assertFalse(mismatch["ok"])
+        self.assertIn("方案算法", "；".join(mismatch["errors"]))
+
+    def test_reapo_requires_independent_validation_samples(self):
+        result = prep.action_generate(self.root, self.base, {"draft": self.draft(
+            loop="reapo", recipe="", samples={"train": ["S-1"]}, evalRole="train",
+            optimization={"tokens": True},
+        )})
+        self.assertFalse(result["ok"])
+        self.assertIn("ReAPO 需要独立验证样本", "；".join(result["errors"]))
 
     def test_mount_returns_first_screen_data_in_one_call(self):
         data = prep.action_mount(self.root, self.base, {})
@@ -346,6 +410,11 @@ class PrepTest(unittest.TestCase):
             "scopeRegions": ["diagnose.routing_hints"], "loop": "gepa",
             "optimization": settings, "samples": {"eval": ["S-1"]}}})
         self.assertTrue(started.get("ok"), started)
+        manifest = json.loads((self.root / started["dir"] / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(manifest["plan"]["algorithm"], "gepa")
+        self.assertTrue(manifest["plan"]["reason"])
+        self.assertEqual(manifest["plan"]["validation"]["method"], "none")
         state = Path(started["state"])
         command = run_cli("experiment", "arms", "next", "--state", str(state))
         self.assertEqual(command.returncode, 0, command.stderr)
@@ -406,6 +475,7 @@ class PrepTest(unittest.TestCase):
                 self.assertEqual(set(payload), {"input", "candidate"})
                 calls.append(payload["candidate"])
                 return {"output": "ok", "diagnosis_steps": ["read"],
+                        "memory_disabled": True, "memory_used": False,
                         "events": [{"request_id": str(len(calls)), "output_tokens": 5,
                                     "input_tokens": 60 if "updated" in str(calls[-1]) else 95}]}
             args = Namespace(state=pair["state"], isolated_executor_dir=folder,
@@ -582,27 +652,49 @@ class PrepTest(unittest.TestCase):
         with self.assertRaisesRegex(prep.PrepError, "未知的实验目标"):
             prep._draft_policy(self.root, self.draft(goalPreset="unknown"))
 
-    def test_sample_answers_are_visible_except_protected_purposes(self):
+    def test_sample_answers_require_scoring_role_and_output_lock(self):
         sample = self.root / "eval" / "samples" / "S-1.yaml"
-        for purpose in ("regression", "test", "holdout"):
-            sample.write_text(SAMPLE.replace("purpose: regression", "purpose: " + purpose), encoding="utf-8")
-            data = prep.action_read(self.root, self.base, {"kind": "sample", "id": "S-1"})["sample"]
-            self.assertTrue(data["path"])
-            self.assertEqual(data["version"], "未记录")
-            if purpose == "regression":
-                self.assertTrue(data["contentDigest"])
-                self.assertEqual(data["contentDigest"], data["currentDigest"])
-                self.assertEqual(data["fileSha256"],
-                                 hashlib.sha256(sample.read_bytes()).hexdigest())
-                self.assertIn("resolution", data["expected"])
-            else:
-                self.assertIsNone(data["expected"])
-                self.assertIsNone(data["rubric"])
-                self.assertIsNone(data["hasGroundTruth"])
+        marker = "ANSWER-MARKER-936"
+        text = SAMPLE.replace("purpose: regression", "purpose: evaluation").replace(
+            "resolution: 修复路由", "resolution: 修复路由 " + marker)
+        for purpose in ("evaluation", "test", "holdout"):
+            sample.write_text(text.replace("purpose: evaluation", "purpose: " + purpose),
+                              encoding="utf-8")
+            for role in (None, "viewer", "designer", "diagnostician", "optimizer"):
+                payload = {"kind": "sample", "id": "S-1"}
+                if role:
+                    payload["role"] = role
+                data = prep.action_read(self.root, self.base, payload)["sample"]
+                self.assertTrue(data["path"])
+                self.assertEqual(data["version"], "未记录")
+                self.assertNotIn("expected", data)
+                self.assertNotIn("rubric", data)
+                self.assertNotIn("expectedKeys", data)
+                self.assertNotIn(marker, json.dumps(data, ensure_ascii=False))
                 self.assertIsNone(data["contentDigest"])
-                self.assertIsNone(data["currentDigest"])
                 self.assertIsNone(data["fileSha256"])
                 self.assertIn("受保护", data["digestAccess"])
+            with self.assertRaisesRegex(prep.PrepError, "输出锁定"):
+                prep.action_read(self.root, self.base,
+                                 {"kind": "sample", "id": "S-1", "role": "scorer"})
+            with self.assertRaisesRegex(prep.PrepError, "输出锁定"):
+                prep.action_read(self.root, self.base, {
+                    "kind": "sample", "id": "S-1", "role": "scorer",
+                    "outputLocked": True, "outputSha256": "bad",
+                })
+            readable = prep.action_read(self.root, self.base, {
+                "kind": "sample", "id": "S-1", "role": "scorer",
+                "outputLocked": True, "outputSha256": "a" * 64,
+            })["sample"]
+            self.assertIn("resolution", readable["expected"])
+            self.assertIn(marker, readable["expected"]["resolution"])
+            self.assertTrue(readable["contentDigest"])
+            self.assertEqual(readable["contentDigest"], readable["currentDigest"])
+            self.assertEqual(readable["fileSha256"],
+                             hashlib.sha256(sample.read_bytes()).hexdigest())
+        with self.assertRaisesRegex(prep.PrepError, "未知的样本读取角色"):
+            prep.action_read(self.root, self.base,
+                             {"kind": "sample", "id": "S-1", "role": "someone"})
 
     def test_judge_preview_checks_location_scope_size_and_digest(self):
         judge = self.root / "judge.json"
@@ -896,7 +988,7 @@ class PrepTest(unittest.TestCase):
 
         def scorer(action):
             if action["kind"] == "evaluate":
-                return {"score": 0.2, "feedback": "", "memory_disabled": True}
+                return {"score": 0.2, "feedback": "", "memory_disabled": True, "memory_used": False}
             if action["kind"] == "reflect":
                 return {"text": "better routing text"}
             if action["kind"] == "merge":
@@ -907,7 +999,10 @@ class PrepTest(unittest.TestCase):
             pending = session.next_action()
             if pending.get("kind") == "stop":
                 break
-            session.apply(pending, scorer(pending["action"]))
+            reply = scorer(pending["action"])
+            if pending.get("eval") and pending["action"].get("kind") == "evaluate":
+                reply = dict(reply, candidate=dict(pending.get("candidate") or {}))
+            session.apply(pending, reply)
         state.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=2),
                          encoding="utf-8")
         result = run_cli("experiment", "arms", "result", "--state", str(state),
@@ -946,8 +1041,8 @@ class PrepTest(unittest.TestCase):
             if pending.get("kind") == "stop":
                 break
             action = pending["action"]
-            result = ({"score": 0.2, "feedback": "", "memory_disabled": True} if action["kind"] == "evaluate"
-                      else {"text": "更好的路由提示"})
+            result = ({"score": 0.2, "feedback": "", "memory_disabled": True, "memory_used": False}
+                      if action["kind"] == "evaluate" else {"text": "更好的路由提示"})
             session.apply(pending, result)
         self.assertTrue(session.next_action().get("action"))
         state.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=2),
@@ -1361,6 +1456,26 @@ class ValidationPrepTest(PrepTest):
             self.assertEqual(prep.action_candidate_proposal(self.root, self.base, {}), error)
             task.assert_not_called()
 
+    def test_candidate_proposal_skips_initial_version_and_duplicate_end_event(self):
+        seed = {"ok": True, "candidateId": "seed", "target": "skill",
+                "component": "diagnose.routing_hints",
+                "source": {"experiment_id": "exp", "run_id": "run", "candidate_id": "seed"}}
+        with mock.patch.object(prep, "action_candidate_read", return_value=seed), \
+                mock.patch.object(prep, "action_proposal_task") as task:
+            result = prep.action_candidate_proposal(self.root, self.base, {})
+            self.assertFalse(result["ok"])
+            self.assertIn("没有可提案的变更", result["errors"][0])
+            task.assert_not_called()
+        candidate = dict(seed, candidateId="c1",
+                         source={"experiment_id": "exp", "run_id": "run", "candidate_id": "c1"})
+        with mock.patch.object(prep, "action_candidate_read", return_value=candidate), \
+                mock.patch.object(prep, "_candidate_proposals",
+                                  return_value=[{"id": "P-1", "summary": "已有"}]):
+            duplicate = prep.action_candidate_proposal(self.root, self.base, {})
+            self.assertTrue(duplicate["ok"])
+            self.assertTrue(duplicate["alreadyGenerated"])
+            self.assertEqual(duplicate["proposalId"], "P-1")
+
     def test_default_candidate_names_distinguish_search_sources(self):
         names = []
         for experiment in ("exp-A", "exp-B", "exp-A"):
@@ -1660,6 +1775,27 @@ class WorkbenchProposalTest(PrepTest):
             "component": "diagnose.routing_hints",
         })
         self.assertFalse(mismatch["ok"])
+
+    def test_proposal_pr_task_is_scoped_and_reuses_pending_session(self):
+        first = self._task()
+        self._write_draft(first, "路由提示按现象分组")
+        imported = prep.action_proposal_import(self.root, self.base,
+                                               {"taskId": first["taskId"]})
+        self.assertTrue(imported["ok"], imported)
+        items = [{"proposalEventId": imported["eventId"]}]
+        task = prep.action_proposal_pr_task(self.root, self.base, {"items": items})
+        self.assertTrue(task["ok"], task)
+        self.assertFalse(task["alreadySubmitted"])
+        self.assertIn("proposal-pr-", task["instruction"])
+        self.assertTrue((self.base / "workspace" / "proposal-pr-sessions").is_dir())
+        bound = prep.action_proposal_pr_bind(self.root, self.base, {
+            "pendingKey": task["pendingKey"], "agentSessionId": "session-1"})
+        self.assertTrue(bound["ok"], bound)
+        repeated = prep.action_proposal_pr_task(self.root, self.base, {"items": items})
+        self.assertEqual(repeated["existingSessionId"], "session-1")
+        self.assertTrue(repeated["sessionBound"])
+        self.assertRaises(prep.PrepError, prep.action_proposal_pr_task, self.root,
+                          self.base, {"items": [{"proposalEventId": "missing"}]})
 
     def test_derive_without_requirements_reads_parent_snapshot(self):
         first = self._task()

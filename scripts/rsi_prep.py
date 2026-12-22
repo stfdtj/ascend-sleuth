@@ -94,7 +94,9 @@ SEED_FILES_LIMIT = 100
 SEED_FILES_BYTES_LIMIT = 512 * 1024
 CONFIG_KINDS = ("global", "recipe")
 # 非原生提案策略：只生成独立命令与任务卡，不生成 ExperimentSpec。
-MEMORY_RULE = "禁止读取 Memory 插件、记忆文件、历史对话或缓存答案。每次诊断使用未继承历史的新会话，关闭 Memory 自动注入和检索工具。无法确认时停止并报告，不得提交得分。使用 --result-file 时在评估回执中写入 memory_disabled=true，使用 --score 时附加 --memory-disabled。"
+MEMORY_RULE = "禁止读取 Memory 插件、记忆文件、历史对话或缓存答案。每次诊断使用未继承历史的新会话，关闭 Memory 自动注入和检索工具。无法确认时停止并报告，不得提交得分。使用 --result-file 时在评估回执中显式写入 memory_disabled=true 和 memory_used=false，使用 --score 时附加 --memory-disabled。"
+SAMPLE_READ_ROLES = {"viewer", "designer", "diagnostician", "optimizer", "scorer"}
+SAMPLE_ANSWER_ROLES = {"scorer"}
 
 PROPOSAL_POLICIES = {
     "alphaevolve": {
@@ -265,6 +267,17 @@ def _sample_row(root: Path, store: SampleStore, sample: Any) -> Dict[str, Any]:
     }
 
 
+def _sample_exclusion(sample: Any) -> str:
+    """样本在可选列表中被排除的原因；只报告，不改变样本状态或用途。"""
+    if sample.status != "active":
+        return f"状态为 {sample.status}，不是 active"
+    if sample.purpose in ("test", "holdout"):
+        return f"用途为 {sample.purpose}，不进入探索选样"
+    if sample.purpose == "regression":
+        return "用途为 regression，固定角色不接受"
+    return ""
+
+
 def _default_global_config() -> Dict[str, Any]:
     """内置默认值：配置表单里标「默认」用，不写回文件。"""
     defaults = copy.deepcopy(SC.DEFAULTS)
@@ -304,10 +317,34 @@ def action_bootstrap(root: Path, base: Path) -> Dict[str, Any]:
         for region in REGIONS.values()
     ]
     samples: List[Dict[str, Any]] = []
+    sample_summary: Dict[str, Any] = {
+        "records": 0, "loaded": 0, "duplicateIds": [],
+        "bySource": {}, "selectable": 0, "excluded": {},
+    }
     try:
         store = SampleStore(base=base)
-        for sample in store.read_all():
-            samples.append(_sample_row(root, store, sample))
+        rows = store.read_all(strict=False)
+        sample_summary["records"] = len(rows)
+        seen: Dict[str, Dict[str, Any]] = {}
+        for sample in rows:
+            row = _sample_row(root, store, sample)
+            source = row.get("sourceKind") or "unknown"
+            sample_summary["bySource"][source] = sample_summary["bySource"].get(source, 0) + 1
+            if sample.id in seen:
+                kept = seen[sample.id]
+                kept.setdefault("duplicateSources", []).append(source)
+                if sample.id not in sample_summary["duplicateIds"]:
+                    sample_summary["duplicateIds"].append(sample.id)
+                continue
+            exclusion = _sample_exclusion(sample)
+            row["excludeReason"] = exclusion
+            if exclusion:
+                sample_summary["excluded"][exclusion] = sample_summary["excluded"].get(exclusion, 0) + 1
+            else:
+                sample_summary["selectable"] += 1
+            seen[sample.id] = row
+            samples.append(row)
+        sample_summary["loaded"] = len(samples)
     except (StoreError, OSError) as exc:
         warnings.append(f"样本库读不出：{exc}")
 
@@ -351,6 +388,7 @@ def action_bootstrap(root: Path, base: Path) -> Dict[str, Any]:
         },
         "policy": _policy_summary(policy),
         "sampleSources": _sample_sources(root, base),
+        "sampleSummary": sample_summary,
         "samples": samples,
         "warnings": warnings,
     }
@@ -460,24 +498,29 @@ def action_read(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, An
             sample = store.require(str(payload.get("id") or ""))
         except StoreError as exc:
             raise PrepError("E_NOT_FOUND", str(exc)) from exc
-        data = sample.to_dict()
-        expected = data.get("expected") or {}
-        visible = sample.purpose not in ("test", "holdout")
+        role = str(payload.get("role") or "viewer").strip().lower()
+        if role not in SAMPLE_READ_ROLES:
+            raise PrepError("E_ARGS", "未知的样本读取角色：" + role)
+        # 样本答案只对评分角色开放，且必须先锁定输出。界面、设计者、搜索者
+        # 和诊断执行者都拿不到 expected、rubric 及其内容。
+        visible = role in SAMPLE_ANSWER_ROLES
+        if visible:
+            output_sha = str(payload.get("outputSha256") or "").strip()
+            if payload.get("outputLocked") is not True or not re.fullmatch(r"[0-9a-f]{64}", output_sha):
+                raise PrepError("E_ANSWER_LOCK", "评分器只有在输出锁定并提交输出摘要后才能读取答案")
+        expected = sample.expected if isinstance(sample.expected, dict) else {}
+        rubric = sample.rubric if isinstance(sample.rubric, dict) else {}
         local_path = store.path_for(sample.id)
         core_path = store.core_path_for(sample.id)
         source_path = (local_path if local_path.is_file()
                        else core_path if core_path.is_file() else None)
         content_digest = sample_digest(sample) if visible else None
-        return {"ok": True, "kind": kind, "sample": {
+        row = {
             "id": sample.id, "status": sample.status, "purpose": sample.purpose,
             "objectType": sample.object_type, "origin": sample.origin,
             "source": sample.source,
             "input": {key: clip(value, TEXT_LIMIT)
                       for key, value in (sample.input or {}).items()},
-            "expectedKeys": sorted(expected) if visible and isinstance(expected, dict) else [],
-            "hasGroundTruth": bool(str(expected.get("resolution") or "").strip()) if visible else None,
-            "rubric": (sample.rubric or {}) if visible else None,
-            "rubricKeys": sorted(sample.rubric or {}) if visible and isinstance(sample.rubric, dict) else [],
             "nonDiagnostic": bool(sample.non_diagnostic),
             "path": _sample_row(root, store, sample).get("path", ""),
             "version": "未记录",
@@ -489,11 +532,19 @@ def action_read(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, An
                            if visible and source_path is not None else None),
             "fileDigestKind": "file-bytes",
             "digestAccess": "可查看" if visible else "受保护，不提供当前摘要",
-            "expected": {key: clip(value, TEXT_LIMIT) if isinstance(value, str) else value
-                         for key, value in expected.items()}
-            if visible else None,
             "answerAccess": "受保护，搜索不可见" if not visible else "可查看",
-        }}
+            "readRole": role,
+        }
+        if visible:
+            row.update({
+                "expectedKeys": sorted(expected),
+                "hasGroundTruth": bool(str(expected.get("resolution") or "").strip()),
+                "rubric": rubric,
+                "rubricKeys": sorted(rubric),
+                "expected": {key: clip(value, TEXT_LIMIT) if isinstance(value, str) else value
+                             for key, value in expected.items()},
+            })
+        return {"ok": True, "kind": kind, "sample": row}
     raise PrepError("E_ARGS", f"未知的读取类型 {kind!r}")
 
 
@@ -1219,6 +1270,79 @@ def _default_experiment_id(target: str, component: str, loop_id: str) -> str:
     return _safe_id("{}-{}-{}".format(target or "experiment", tail, loop_id or "search"), {})
 
 
+def _experiment_plan(draft: Dict[str, Any], *, target: str, component: str,
+                     scope_regions: List[Any], selection: Dict[str, List[str]],
+                     effective: Dict[str, Any], optimization: Dict[str, Any],
+                     eval_role: str, loop_id: str, base_rev: str,
+                     seed_files: Dict[str, str], seed_text: str) -> Dict[str, Any]:
+    """自动生成可保存的方案：算法及理由、范围、样本划分、预算、停止条件与验证方式。"""
+    supplied = draft.get("plan") if isinstance(draft.get("plan"), dict) else {}
+    explore_roles = [role for role in selection if role != eval_role]
+    validation_ids = list(selection.get(eval_role) or []) if explore_roles else []
+    independent = bool(validation_ids) and bool(explore_roles) and not any(
+        set(validation_ids) & set(selection.get(role) or []) for role in explore_roles)
+    reason = (str(supplied.get("reason") or supplied.get("algorithmReason") or "").strip()
+              or str(draft.get("algorithmReason") or "").strip())
+    if not reason:
+        if loop_id == "reapo":
+            reason = "单文本修改且提供独立验证样本，选择 ReAPO"
+        elif loop_id == "gepa" and not independent:
+            reason = "仅有探索样本，选择兼容的 GEPA 探索并标记未独立验证"
+        elif loop_id == "gepa":
+            reason = "使用 GEPA 在探索样本上迭代，并用独立样本验证"
+        else:
+            reason = "按目标、修改对象、样本用途与预算选择 " + (loop_id or "未选择")
+    budget = {"loop": dict(effective.get("budget") or {}),
+              "optimization": dict(optimization or {})}
+    stops: List[str] = []
+    if optimization:
+        stops.extend([
+            "达到 maxRounds 上限",
+            "连续 noGainRounds 轮无有效收益",
+        ])
+        if optimization.get("targetGain"):
+            stops.append("累计收益达到 targetGain")
+        if optimization.get("searchTokens"):
+            stops.append("探索 Token 用尽")
+        stops.append("预留的独立验证预算用尽")
+    stops.extend(["算法预算或轮次用尽", "算法自身终止条件", "用户暂停或停止"])
+    plan = {
+        "schema": "rsi-plan-v1",
+        "algorithm": loop_id,
+        "reason": reason,
+        "target": target,
+        "component": component,
+        "scopeRegions": [item.id for item in scope_regions],
+        "sampleSplit": {role: list(ids) for role, ids in selection.items()},
+        "baseline": {
+            "kind": "fixed-initial-version",
+            "baseRev": base_rev,
+            "digest": content_digest(seed_files, seed_text),
+            "files": sorted(seed_files),
+            "note": "自动固定原版起点；候选与上一轮最佳版本分别记录",
+        },
+        "budget": budget,
+        "stopConditions": stops,
+        "validation": {
+            "method": "independent-paired" if independent else "none",
+            "samples": validation_ids if independent else [],
+            "note": ("独立样本与原版配对复测" if independent
+                     else "未独立验证：仅探索样本，结果不能据此直接采纳"),
+        },
+        "autoBaseline": True,
+    }
+    if supplied:
+        if supplied.get("algorithm") and str(supplied["algorithm"]) != loop_id:
+            raise PrepError("E_PLAN", "实验方案算法与实际配置不一致")
+        if supplied.get("scopeRegions") is not None:
+            chosen = [str(item) for item in supplied.get("scopeRegions") or []]
+            if chosen and sorted(chosen) != sorted(plan["scopeRegions"]):
+                raise PrepError("E_PLAN", "实验方案修改范围与实际范围不一致")
+        if supplied.get("sampleSplit") is not None and supplied.get("sampleSplit") != plan["sampleSplit"]:
+            raise PrepError("E_PLAN", "实验方案样本划分与实际一致")
+    return plan
+
+
 def _eval_role(selection: Dict[str, List[str]], requested: str) -> str:
     """原生只接受 dev/eval；没有就留空，由调用方报可照做的错误。"""
     if requested:
@@ -1488,7 +1612,8 @@ def action_design_start(root: Path, base: Path, payload: Dict[str, Any]) -> Dict
     if not isinstance(draft, dict) or not str(draft.get("goal") or "").strip():
         raise PrepError("E_GOAL", "请在 draft.goal 填写优化目标")
     allowed = {"goal", "goalPreset", "target", "component", "scopeRegions", "loop",
-               "recipe", "evalRole", "samples", "userRules", "scopeInclude", "scopeExclude", "optimization"}
+               "recipe", "evalRole", "samples", "userRules", "scopeInclude", "scopeExclude",
+               "optimization", "plan", "algorithmReason"}
     extra = set(draft) - allowed
     if extra:
         raise PrepError("E_DESIGN_FIELDS", "自主优化不接受这些配置：" + "、".join(sorted(extra)))
@@ -1821,12 +1946,28 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         "samples": selection,
         "arms": arms,
     }
+    optimization = draft.get("optimization") if isinstance(draft.get("optimization"), dict) else {}
+    try:
+        plan = _experiment_plan(
+            draft, target=target_id, component=component,
+            scope_regions=scope_regions, selection=selection, effective=effective,
+            optimization=optimization, eval_role=eval_role, loop_id=loop_id,
+            base_rev=base_rev, seed_files=seed_files, seed_text=seed_text)
+    except PrepError as exc:
+        plan = {}
+        errors.append(str(exc))
+    if loop_id == "reapo" and plan and plan.get("validation", {}).get("method") != "independent-paired":
+        errors.append("ReAPO 需要独立验证样本；仅有探索样本请选择 GEPA")
     try:
         ExperimentSpec.from_dict(spec).validate()
     except Exception as exc:
         errors.append(f"ExperimentSpec 校验失败：{exc}")
     if errors:
-        return {"ok": False, "errors": errors, "warnings": warnings}
+        return {"ok": False, "errors": errors, "warnings": warnings,
+                "missing": list(errors), "plan": plan}
+    if payload.get("dryRun"):
+        return {"ok": True, "preview": True, "plan": plan, "spec": spec,
+                "effective": effective, "warnings": warnings}
 
     prep_id = spec["id"]
     bundle = base / "workspace" / "prep" / prep_id
@@ -1853,6 +1994,7 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
                 "files": existing_manifest.get("files") or {},
                 "spec": existing_spec, "commands": commands,
                 "materials": {}, "protocol": {},
+                "plan": existing_manifest.get("plan") or {},
                 "warnings": ["同内容的执行包已经存在，已接回已保存结果；没有重复写入。"],
                 "task": read_text(task_path) if task_path.is_file() else "",
                 "manifest": existing_manifest, "reused": True,
@@ -1917,6 +2059,7 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         "kind": "experiment",
         "environment": environment,
         "optimization": optimization,
+        "plan": plan,
         "traceName": trace_name,
         "traceId": prep_id,
         "createdAt": created,
@@ -1971,6 +2114,7 @@ def action_generate(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str
         "commands": commands,
         "materials": materials["summary"],
         "protocol": protocol["counts"],
+        "plan": plan,
         "warnings": warnings,
         "task": task,
         "manifest": manifest,
@@ -2071,11 +2215,13 @@ def _task_markdown(draft: Dict[str, Any], spec: Dict[str, Any],
         return "\n".join([
             f"# 自主优化任务 · {spec['id']}", "", goal, "",
             "按 skills/evolve-drive/SKILL.md 的逐轮约定执行。禁止读取 Memory、历史对话和答案。",
-            "已初始化的任务直接恢复。只用受信的 Linux 离线程序，缺少隔离环境就停止。",
+            "实际执行的算法、选择理由、样本划分、原版对照、预算、停止条件与验证方式见 manifest.json 的 plan；不得在运行中擅自改算法或扩大范围。",
+            "已初始化的任务直接恢复。隔离执行 Windows 优先 Windows Sandbox、Linux 优先 bubblewrap；缺少隔离环境就停止并报告原因，不得降级。",
             "每次推进一个动作。状态为 limit 时继续，暂停或待确认时等待，done 时登记结果。",
             "验证阶段会自动派发原版和最终候选的独立复测。禁止手填回执。",
-            "修改时返回 attribution、evidence、hypothesis 和修改说明，诊断时返回 output、events、diagnosis_steps。",
+            "修改时返回 attribution、evidence、hypothesis 和修改说明，诊断时返回 output、events、diagnosis_steps，以及 memory_disabled=true、memory_used=false。",
             "多文件候选返回完整 files。目标程序只能接收当前问题和候选。",
+            "实验结束时根据候选变更和评估证据自动生成提案并写入列表；没有可提案的变更时说明原因，已有提案时复用，不重复生成，不触发提交 PR。",
             "", "实际命令中的参数由执行机提供，三个命令使用 JSON 字符串数组。",
             "", "~~~bash", commands["drive"], "~~~", "", "结束后登记结果", "",
             "~~~bash", commands["result"], "~~~", "", *rules, ""])
@@ -2298,6 +2444,9 @@ def _run_row(checkout: Path, bundle: Path, run: Dict[str, Any], *,
         "startedEpoch": None,
         "stateError": None,
     }
+    manifest = _read_json(bundle / "manifest.json") or {}
+    if isinstance(manifest.get("plan"), dict):
+        row["plan"] = manifest["plan"]
     problem = _run_state_problem(checkout, raw_state)
     if problem:
         row["stateError"] = problem
@@ -4193,6 +4342,14 @@ def action_candidate_proposal(root, base, payload):
         return candidate
     if not candidate.get("source"):
         return {"ok": False, "errors": ["请明确选择已记录的搜索 run 与原始候选，不能只按候选名生成提案"]}
+    if str(candidate.get("candidateId") or "") == "seed":
+        return {"ok": False, "errors": ["该候选是初始版本，没有可提案的变更"]}
+    existing = _candidate_proposals(base, candidate["source"])
+    if existing:
+        return {"ok": True, "alreadyGenerated": True, "existing": existing,
+                "proposalId": existing[0]["id"],
+                "noChange": False,
+                "notice": "同一次实验结束已生成过提案，未重复创建"}
     source_key = sha256_text(json.dumps(candidate["source"], sort_keys=True, ensure_ascii=False))[:12]
     return action_proposal_task(root, base, {
         "name": str(payload.get("name") or "").strip() or "Candidate " + candidate["candidateId"] + " " + source_key,
@@ -5931,6 +6088,12 @@ def material_matches(root, base, payload):
     folder = base / "workspace" / "material-matches"
     if folder.is_symlink() or not folder.resolve().is_relative_to(base.resolve()):
         raise PrepError("E_MATERIAL", "材料目录越界")
+    request_path = folder / (key + ".request.json")
+    if request_path.is_symlink():
+        raise PrepError("E_MATERIAL", "材料请求不能是链接")
+    request = _read_json(request_path)
+    if not isinstance(request, dict) or not isinstance(request.get("materials"), list):
+        raise PrepError("E_MATERIAL", "找不到本次材料请求；请重新发起，旧请求的内容不能回填")
     path = folder / (key + ".json")
     if path.is_symlink():
         raise PrepError("E_MATERIAL", "材料结果不能是链接")
@@ -5939,23 +6102,233 @@ def material_matches(root, base, payload):
     rows = payload["matches"]
     if not isinstance(rows, list) or len(rows) > 200:
         raise PrepError("E_MATERIAL", "样本匹配结果应为列表，最多 200 条")
-    available = {s.id for s in SampleStore(base=base).read_all() if s.status == "active"}
+    store = SampleStore(base=base)
+    available = {s.id: s for s in store.read_all() if s.status == "active"}
+    trace_refs = []
+    try:
+        from evolve.trace_source import LocalTraceSource
+        trace_refs = list(LocalTraceSource(root, prefer_main=True).list_traces())
+    except Exception:
+        trace_refs = []
+    request_materials = [str(item) for item in request["materials"] if str(item).strip()]
     matches = []
     for item in rows:
         if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
                 or item["id"] not in available or any(not isinstance(item.get(k), str)
                 or not item[k].strip() for k in ("source", "reason"))):
             raise PrepError("E_MATERIAL", "请核对样本编号、来源和匹配依据")
-        matches.append({k: item[k][:240] for k in ("id", "source", "reason")})
+        sample = available[item["id"]]
+        basis = _material_source_basis(root, sample, item["source"], request_materials, trace_refs)
+        if not basis:
+            raise PrepError("E_MATERIAL",
+                            f"样本 {item['id']} 的来源 {item['source']!r} 不属于本次请求材料或样本记录")
+        matches.append({"id": item["id"], "source": item["source"][:240],
+                        "reason": item["reason"][:240], "basis": basis})
     data = {"ok": True, "ready": True, "matches": matches,
+            "requestMaterials": request_materials,
             "notice": str(payload.get("notice") or "")[:400]}
     folder.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(data, ensure_ascii=False))
     return data
 
 
+def _pr_pending_path(base: Path, key: str) -> Path:
+    folder = base / "workspace" / "proposal-pr-sessions"
+    if folder.is_symlink() or not folder.resolve().is_relative_to(base.resolve()):
+        raise PrepError("E_ARGS", "提 PR 会话目录越界")
+    path = folder / (key + ".json")
+    if path.is_symlink():
+        raise PrepError("E_ARGS", "提 PR 会话记录不能是链接")
+    return path
+
+
+def action_proposal_pr_task(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        if payload.get("proposalId"):
+            items = [{"proposalId": payload.get("proposalId"),
+                      "proposalEventId": payload.get("proposalEventId")}]
+        else:
+            raise PrepError("E_ARGS", "请选择要提 PR 的提案")
+    if len(items) > 20:
+        raise PrepError("E_ARGS", "一次最多提交 20 条提案")
+    selected = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise PrepError("E_ARGS", "提案选择格式错误")
+        row, record = _proposal_for_validation(base, item)
+        if _legacy_proposal(record):
+            raise PrepError("E_ARGS", "所选提案没有固定补丁，不能提 PR")
+        proposal_id = str(row.get("proposal_id") or record.get("id") or "")
+        event_id = str(row.get("event_id") or "")
+        identity = (proposal_id, event_id)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        artifact = record.get("artifact") if isinstance(record.get("artifact"), dict) else {}
+        selected.append({"proposalId": proposal_id, "proposalEventId": event_id,
+                         "baseRev": str(artifact.get("base_rev") or ""),
+                         "patchSha256": str(artifact.get("sha256") or "")})
+    if not selected:
+        raise PrepError("E_ARGS", "没有可提交的提案")
+    from evolve.proposal_delivery import tracked_deliveries
+    try:
+        deliveries = tracked_deliveries(Path(root).resolve(), base)
+    except Exception:
+        deliveries = []
+    submitted = {str(item.get("proposalId")): item for item in deliveries
+                 if item.get("url")}
+    already = [selected_item for selected_item in selected
+               if selected_item["proposalId"] in submitted]
+    if len(already) == len(selected):
+        return {"ok": True, "alreadySubmitted": True,
+                "deliveries": [submitted[item["proposalId"]] for item in selected],
+                "items": selected}
+    if already:
+        raise PrepError("E_ARGS",
+                        "这些提案已有 PR，请从本次选择中移除："
+                        + "、".join(item["proposalId"] for item in already))
+    key = hashlib.sha256(json.dumps(
+        sorted((item["proposalId"], item["proposalEventId"]) for item in selected),
+        ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+    pending_path = _pr_pending_path(base, key)
+    pending = _read_json(pending_path) if pending_path.is_file() else None
+    if isinstance(pending, dict) and pending.get("sessionId") and not payload.get("force"):
+        created = str(pending.get("createdAt") or "")
+        try:
+            age = (datetime.now(timezone.utc)
+                   - datetime.fromisoformat(created)).total_seconds()
+        except (TypeError, ValueError):
+            age = 0
+        if 0 <= age < 600:
+            return {"ok": True, "alreadySubmitted": False,
+                    "existingSessionId": str(pending["sessionId"]),
+                    "sessionBound": True, "pendingKey": key, "items": selected}
+    single = len(selected) == 1
+    lines = [
+        "请为以下固定提案完成提 PR 任务，只处理这次选中的版本。",
+        "先查询是否已有对应 PR；重复执行时复用原链接，不重复创建。",
+        ("单条验证对应补丁，复用与当前基线一致的已通过验证；缺少验证或基线已变化时，"
+         "按现有验证流程补充验证后，再用 scripts/rsi_prep.py 的 proposal-pr-* 流程创建 Draft PR。"
+         if single else
+         "多条先用 scripts/rsi_prep.py 的 proposal-batch-preview 检查冲突，再按 "
+         "proposal-batch-validate、proposal-batch-prepare、proposal-batch-create 完成整体验证并"
+         "创建一个关联本次全部提案的 PR。"),
+        "冲突、验证失败或创建失败时说明原因并停止，不创建 PR，也不标记为已提交。",
+        "完成后保留创建结果、链接与成功状态，不要修改提案内容、验证记录或评分规则。",
+        json.dumps({"items": selected, "single": single}, ensure_ascii=False),
+    ]
+    folder = pending_path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(pending_path, json.dumps(
+        {"ok": True, "pendingKey": key, "items": selected,
+         "createdAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat()},
+        ensure_ascii=False))
+    return {"ok": True, "alreadySubmitted": False, "instruction": "\n".join(lines),
+            "items": selected, "pendingKey": key, "single": single,
+            "deliveries": []}
+
+
+def action_proposal_pr_bind(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    key = str(payload.get("pendingKey") or "")
+    sid = str(payload.get("agentSessionId") or "")
+    if not re.fullmatch("[a-f0-9]{24}", key):
+        raise PrepError("E_ARGS", "提 PR 会话标识无效")
+    if not AGENT_SESSION_RE.fullmatch(sid):
+        raise PrepError("E_ARGS", "会话标识无效")
+    path = _pr_pending_path(base, key)
+    record = _read_json(path) if path.is_file() else None
+    if not isinstance(record, dict):
+        raise PrepError("E_NOT_FOUND", "找不到提 PR 任务记录")
+    record["sessionId"] = sid
+    record["boundAt"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    atomic_write_text(path, json.dumps(record, ensure_ascii=False))
+    return {"ok": True, "pendingKey": key, "agentSessionId": sid}
+
+
+def _material_text(value: Any) -> str:
+    text = str(value or "").strip().replace("\\", "/")
+    if "://" in text:
+        return text.rstrip("/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.rstrip("/")
+
+
+def _material_source_basis(root: Path, sample: Any, source: str,
+                           request_materials: List[str], trace_refs: List[Any]) -> str:
+    """返回匹配依据；来源必须落在本次请求材料、样本来源或请求范围内的 Trace 上。"""
+    clean = _material_text(source)
+    if not clean:
+        return ""
+    requested = {_material_text(item) for item in request_materials}
+    if clean in requested:
+        return "来源与本次请求材料一致"
+    sample_sources = {_material_text(sample.source)}
+    provenance = sample.provenance if isinstance(sample.provenance, dict) else {}
+    sample_sources.update(_material_text(value) for value in provenance.values()
+                          if isinstance(value, (str, int, float)))
+    if clean in sample_sources:
+        return "来源与样本记录一致"
+    for ref in trace_refs:
+        if str(ref.id) != clean:
+            continue
+        if clean in requested:
+            return "来源与本次请求的 Trace 编号一致"
+        relative = _material_text(rel_path(root, Path(ref.path)))
+        for item in requested:
+            if not item or "://" in item:
+                continue
+            if relative == item or relative.startswith(item + "/"):
+                return "Trace 位于本次请求的材料路径内"
+    return ""
+
+
+def action_material_request(root: Path, base: Path, payload: Dict[str, Any]):
+    key = payload.get("requestId")
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{32}", key):
+        raise PrepError("E_MATERIAL", "材料请求编号无效")
+    raw = payload.get("materials")
+    if isinstance(raw, str):
+        values = [line.strip() for line in raw.splitlines()]
+    elif isinstance(raw, list):
+        values = [str(item).strip() for item in raw]
+    else:
+        raise PrepError("E_MATERIAL", "材料请求需要材料清单")
+    materials = []
+    for item in values:
+        text = str(item or "").strip()
+        if text and text not in materials:
+            materials.append(text[:500])
+    if not materials or len(materials) > 100:
+        raise PrepError("E_MATERIAL", "材料清单为空或超过 100 项")
+    folder = base / "workspace" / "material-matches"
+    if folder.is_symlink() or not folder.resolve().is_relative_to(base.resolve()):
+        raise PrepError("E_MATERIAL", "材料目录越界")
+    path = folder / (key + ".request.json")
+    if path.is_symlink():
+        raise PrepError("E_MATERIAL", "材料请求不能是链接")
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {"ok": True, "requestId": key, "materials": materials,
+            "createdAt": datetime.now(timezone.utc).replace(microsecond=0).isoformat()}
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False))
+    return {"ok": True, "requestId": key, "materials": materials}
+
+
+def action_isolation_check(root: Path, base: Path, payload: Dict[str, Any]):
+    from evolve.isolated_executor import detect_backend
+    backend, detail = detect_backend()
+    return {"ok": bool(backend), "available": bool(backend),
+            "backend": backend, "reason": "" if backend else str(detail)}
+
+
 ACTIONS = {
     "material-matches": material_matches,
+    "material-request": action_material_request,
+    "isolation-check": action_isolation_check,
+    "proposal-pr-task": action_proposal_pr_task,
+    "proposal-pr-bind": action_proposal_pr_bind,
     "proposal-pr-agent-defaults": lambda r, b, p: _delivery_action(r, b, p, "agent-defaults"),
     "proposal-pr-agent-task": lambda r, b, p: _delivery_action(r, b, p, "agent-task"),
     "trace-step": lambda root, base, payload: _attribution(
@@ -6002,6 +6375,7 @@ ACTIONS = {
     "seed-slice": action_seed_slice,
     "effective": action_effective,
     "materials": action_materials,
+    "plan": lambda root, base, payload: action_generate(root, base, dict(payload, dryRun=True)),
     "protocol": action_protocol,
     "generate": action_generate,
     "preps": lambda root, base, payload: action_preps(root, base),

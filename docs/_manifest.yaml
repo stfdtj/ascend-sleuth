@@ -149,6 +149,9 @@ docs:
   - path: docs/plan/rsi-monitor-visualization.md
     layer: plan
     purpose: RSI 实验监控可视化实施顺序、评分来源与真实宿主验收
+  - path: docs/plan/rsi-workbench-036-checklist.md
+    layer: plan
+    purpose: 实验台 0.36.0 验收整改、算法自主选择与复验清单
   - path: docs/plan/rsi-workbench-decisions.md
     layer: plan
     purpose: 实验台双入口、Wild Mode 授权、独立评估与建议实施顺序

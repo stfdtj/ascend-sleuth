@@ -23,10 +23,43 @@ from .errors import EvolveError
 from .loops import Budget, LoopError, content_digest, get_loop, restore_loop
 from .loops.baseline import BaselineLoop
 from .loops.measurements import Measurements, read_usage
+from .memory_policy import require_memory_receipt
 from .recipes import RecipeError, get_recipe
 from .store import sha256_text
 
 EXPERIMENT_STATE_SCHEMA = "rsi-experiment-v1"
+BINDING_SCHEMA = "candidate-binding-v1"
+
+
+def candidate_binding(candidate_id: str, text: str = "",
+                      files: Optional[Dict[str, Any]] = None,
+                      side: str = "") -> Dict[str, Any]:
+    """候选标识 + 内容摘要；多文件按路径和正文一起计算。"""
+    normalized = {str(path): str(value) for path, value in (files or {}).items()}
+    binding = {
+        "schema": BINDING_SCHEMA,
+        "id": str(candidate_id or "seed"),
+        "digest": content_digest(normalized, str(text or "")),
+        "files": sorted(normalized),
+    }
+    if side:
+        binding["side"] = str(side)
+    return binding
+
+
+def action_binding(action: Dict[str, Any], side: str = "") -> Dict[str, Any]:
+    files = action.get("files") if isinstance(action.get("files"), dict) else {}
+    return candidate_binding(str(action.get("candidate_id") or "seed"),
+                             str(action.get("skill") or ""), files, side)
+
+
+def binding_matches(left: Any, right: Any) -> bool:
+    return (isinstance(left, dict) and isinstance(right, dict)
+            and left.get("schema") == BINDING_SCHEMA
+            and right.get("schema") == BINDING_SCHEMA
+            and left.get("id") == right.get("id")
+            and left.get("digest") == right.get("digest")
+            and left.get("side") == right.get("side"))
 
 
 class ExperimentError(LoopError, EvolveError):
@@ -63,6 +96,9 @@ class ExperimentSession:
         self.approvals: List[Dict[str, str]] = []
         # 顺序链的初始版本来源：记录上一臂的最优候选，供监控展示继承关系。
         self.arm_seed_sources: Dict[str, Dict[str, Any]] = {}
+        # 候选标识与内容摘要的绑定；旧状态文件没有这一项，由恢复路径标记待重验。
+        self.bindings: Dict[str, Dict[str, Any]] = {}
+        self.eval_binding: Dict[str, Any] = {}
 
     # -- 状态推进 -------------------------------------------------------
     def reserve_verification(self):
@@ -138,11 +174,14 @@ class ExperimentSession:
                     "loop": self.spec.arms[self.arm_index].loop,
                     "action": action,
                 }
+                if action["kind"] == "evaluate":
+                    self.pending["candidate"] = action_binding(action)
                 if action["kind"] == "evaluate" and self.prep.get("memory_policy") == "disabled":
                     self.pending["memory_policy"] = "disabled"
                 return self.pending
         if self.phase == "eval":
             action = self.eval_loop.next_action()
+            side = str(self.pair.get("side") or "candidate") if self.pair else "candidate"
             if self.pair and action["kind"] != "stop":
                 budget = self.automation.get("verification")
                 if budget and budget["used"] >= budget["reserved"]:
@@ -152,9 +191,21 @@ class ExperimentSession:
             if action.get("kind") == "stop":
                 self._finish_eval()
             else:
+                expected = (self.pair.get("bindings", {}).get(side)
+                            if self.pair else self.eval_binding)
+                if not isinstance(expected, dict) or not expected.get("digest"):
+                    raise ExperimentError(
+                        "旧记录缺少候选摘要绑定，不能继续评估；请重新验证")
+                actual = action_binding(action, str(expected.get("side") or ""))
+                if not binding_matches(actual, expected):
+                    raise ExperimentError(
+                        "评估候选文件摘要与已选候选不一致，拒绝派发"
+                        f"（期望 {expected.get('side') or '-'}:{expected.get('id')}:{str(expected.get('digest'))[:12]}"
+                        f"，实际 {actual.get('side') or '-'}:{actual.get('id')}:{str(actual.get('digest'))[:12]}）")
                 self.pending = {
                     "arm": self.eval_arm, "loop": "baseline", "eval": True,
                     "action": action,
+                    "candidate": dict(expected),
                 }
                 if action["kind"] == "evaluate" and self.prep.get("memory_policy") == "disabled":
                     self.pending["memory_policy"] = "disabled"
@@ -163,9 +214,11 @@ class ExperimentSession:
 
     def check_memory(self, pending, result):
         if (self.prep.get("memory_policy") == "disabled"
-                and pending["action"]["kind"] == "evaluate"
-                and (result.get("memory_disabled") is not True or result.get("memory_used"))):
-            raise ExperimentError("未确认禁用 Memory 或已读取记忆，请在无记忆环境重新诊断")
+                and pending["action"]["kind"] == "evaluate"):
+            try:
+                require_memory_receipt(result)
+            except ValueError as exc:
+                raise ExperimentError(str(exc) + "，请在无记忆环境重新诊断") from exc
 
     def apply(self, pending: Dict[str, Any], result: Dict[str, Any]) -> None:
         if self.stop_reason in ("user_stop", "time_limit", "target_score"):
@@ -182,6 +235,17 @@ class ExperimentSession:
             raise ExperimentError("result must be an object")
         action = pending["action"]
         self.check_memory(pending, result)
+        if action["kind"] == "evaluate":
+            expected = pending.get("candidate")
+            receipt = result.get("candidate")
+            if pending.get("eval"):
+                if not isinstance(expected, dict) or expected.get("schema") != BINDING_SCHEMA:
+                    raise ExperimentError("缺少已选候选的摘要绑定，拒绝写入评估得分")
+                if not isinstance(receipt, dict) or not receipt.get("digest"):
+                    raise ExperimentError("评估回执缺少候选摘要与标识，拒绝写入得分")
+            if isinstance(expected, dict) and isinstance(receipt, dict):
+                if not binding_matches(receipt, expected):
+                    raise ExperimentError("受评文件摘要或候选标识与已选候选不一致，拒绝写入得分")
         if self.prep.get("bundle") and self.prep.get("optimization"):
             if action["kind"] == "evaluate" and not (self.automation.get("executor_digest") and result.get("calls")):
                 raise ExperimentError("自主优化缺少隔离诊断调用记录")
@@ -300,6 +364,17 @@ class ExperimentSession:
         result["arm"] = self.spec.arms[self.arm_index].name
         result["loop"] = self.spec.arms[self.arm_index].loop
         result["run_id"] = f"{self.spec.id}/{self.spec.arms[self.arm_index].name}"
+        arm_name = self.spec.arms[self.arm_index].name
+        initial_binding = candidate_binding(
+            "seed", self._arm_seed_text, self._arm_seed_files)
+        best_files = result.get("best_files") if isinstance(result.get("best_files"), dict) else {}
+        best_binding = candidate_binding(
+            str(result.get("best_id") or "seed"),
+            str(result.get("best_skill") or ""), best_files)
+        self.bindings[f"arm.{arm_name}.initial"] = initial_binding
+        self.bindings[f"arm.{arm_name}.best"] = best_binding
+        result["initial_binding"] = initial_binding
+        result["candidate_binding"] = best_binding
         if self._arm_seed_text:
             # 旧状态文件没有保存本臂的起始文本；拿不到就不写摘要，不拿空串冒充。
             result["seed_digest"] = sha256_text(self._arm_seed_text)
@@ -318,7 +393,13 @@ class ExperimentSession:
             elif not self.automation["verification"]["reserved"]:
                 result["verification"] = {"status": "unverified", "reason": "独立验证预算不足，未启动对照"}
             else:
-                self.pair = {"side": "baseline", "baseline": {}, "candidate": {}, "results": []}
+                self.pair = {
+                    "side": "baseline", "baseline": {}, "candidate": {}, "results": [],
+                    "bindings": {
+                        "baseline": dict(initial_binding, side="baseline"),
+                        "candidate": dict(best_binding, side="candidate"),
+                    },
+                }
                 self._start_eval(result)
                 return
             self._advance_arm()
@@ -336,20 +417,64 @@ class ExperimentSession:
     def _start_eval(self, result: Dict[str, Any]) -> None:
         self.eval_arm = result["arm"]
         samples = list(self.spec.samples[self.spec.eval_role])
-        if self.pair.get("side") == "baseline":
-            result = dict(result, best_skill=self._arm_seed_text, best_files=self._arm_seed_files)
+        arm_name = str(result.get("arm") or "")
+        stored_best = self.bindings.get(f"arm.{arm_name}.best")
+        stored_initial = self.bindings.get(f"arm.{arm_name}.initial")
+        actual_best = candidate_binding(
+            str(result.get("best_id") or "seed"),
+            str(result.get("best_skill") or ""),
+            result.get("best_files") if isinstance(result.get("best_files"), dict) else {},
+        )
+        if stored_best is not None and not binding_matches(stored_best, actual_best):
+            raise ExperimentError("最佳候选文件摘要已变化，不能派发评估；请重新选择候选")
+        best_binding = stored_best or actual_best
+        initial_binding = stored_initial or candidate_binding(
+            "seed", self._arm_seed_text, self._arm_seed_files)
+        if self.pair:
+            pair_bindings = self.pair.setdefault("bindings", {})
+            if self.pair.get("side") == "baseline":
+                pair_bindings.setdefault("baseline", dict(initial_binding, side="baseline"))
+                pair_bindings.setdefault("candidate", dict(best_binding, side="candidate"))
+                if not binding_matches(pair_bindings["baseline"],
+                                       dict(initial_binding, side="baseline")):
+                    raise ExperimentError("原版对照摘要与已固定原版不一致，拒绝派发评估")
+                seed_text, seed_files = self._arm_seed_text, self._arm_seed_files
+                binding = pair_bindings["baseline"]
+            else:
+                pair_bindings.setdefault("candidate", dict(best_binding, side="candidate"))
+                if not binding_matches(pair_bindings["candidate"],
+                                       dict(best_binding, side="candidate")):
+                    raise ExperimentError("候选文件摘要与已选候选不一致，拒绝派发评估")
+                seed_text = str(result.get("best_skill") or "")
+                seed_files = dict(result["best_files"]) if isinstance(result.get("best_files"), dict) else {}
+                binding = pair_bindings["candidate"]
+        else:
+            self.eval_binding = best_binding
+            seed_text = str(result.get("best_skill") or "")
+            seed_files = dict(result["best_files"]) if isinstance(result.get("best_files"), dict) else {}
+            binding = best_binding
         self.eval_loop = BaselineLoop(
-            seed_skill=str(result.get("best_skill") or ""), samples=samples,
-            seed_files=dict(result["best_files"]) if isinstance(result.get("best_files"), dict) else None,
+            seed_skill=seed_text, samples=samples,
+            seed_files=seed_files or None,
             target=self.spec.target, component=self.spec.component,
             budget=Budget(target_runs=len(samples)),
         )
+        self.eval_loop.snapshot.id = str(binding.get("id") or "seed")
         if self.phase != "eval":
             self.measurements = Measurements()
         self.phase = "eval"
 
     def _finish_eval(self) -> None:
         averaged = None
+        evaluated_snapshot = self.eval_loop.snapshot
+        expected_binding = (self.pair.get("bindings", {}).get("candidate")
+                            if self.pair else self.eval_binding)
+        expected_side = (str(expected_binding.get("side") or "")
+                         if isinstance(expected_binding, dict) else "")
+        evaluated_binding = candidate_binding(
+            str(evaluated_snapshot.id), str(evaluated_snapshot.text),
+            dict(evaluated_snapshot.files) if evaluated_snapshot.files else {},
+            expected_side)
         if self.pair:
             from .loops.optimization import paired_decision
             result = self.arm_results[-1]
@@ -373,15 +498,38 @@ class ExperimentSession:
                 averaged = {sid: sum(row["candidate"][sid] for row in pair["results"]) /
                             len(pair["results"]) for sid in ids}
             failed = next((r for r in pair["results"] if not r["accepted"]), None)
-            result["verification"] = {"status": "failed" if failed else "passed",
+            bindings = pair.get("bindings") if isinstance(pair.get("bindings"), dict) else {}
+            bound = all(isinstance(bindings.get(side), dict)
+                        and bindings[side].get("schema") == BINDING_SCHEMA
+                        and bindings[side].get("digest")
+                        for side in ("baseline", "candidate"))
+            if bound and expected_binding is not None and not binding_matches(
+                    expected_binding, evaluated_binding):
+                raise ExperimentError("实际受评文件摘要与已选候选不一致，拒绝写入评估得分")
+            result["verification"] = {
+                "status": ("failed" if failed else "passed") if bound else "pending_revalidation",
                 "reason": failed["reason"] if failed else "所有配对复测均达标",
-                "results": pair["results"], "samples": len(ids)}
+                "results": pair["results"], "samples": len(ids),
+                "binding": ({"status": "verified", "schema": BINDING_SCHEMA,
+                             "baseline": dict(bindings.get("baseline") or {}),
+                             "candidate": dict(bindings.get("candidate") or {})}
+                            if bound else {"status": "pending_revalidation",
+                                           "reason": "旧记录缺少候选摘要对应关系，需要重验"})}
+            if not bound:
+                result["verification"]["reason"] = "旧记录缺少候选摘要对应关系，需要重验"
             self.pair = {}
         evaluated = self.eval_loop.result()
         scores = averaged or dict(evaluated.get("scores") or {})
         mean = (round(sum(scores.values()) / len(scores), 9) if scores else None)
         if self.arm_results:
             self.arm_results[-1]["eval_role"] = self.spec.eval_role
+            bound = isinstance(expected_binding, dict) and expected_binding.get("digest")
+            if bound and not binding_matches(expected_binding, evaluated_binding):
+                raise ExperimentError("实际受评文件摘要与已选候选不一致，拒绝写入 eval_scores")
+            self.arm_results[-1]["eval_binding"] = dict(evaluated_binding)
+            self.arm_results[-1]["binding_status"] = "verified" if bound else "pending_revalidation"
+            if not bound:
+                self.arm_results[-1]["binding_reason"] = "旧记录缺少候选摘要对应关系，需要重验"
             self.arm_results[-1]["eval_scores"] = scores
             self.arm_results[-1]["eval_score"] = mean
             self.arm_results[-1]["eval_calls"] = self.measurements.evaluation_rollouts or evaluated.get("calls")
@@ -389,6 +537,7 @@ class ExperimentSession:
             self.arm_results[-1]["eval_measurements"] = self.measurements.result()
         self.eval_loop = None
         self.eval_arm = ""
+        self.eval_binding = {}
         self._advance_arm()
 
     def _advance_arm(self) -> None:
@@ -411,6 +560,22 @@ class ExperimentSession:
             arm = self.spec.arms[self.arm_index]
             arms.append(dict(self.loop.result(), arm=arm.name, loop=arm.loop,
                              run_id=f"{self.spec.id}/{arm.name}", stop_reason=self.stop_reason))
+        for item in arms:
+            if item.get("eval_scores") is not None and item.get("binding_status") != "verified":
+                item["binding_status"] = "pending_revalidation"
+                item.setdefault(
+                    "binding_reason",
+                    "旧记录缺少候选摘要与受评版本绑定，需要重新验证")
+            verification = item.get("verification")
+            if (isinstance(verification, dict)
+                    and item.get("eval_scores") is not None
+                    and not isinstance(verification.get("binding"), dict)):
+                verification["binding"] = {
+                    "status": "pending_revalidation",
+                    "reason": "旧记录缺少候选摘要对应关系，需要重验",
+                }
+                if verification.get("status") in ("passed", "failed"):
+                    verification["status"] = "pending_revalidation"
         primary = self.spec.primary_arm or None
         primary_result = None
         if primary:
@@ -427,6 +592,7 @@ class ExperimentSession:
             "eval_role": self.spec.eval_role,
             "primary_arm": primary,
             "optimization": self.prep.get("optimization") or {},
+            "plan": dict(self.prep.get("plan") or {}),
             "executor_digest": self.automation.get("executor_digest"),
             "verification_budget": self.automation.get("verification"),
             "adjustments": self.automation.get("adjustments", []),
@@ -472,6 +638,8 @@ class ExperimentSession:
             "approvals": list(self.approvals),
             "arm_seed_sources": {key: dict(value)
                                  for key, value in self.arm_seed_sources.items()},
+            "bindings": {key: dict(value) for key, value in self.bindings.items()},
+            "eval_binding": dict(self.eval_binding),
         }
 
     @classmethod
@@ -527,6 +695,15 @@ class ExperimentSession:
         if not isinstance(boundary, dict):
             raise ExperimentError("experiment state evaluation_boundary must be an object")
         session.evaluation_boundary = dict(boundary)
+        bindings = data.get("bindings") or {}
+        if not isinstance(bindings, dict) or any(
+                not isinstance(value, dict) for value in bindings.values()):
+            raise ExperimentError("experiment bindings must be an object of objects")
+        session.bindings = {str(key): dict(value) for key, value in bindings.items()}
+        eval_binding = data.get("eval_binding") or {}
+        if not isinstance(eval_binding, dict):
+            raise ExperimentError("experiment eval_binding must be an object")
+        session.eval_binding = dict(eval_binding)
         session._arm_seed_text = str(data.get("arm_seed_text") or "")
         seed_files = data.get("arm_seed_files") or {}
         if not isinstance(seed_files, dict) or any(

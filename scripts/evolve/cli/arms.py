@@ -84,6 +84,21 @@ def _check_inputs(session: ExperimentSession, *, initializing: bool = False) -> 
             return
         from ..loops.optimization import validate
         options = manifest.get("optimization", {})
+        plan = manifest.get("plan")
+        if isinstance(plan, dict):
+            session.prep["plan"] = plan
+            algorithm = str(plan.get("algorithm") or "")
+            if algorithm:
+                actual = {arm.loop for arm in session.spec.arms
+                          if get_loop(arm.loop).kind == "search"}
+                if algorithm not in actual:
+                    raise ExperimentError("实际执行算法与已保存方案不一致")
+            expected_split = plan.get("sampleSplit")
+            if isinstance(expected_split, dict):
+                actual_split = {str(key): list(value)
+                                for key, value in session.spec.samples.items()}
+                if expected_split != actual_split:
+                    raise ExperimentError("实际样本划分与已保存方案不一致")
         validate(options)
         if options and manifest.get("environment"):
             from ..environment import capture
@@ -565,6 +580,12 @@ def _prep_session(args: argparse.Namespace, session: ExperimentSession,
         "spec": str(spec_path),
         "started_at": started_at,
     }
+    try:
+        manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+        if isinstance(manifest_data.get("plan"), dict):
+            session.prep["plan"] = manifest_data["plan"]
+    except (OSError, ValueError):
+        pass
     run: Dict[str, Any] = {
         "schema": RUN_REGISTRATION_SCHEMA,
         "prep_id": session.prep["id"],
@@ -584,6 +605,8 @@ def _prep_session(args: argparse.Namespace, session: ExperimentSession,
     run["finished_at"] = None
     run["event_id"] = None
     run["stop_reason"] = None
+    if session.prep.get("plan"):
+        run["plan"] = session.prep["plan"]
     return run
 
 
@@ -751,6 +774,11 @@ def cmd_arms_apply(args: argparse.Namespace) -> int:
         result = action_result(args, kind)
         if kind == "evaluate" and getattr(args, "memory_disabled", False):
             result["memory_disabled"] = True
+            result["memory_used"] = False
+        if (kind == "evaluate" and isinstance(result, dict)
+                and "candidate" not in result and isinstance(pending.get("candidate"), dict)):
+            # 本地 CLI 是受信执行者：它执行的正是这个待派发动作，回执绑定该动作的候选摘要。
+            result["candidate"] = dict(pending["candidate"])
         action_id = pending["action"].get("action_id")
         if action_id is not None and "action_id" not in result:
             result["action_id"] = action_id
@@ -904,7 +932,10 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
                     "action": key, "kind": action["kind"], "sample": action.get("sample_id"), "arm": pending["arm"],
                     "candidate": action.get("candidate_id"), "side": action.get("verification"),
                     "repeat": action.get("repeat"), "calls": receipt["calls"], "step_ids": receipt.get("step_ids", []),
-                    "elapsed_ms": receipt["usage"]["elapsed_ms"]})
+                    "elapsed_ms": receipt["usage"]["elapsed_ms"],
+                    "backend": (receipt.get("isolation") or {}).get("backend")})
+                if (receipt.get("isolation") or {}).get("backend"):
+                    session.automation["isolation_backend"] = receipt["isolation"]["backend"]
             session.apply(pending, receipt)
             _save(state, session)
             _append_applied_event(session, pending, receipt, before_ids)

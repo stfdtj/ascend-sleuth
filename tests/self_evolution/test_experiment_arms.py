@@ -56,6 +56,15 @@ def scorer(action):
     raise AssertionError(action["kind"])
 
 
+def with_binding(pending, reply):
+    """评估回执回传待执行候选的摘要绑定；评分本身仍由测试替身给出。"""
+    if (pending.get("eval") and pending.get("candidate")
+            and pending["action"].get("kind") == "evaluate"):
+        reply = dict(reply)
+        reply["candidate"] = dict(pending["candidate"])
+    return reply
+
+
 def drive(session, limit=300):
     for _ in range(limit):
         pending = session.next_action()
@@ -64,11 +73,86 @@ def drive(session, limit=300):
         reply = scorer(pending["action"])
         if pending.get("memory_policy") == "disabled":
             reply["memory_disabled"] = True
+            reply["memory_used"] = False
+        if pending.get("eval") and pending["action"].get("kind") == "evaluate":
+            reply["candidate"] = dict(pending["candidate"])
         session.apply(pending, reply)
     raise AssertionError("experiment did not stop")
 
 
 class PairedVerificationTest(unittest.TestCase):
+    def eval_pending(self):
+        session = ExperimentSession(spec(arms=[arm("gepa", "gepa", params={"population": 2},
+                                                    budget={"target_runs": 8})]))
+        session.prep = {"optimization": {"tokens": True, "repetitions": 1,
+                                         "verificationBudget": 4}}
+        session.reserve_verification()
+        for _ in range(40):
+            pending = session.next_action()
+            if pending.get("eval") and pending["action"].get("kind") == "evaluate":
+                return session, pending
+            if pending.get("kind") == "stop":
+                break
+            action = pending["action"]
+            if action["kind"] == "reflect":
+                reply = {"text": "improved", "change": "减少重复检索"}
+            else:
+                improved = "improved" in str(action.get("skill") or "")
+                reply = {"score": 1, "steps": 3,
+                         "usage": {"tokens": 70 if improved else 100}}
+            session.apply(pending, reply)
+        raise AssertionError("experiment did not reach eval")
+
+    def test_evaluation_receipt_must_echo_selected_candidate_binding(self):
+        for reply in ({}, {"candidate": None}, {"candidate": {"schema": "candidate-binding-v1",
+                                                              "id": "seed", "digest": "0" * 64,
+                                                              "side": "baseline"}}):
+            session, pending = self.eval_pending()
+            receipt = dict({"score": 1, "steps": 3}, **reply)
+            with self.assertRaisesRegex(ExperimentError, "候选摘要|不一致"):
+                session.apply(pending, receipt)
+            self.assertEqual(session.pending, pending)
+        session, pending = self.eval_pending()
+        session.apply(pending, {"score": 1, "steps": 3,
+                                "candidate": dict(pending["candidate"])})
+        self.assertIsNone(session.pending)
+
+    def test_tampered_best_files_rejected_before_eval_dispatch(self):
+        session, pending = self.eval_pending()
+        for _ in range(4):
+            if not pending.get("eval") or pending["action"].get("kind") != "evaluate":
+                break
+            action = pending["action"]
+            reply = {"score": 1, "steps": 3, "usage": {"tokens": 100}}
+            if pending.get("eval"):
+                reply["candidate"] = dict(pending["candidate"])
+            session.apply(pending, reply)
+            # 基线复评完成后修改已选候选文件，下一次派发前必须核对 best_files。
+            if pending["candidate"].get("side") == "baseline":
+                session.arm_results[-1]["best_files"] = {"skills/diagnose/SKILL.md": "tampered"}
+            try:
+                pending = session.next_action()
+            except ExperimentError as exc:
+                self.assertIn("摘要已变化", str(exc))
+                return
+        raise AssertionError("tampered best_files were not rejected")
+
+    def test_legacy_result_without_binding_marks_pending_revalidation(self):
+        session, pending = self.eval_pending()
+        session.apply(pending, {"score": 1, "steps": 3,
+                                "candidate": dict(pending["candidate"])})
+        data = session.to_dict()
+        data.pop("bindings", None)
+        data.pop("eval_binding", None)
+        for row in data.get("arm_results") or []:
+            row.pop("initial_binding", None)
+            row.pop("candidate_binding", None)
+        data["arm_results"][-1]["eval_scores"] = {"d1": 0.5}
+        data["arm_results"][-1]["eval_score"] = 0.5
+        legacy = ExperimentSession.from_dict(data)
+        result = legacy.result()
+        self.assertEqual(result["arms"][0]["binding_status"], "pending_revalidation")
+
     def run_pair(self, regression, budget=4, interrupt=False):
         session = ExperimentSession(spec(arms=[arm("gepa", "gepa", params={"population": 2},
                                                     budget={"target_runs": 8})]))
@@ -95,6 +179,8 @@ class PairedVerificationTest(unittest.TestCase):
                     seen.append((action["verification"], action["repeat"]))
                 receipt = {"score": 0 if regression and len(seen) == 4 else 1,
                            "steps": 3, "usage": {"tokens": 70 if candidate else 100}}
+            if pending.get("eval") and action["kind"] == "evaluate":
+                receipt["candidate"] = dict(pending.get("candidate") or {})
             session.apply(pending, receipt)
             session = ExperimentSession.from_dict(json.loads(json.dumps(session.to_dict())))
         if budget < 4:
@@ -161,7 +247,40 @@ class ExperimentSpecTest(unittest.TestCase):
         self.assertEqual(restored.next_action(), {"kind": "stop", "reason": "user_stop"})
         self.assertIsNotNone(restored.loop)
         with self.assertRaises(ExperimentError):
-            restored.apply(pending, scorer(pending["action"]))
+            restored.apply(pending, with_binding(pending, scorer(pending["action"])))
+
+    def test_duplicate_receipt_is_rejected_without_double_count(self):
+        session = ExperimentSession(spec(arms=[arm(
+            "gepa", "gepa", params={"population": 2}, budget={"target_runs": 4})],
+            samples={"eval": ["s1"]}, primary_arm="gepa", eval_role="eval"))
+        pending = session.next_action()
+        reply = with_binding(pending, {"score": 1, "steps": 3, "usage": {"tokens": 100}})
+        session.apply(pending, reply)
+        before = session.measurements.to_dict()
+        with self.assertRaises(ExperimentError):
+            session.apply(pending, reply)
+        self.assertEqual(session.measurements.to_dict(), before)
+
+    def test_parallel_groups_reserve_verification_without_spending_search_budget(self):
+        session = ExperimentSession(spec(
+            arms=[
+                arm("g1", "gepa", params={"population": 2}, budget={"target_runs": 8}),
+                arm("g2", "reapo", budget={"target_runs": 8}),
+            ],
+            samples={"train": ["t1"], "dev": ["d1"], "eval": ["e1"]},
+            primary_arm="g1", eval_role="dev",
+        ))
+        session.prep = {"optimization": {"tokens": True, "repetitions": 2,
+                                         "verificationBudget": 100}}
+        session.reserve_verification()
+        ledger = session.automation["verification"]
+        self.assertEqual(ledger["required"], 2 * 1 * 2 * 2)
+        self.assertEqual(ledger["reserved"], ledger["required"])
+        pending = session.next_action()
+        self.assertFalse(pending.get("eval"))
+        session.apply(pending, {"score": 1, "steps": 3, "usage": {"tokens": 100}})
+        self.assertEqual(session.automation["verification"]["used"], 0)
+        self.assertEqual(session.automation["verification"]["reserved"], ledger["reserved"])
 
     def test_drive_runs_real_executor_and_respects_approval(self):
         with tempfile.TemporaryDirectory() as td:
@@ -213,9 +332,11 @@ class ExperimentSpecTest(unittest.TestCase):
                 samples={"eval": ["s1"]}, primary_arm="gepa", eval_role="eval"))
             state.write_text(json.dumps(session.to_dict()), encoding="utf-8")
             command = json.dumps([sys.executable, "-c",
-                "import json,sys; a=json.load(sys.stdin)['action']; "
-                "print(json.dumps({'score': 0.5} if a['kind']=='evaluate' "
-                "else {'text': a['skill']+' improved'}))"])
+                "import json,sys; p=json.load(sys.stdin); a=p['action']; "
+                "out={'score': 0.5} if a['kind']=='evaluate' "
+                "else {'text': a['skill']+' improved'}; "
+                "out.update({'candidate': p['candidate']} if 'candidate' in p else {}); "
+                "print(json.dumps(out))"])
             args = argparse.Namespace(state=str(state), target_command=command,
                 worker_command=command, judge_command="", cwd=td, timeout=10, max_actions=20)
             self.assertEqual(cmd_arms_drive(args), 0)
@@ -231,7 +352,7 @@ class ExperimentSpecTest(unittest.TestCase):
         key = session.action_key()
         self.assertTrue(session.awaiting_approval())
         with self.assertRaises(ExperimentError):
-            session.apply(pending, scorer(pending["action"]))
+            session.apply(pending, with_binding(pending, scorer(pending["action"])))
         session.paused = True
         restored = ExperimentSession.from_dict(session.to_dict())
         with self.assertRaises(ExperimentError):
@@ -242,7 +363,7 @@ class ExperimentSpecTest(unittest.TestCase):
         restored.approve(key)
         self.assertFalse(restored.awaiting_approval())
         self.assertEqual(restored.approvals[0]["action_key"], key)
-        restored.apply(pending, scorer(pending["action"]))
+        restored.apply(pending, with_binding(pending, scorer(pending["action"])))
         self.assertIsNone(restored.approved_action)
         self.assertEqual(len(ExperimentSession.from_dict(restored.to_dict()).approvals), 1)
 
@@ -361,7 +482,7 @@ class ExperimentSessionTest(unittest.TestCase):
             pending = session.next_action()
             if pending.get("kind") == "stop":
                 break
-            session.apply(pending, scorer(pending["action"]))
+            session.apply(pending, with_binding(pending, scorer(pending["action"])))
         result = session.result()
         self.assertEqual([item["arm"] for item in result["arms"]],
                          ["control", "gepa", "skillopt"])
@@ -390,9 +511,9 @@ class ExperimentSessionTest(unittest.TestCase):
                 break
             action = pending["action"]
             if action["kind"] == "evaluate":
-                session.apply(pending, {
+                session.apply(pending, with_binding(pending, {
                     "score": 0.2 if action["sample_id"].startswith("s") else 0.6,
-                })
+                }))
             elif action["kind"] == "reflect":
                 files = dict(action["files"])
                 files["skills/diagnose/SKILL.md"] += " improved"
@@ -426,7 +547,7 @@ class ExperimentSessionTest(unittest.TestCase):
             pending = session.next_action()
             if pending.get("kind") == "stop":
                 break
-            session.apply(pending, candidate_scorer(pending["action"]))
+            session.apply(pending, with_binding(pending, candidate_scorer(pending["action"])))
         first, second = session.result()["arms"]
         self.assertEqual(first["best_skill"], "better text")
         self.assertEqual(second["candidates"][0]["text"], "better text")
@@ -460,9 +581,9 @@ class ExperimentSessionTest(unittest.TestCase):
                 break
             action = pending["action"]
             self.assertEqual(action["kind"], "evaluate")
-            session.apply(pending, {
+            session.apply(pending, with_binding(pending, {
                 "score": 0.8 if action["variant"] == "full" else 0.81,
-            })
+            }))
         result = session.result()
         self.assertEqual(result["arms"][0]["stop_reason"], "budget")
         self.assertEqual(result["arms"][0]["calls"], 4)
@@ -485,7 +606,7 @@ class ExperimentSessionTest(unittest.TestCase):
         pending = session.next_action()
         restored = ExperimentSession.from_dict(session.to_dict())
         self.assertEqual(restored.next_action(), pending)
-        restored.apply(pending, {"score": 0.2, "feedback": ""})
+        restored.apply(pending, with_binding(pending, {"score": 0.2, "feedback": ""}))
         follow = restored.next_action()
         self.assertNotEqual(follow, pending)
 
@@ -529,7 +650,7 @@ class ExperimentSessionTest(unittest.TestCase):
             pending = session.next_action()
             if pending.get("kind") == "stop":
                 break
-            session.apply(pending, scorer(pending["action"]))
+            session.apply(pending, with_binding(pending, scorer(pending["action"])))
         restored = ExperimentSession.from_dict(session.to_dict())
         drive(restored)
         first, second = restored.result()["arms"]
@@ -567,7 +688,7 @@ class ExperimentSessionTest(unittest.TestCase):
             pending = session.next_action()
             if pending.get("kind") == "stop":
                 break
-            session.apply(pending, scorer_for_sequential(pending["action"]))
+            session.apply(pending, with_binding(pending, scorer_for_sequential(pending["action"])))
         first, second = session.result()["arms"]
         self.assertEqual(first["seed_digest"], sha256_text("seed text"))
         self.assertEqual(second["seed_digest"], sha256_text("better text"))

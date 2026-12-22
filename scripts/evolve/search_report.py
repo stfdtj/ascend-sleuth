@@ -1,4 +1,6 @@
 """Derived local experiment summaries. No prompts, answers or candidate bodies."""
+import hashlib
+import json
 import math
 
 
@@ -45,11 +47,23 @@ def summarize(result, candidates, title, event_id):
              "title": title or result["experiment"], "target": result.get("target"),
              "component": result.get("component"), "stop": result.get("stop_reason"),
              "optimization": result.get("optimization") or {},
+             "formulaVersion": "weighted-gain-v1",
+             "formula": {
+                 "quality": "均分变化 =（新版均分 − 对照均分）× 100",
+                 "cost": "成本降幅 =（对照总量 − 新版总量）÷ 对照总量 × 100%",
+                 "gain": "综合收益 = 各目标收益 × 权重之和 ÷ 所选目标权重之和",
+                 "missing": "缺少任一目标读数时标记无法复算，不填零",
+             },
              "executor": result.get("executor_digest"),
              "adjustedRounds": result.get("adjusted_rounds") or [],
              "budget": result.get("verification_budget"),
              "adjustments": result.get("adjustments", []),
              "arms": []}
+    optimization = result.get("optimization") or {}
+    facts["configVersion"] = hashlib.sha256(
+        json.dumps({"optimization": optimization, "target": result.get("target"),
+                    "component": result.get("component")},
+                   sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     for arm in result.get("arms") or []:
         rows = candidates(arm)
         raw = {r["id"]: r for r in arm.get("candidates") or []
@@ -93,11 +107,24 @@ def summarize(result, candidates, title, event_id):
             if files:
                 changes.append({"id": cid, "parent": parent, "files": files, "delta": delta(cid, parent)})
         chart = coordinates(arm, scores, required)
+        round_rows = []
+        for row in arm.get("optimization_rounds") or []:
+            policy = row.get("policy") or optimization
+            incremental = row.get("incremental") or {}
+            missing = [key for key in AXES
+                       if policy.get(key) and key not in incremental]
+            enriched = dict(row)
+            enriched["recompute"] = {
+                "formula": formula(row, policy) if not missing else "缺少可比指标",
+                "missingMetrics": missing,
+                "rawInputs": row.get("inputs") or {},
+            }
+            round_rows.append(enriched)
         points = [[p["tokens"], p["quality"]] for p in chart if "tokens" in p]
         facts["arms"].append({"chart": chart, "scores": scores, "costs": arm.get("costs", {}), "sampleCount": len(required), "points": points, "verification": arm.get("verification"),"name": arm.get("arm"), "loop": arm.get("loop"),
                               "stop": arm.get("stop_reason"), "versions": len(rows),
                               "incomplete": [r["candidate_id"] for r in rows if r["candidate_id"] not in scores],
-                              "rounds": arm.get("optimization_rounds") or [],
+                              "rounds": round_rows,
                               "complete": len(scores), "best": best, "score": arm.get("best_score"),
                               "delta": change, "down": losses, "up": gains, "changes": changes,
                               "rejected": [r["candidate_id"] for r in rows
@@ -251,6 +278,15 @@ def render(facts):
                 if "gain" in row:
                     current = row.get("policy", policy)
                     lines.append(f"综合收益 {formula(row, current)} ≈ {row['gain']:.4f} 分，门槛 {current.get('minGain', 3)} 分。")
+                recompute = row.get("recompute") or {}
+                missing_metrics = recompute.get("missingMetrics")
+                if missing_metrics is None and "gain" in row:
+                    current = row.get("policy", policy)
+                    missing_metrics = [key for key in AXES
+                                       if current.get(key)
+                                       and key not in (row.get("incremental") or {})]
+                if missing_metrics:
+                    lines.append("缺少复算所需指标：" + "、".join(missing_metrics) + "，不填零。")
                 for field, label in (("attribution", "归因"), ("evidence", "证据"), ("hypothesis", "假设"), ("review", "复盘")):
                     if row.get(field):
                         lines += ["", label + " · " + fmt(row[field])]
@@ -288,7 +324,9 @@ def render(facts):
         if a["changes"]:
             lines += ["", "每项变化对应整个版本，不能据此归因到某个文件。"]
     lines += ["", "## 核对依据", "", "- 评估边界 " + fmt(facts.get("boundaryId")),
-              "- 策略摘要 " + fmt(facts.get("policyHash"))]
+              "- 策略摘要 " + fmt(facts.get("policyHash")),
+              "- 配置版本 " + fmt(facts.get("configVersion")),
+              "- 公式版本 " + fmt(facts.get("formulaVersion"))]
     for key, value in (facts.get("usage") or {}).get("values", {}).items():
         lines.append("- " + fmt(key) + " " + fmt(value))
     for key in (facts.get("usage") or {}).get("missing", []):

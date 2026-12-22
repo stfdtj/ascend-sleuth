@@ -1309,12 +1309,17 @@ def build_proposal_detail(rows: List[Dict[str, Any]], store: Any, key: str,
             row = None
         if isinstance(row, dict):
             data = dict_of(row.get("data"))
+            proposal_ref = dict_of(dict_of(data.get("experiment")).get("proposal_ref"))
+            artifact = dict_of(dict_of(data.get("proposal")).get("artifact"))
             result["records"].append({
                 "eventId": str(row.get("event_id") or ""),
                 "experimentId": experiment_id,
                 "decision": decision_of(data),
                 "evaluation": evaluation_of(data),
                 "source": source_of(data),
+                "baseRev": text_of(proposal_ref.get("base_rev") or artifact.get("base_rev")),
+                "patchSha256": text_of(proposal_ref.get("patch_sha256")
+                                       or artifact.get("sha256")),
                 "at": str(row.get("at") or ""),
             })
     return result

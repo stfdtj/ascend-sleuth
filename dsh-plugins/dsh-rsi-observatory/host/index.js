@@ -15,9 +15,10 @@
 // 不用 connection.rpc.handle（owner 绑在 connection 服务自己的 ctx，注册时读不到 webServer）。
 
 import { randomUUID } from 'node:crypto'
-import { promises as fsp } from 'node:fs'
+import { promises as fsp, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const CHANNEL = '/rsi-observatory'
 const MAX_BODY_BYTES = 1024 * 1024
@@ -31,6 +32,7 @@ const PREP_ACTIONS = new Set([
   'proposal-export', 'proposal-delivery', 'proposal-prs',
   'proposal-refs', 'proposal-refresh-main', 'proposal-pr-defaults', 'proposal-pr-preview', 'proposal-pr-create',
   'proposal-batch-preview', 'proposal-batch-validate', 'proposal-batch-prepare', 'proposal-batch-create',
+  'proposal-pr-task', 'proposal-pr-bind', 'proposal-pr-session',
   'validation-package', 'validation-packages', 'validation-package-load',
   'config-render',
   'scenario-files',
@@ -39,7 +41,10 @@ const PREP_ACTIONS = new Set([
   'seed-files', 'seed-slice',
   'mount', 'explore-state',
   'effective', 'materials', 'protocol', 'generate', 'preps', 'prep-load',
+  'plan',
   'material-matches', 'report-history', 'metric-review', 'runs', 'run-monitor', 'run-start', 'run-control', 'run-session', 'run-session-bind',
+  'material-request',
+  'isolation-check',
   'candidate-read', 'candidate-fork', 'candidate-proposal', 'proposal-candidate', 'validation-save', 'validation-task',
   'validation-read', 'judge-preview', 'validation-finalize',
 ])
@@ -49,6 +54,8 @@ const READ_PREP_ACTIONS = new Set([
   'bootstrap', 'preps', 'validation-packages', 'validation-package-load', 'prep-load',
   'traces', 'attributions', 'proposal-tasks', 'proposal-refs',
   'effective', 'seed-files', 'read', 'config-render', 'validate',
+  'plan',
+  'isolation-check',
   'config-backups', 'config-restore',
   'materials', 'protocol', 'scenario-files', 'runs', 'run-monitor', 'report-history',
   'candidate-read', 'proposal-candidate', 'proposal-compare', 'validation-read',
@@ -63,6 +70,19 @@ const PARETO_METRICS = new Set([
 ])
 const PYTHON_RE = /^[A-Za-z0-9._:/\\-]+(?: -3)?$/
 const PYTHON_CANDIDATES = ['python3', 'python', 'py -3']
+
+const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+function readPluginVersion() {
+  try {
+    const manifest = JSON.parse(readFileSync(path.join(PACKAGE_DIR, 'package.json'), 'utf8'))
+    return typeof manifest.version === 'string' ? manifest.version : ''
+  } catch (error) {
+    return ''
+  }
+}
+const PLUGIN_VERSION = readPluginVersion()
+console.error('[dsh-rsi-observatory] 加载版本 ' + (PLUGIN_VERSION || '未知')
+  + '：' + PACKAGE_DIR)
 
 function codedError(code, message, details) {
   const error = new Error(message)
@@ -493,6 +513,11 @@ export function apply(ctx, config) {
     if (!instruction.trim() || instruction.length > 200000) {
       throw codedError('E_ARGS', '实验指令为空或超过 200000 个字符')
     }
+    const memory = memoryGuard()
+    if (!memory.ok) {
+      throw codedError('E_MEMORY_GUARD',
+        '实验会话要求关闭记忆注入、检索和历史继承：' + memory.reason, memory.details || {})
+    }
     const controller = ctx.get('sessionController')
     const cwd = await pickRepo(paneSessionId)
     if (!cwd) throw codedError('E_NO_REPO', '定位不到含 ' + SCRIPT_REL + ' 的检出')
@@ -574,6 +599,43 @@ export function apply(ctx, config) {
     return { ok: true, sessionId: agentSessionId, run: bound.run || null }
   }
 
+  function memoryGuard() {
+    const tools = ctx.get('tools')
+    if (!tools || typeof tools.getAll !== 'function') {
+      return { ok: false, reason: '宿主没有提供工具清单，无法确认记忆检索已关闭' }
+    }
+    let rows
+    try {
+      rows = tools.getAll()
+    } catch (error) {
+      return { ok: false, reason: '无法读取宿主工具清单：' + String((error && error.message) || error) }
+    }
+    const memoryTools = (Array.isArray(rows) ? rows : []).filter((tool) => {
+      const name = String((tool && tool.name) || '')
+      const description = String((tool && tool.description) || '')
+      return /memoir/i.test(name)
+        || /(^|[_:.-])memory([_:.-]|$)/i.test(name)
+        || /mcp__[^_]*memory/i.test(name)
+        || /memoir/i.test(description)
+    }).map((tool) => String(tool.name || ''))
+    if (memoryTools.length) {
+      return { ok: false, reason: '宿主仍提供记忆工具：' + memoryTools.join('、')
+        + '；请先停用记忆插件或 MCP 后重试', details: { memoryTools } }
+    }
+    const editor = ctx.get('configEditor')
+    if (editor && typeof editor.entries === 'function') {
+      let entries = []
+      try { entries = editor.entries() || [] } catch (error) { entries = [] }
+      const mounted = entries.filter((entry) => entry && entry.disabled !== true
+        && /memoir|memory/i.test(String(entry.name || ''))).map((entry) => String(entry.name))
+      if (mounted.length) {
+        return { ok: false, reason: '宿主仍挂载记忆插件：' + mounted.join('、')
+          + '；请先停用后再开始实验', details: { plugins: mounted } }
+      }
+    }
+    return { ok: true }
+  }
+
   async function handlePrep(payload) {
     const sessionId = payload && typeof payload.sessionId === 'string' ? payload.sessionId : ''
     const action = payload && typeof payload.action === 'string' ? payload.action : ''
@@ -582,6 +644,25 @@ export function apply(ctx, config) {
     if (action === 'design-session') return startRunSession(sessionId, body, true)
     if (action === 'run-session') {
       return startRunSession(sessionId, body)
+    }
+    if (action === 'proposal-pr-session') {
+      const task = await runPrep(sessionId, 'proposal-pr-task', body)
+      if (!task || task.ok === false) return task
+      if (task.alreadySubmitted) return task
+      if (task.existingSessionId) {
+        return { ok: true, sessionId: task.existingSessionId, reused: true, pendingKey: task.pendingKey }
+      }
+      const created = await startRunSession(sessionId, { instruction: task.instruction }, true)
+      if (task.pendingKey) {
+        try {
+          await runPrep(sessionId, 'proposal-pr-bind', {
+            pendingKey: task.pendingKey, agentSessionId: created.sessionId,
+          })
+        } catch (error) {
+          created.warning = '提 PR 会话已创建，但任务关联保存失败：' + String((error && error.message) || error)
+        }
+      }
+      return created
     }
     if (!READ_PREP_ACTIONS.has(action)) {
       const result = await runPrep(sessionId, action, body)
@@ -605,6 +686,9 @@ export function apply(ctx, config) {
     const key = 'prep:' + sessionId + ':' + action + ':' + JSON.stringify(body)
     const forceRefresh = Boolean(payload && payload.refresh) || Boolean(body && body.refresh)
     const result = await cached(key, forceRefresh, () => runPrep(sessionId, action, body))
+    if (action === 'mount' && result && typeof result === 'object') {
+      result.pluginVersion = PLUGIN_VERSION
+    }
     return withSessionStates(action, result)
   }
 
@@ -716,5 +800,6 @@ export const __test = {
   PREP_ACTIONS,
   ID_RE,
   PARETO_METRICS,
+  PLUGIN_VERSION,
   runShell,
 }

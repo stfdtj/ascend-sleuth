@@ -7,7 +7,25 @@ import sys
 import time
 from pathlib import Path
 
+from .experiment_session import action_binding, binding_matches
+from .memory_policy import require_memory_receipt
 from .samples import SampleStore
+
+
+def detect_backend():
+    """返回 (后端名, 路径)；Windows 优先 Windows Sandbox，Linux 优先 bubblewrap。"""
+    if sys.platform == "win32":
+        exe = shutil.which("WindowsSandbox") or shutil.which("WindowsSandbox.exe")
+        if exe:
+            return "windows-sandbox", exe
+        return None, "Windows 未找到 Windows Sandbox（WindowsSandbox.exe），未降级为普通进程"
+    if sys.platform.startswith("linux"):
+        exe = shutil.which("bwrap")
+        if exe:
+            return "bubblewrap", exe
+        return None, "Linux 未找到 bubblewrap（bwrap），未降级为普通进程"
+    return None, ("当前平台 " + sys.platform
+                  + " 不支持 Windows Sandbox 或 bubblewrap，未降级为普通进程")
 
 
 def identity(directory, commands):
@@ -35,14 +53,19 @@ def identity(directory, commands):
 
 
 def invoke(directory, role, command, payload, timeout):
-    sandbox = shutil.which("bwrap")
-    if sys.platform != "linux" or not sandbox:
-        raise ValueError("独立执行需要 Linux 与 bubblewrap，未降级为普通执行")
+    backend, detail = detect_backend()
+    if not backend:
+        raise ValueError("独立执行不可用：" + str(detail))
     if role not in ("worker", "target", "judge") or not command:
         raise ValueError("独立执行缺少角色或命令")
     assets = directory.resolve() / role
     if assets.is_symlink() or not assets.is_dir():
         raise ValueError("请提供独立的角色程序目录")
+    if backend == "windows-sandbox":
+        result = _invoke_windows_sandbox(assets, command, payload, timeout, detail)
+        result["_isolation"] = {"backend": backend}
+        return result
+    sandbox = detail
     argv = [sandbox, "--die-with-parent", "--new-session", "--unshare-all",
             "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
             "--setenv", "HOME", "/tmp", "--setenv", "PYTHONNOUSERSITE", "1",
@@ -60,7 +83,76 @@ def invoke(directory, role, command, payload, timeout):
     result = json.loads(process.stdout)
     if not isinstance(result, dict):
         raise ValueError("执行回执必须为对象")
+    result["_isolation"] = {"backend": backend}
     return result
+
+
+def _powershell_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _invoke_windows_sandbox(assets, command, payload, timeout, sandbox):
+    """通过 Windows Sandbox 的映射目录运行角色程序；输入输出只经临时目录交换。"""
+    import tempfile
+    import xml.sax.saxutils as saxutils
+    with tempfile.TemporaryDirectory(prefix="rsi-sandbox-") as temp:
+        work = Path(temp)
+        payload_path = work / "payload.json"
+        payload_path.write_text(json.dumps(payload), encoding="utf-8")
+        script = (
+            "$ErrorActionPreference='Stop'\n"
+            "Set-Location 'C:\\executor'\n"
+            "$p = Start-Process -FilePath " + _powershell_quote(command[0])
+            + " -ArgumentList @(" + ",".join(_powershell_quote(part) for part in command[1:])
+            + ") -WorkingDirectory 'C:\\executor' -RedirectStandardInput 'C:\\work\\payload.json'"
+              " -RedirectStandardOutput 'C:\\work\\stdout.txt'"
+              " -RedirectStandardError 'C:\\work\\stderr.txt' -PassThru -NoNewWindow\n"
+            "$p.WaitForExit()\n"
+            "Set-Content -Path 'C:\\work\\exitcode.txt' -Value $p.ExitCode\n"
+        )
+        (work / "run.ps1").write_text(script, encoding="utf-8")
+        config = (
+            "<Configuration>\n"
+            "  <MappedFolders>\n"
+            "    <MappedFolder><HostFolder>" + saxutils.escape(str(assets))
+            + "</HostFolder><SandboxFolder>C:\\executor</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>\n"
+            "    <MappedFolder><HostFolder>" + saxutils.escape(str(work))
+            + "</HostFolder><SandboxFolder>C:\\work</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>\n"
+            "  </MappedFolders>\n"
+            "  <LogonCommand>\n"
+            "    <Command>powershell -NoProfile -ExecutionPolicy Bypass -File C:\\work\\run.ps1</Command>\n"
+            "  </LogonCommand>\n"
+            "</Configuration>\n"
+        )
+        config_path = work / "run.wsb"
+        config_path.write_text(config, encoding="utf-8")
+        try:
+            process = subprocess.Popen([sandbox, str(config_path)],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            raise ValueError("Windows Sandbox 启动失败：" + str(exc)) from exc
+        exitcode = work / "exitcode.txt"
+        deadline = time.monotonic() + max(1, int(timeout))
+        try:
+            while time.monotonic() < deadline:
+                if exitcode.is_file():
+                    break
+                time.sleep(0.2)
+            else:
+                raise ValueError("Windows Sandbox 执行超时，未降级为普通进程")
+            code = int(exitcode.read_text(encoding="utf-8").strip())
+            if code:
+                raise ValueError("Windows Sandbox 执行失败，退出码 " + str(code))
+            stdout = (work / "stdout.txt").read_text(encoding="utf-8")
+        finally:
+            try:
+                process.kill()
+            except OSError:
+                pass
+        result = json.loads(stdout)
+        if not isinstance(result, dict):
+            raise ValueError("执行回执必须为对象")
+        return result
 
 
 def meter(events):
@@ -93,16 +185,24 @@ def dispatch(session, pending, actor, command, judge, directory, timeout):
     if not session.prep.get("bundle") or not session.evaluation_boundary:
         raise ValueError("独立执行要求已冻结的工作台执行包")
     action = pending["action"]
+    expected_binding = pending.get("candidate")
+    if isinstance(expected_binding, dict):
+        actual_binding = action_binding(action, str(expected_binding.get("side") or ""))
+        if not binding_matches(expected_binding, actual_binding):
+            raise ValueError("待执行候选的文件摘要与已绑定候选不一致，拒绝执行")
     if action["kind"] != "evaluate":
         if actor != "worker":
             raise ValueError("不支持该角色的独立动作")
         start = time.monotonic()
         result = invoke(directory, actor, command, pending, timeout)
+        isolation = result.pop("_isolation", None)
         if session.prep.get("optimization"):
             elapsed = round((time.monotonic() - start) * 1000)
             calls = fresh_calls(session, result.pop("events", None))
             tokens = sum(c["input"] + c["output"] for c in calls)
             result.update(calls=calls, usage={"tokens": tokens, "elapsed_ms": elapsed})
+        if isolation:
+            result["isolation"] = isolation
         return result
     if not judge:
         raise ValueError("独立执行需要独立的评分命令")
@@ -113,9 +213,9 @@ def dispatch(session, pending, actor, command, judge, directory, timeout):
         key: action[key] for key in ("skill", "files") if key in action}}
     start = time.monotonic()
     answer = invoke(directory, "target", command, payload, timeout)
+    isolation = answer.pop("_isolation", None)
     elapsed = round((time.monotonic() - start) * 1000)
-    if answer.get("memory_used") or answer.get("memory_disabled") is False:
-        raise ValueError("诊断执行器报告 Memory 未禁用，拒绝评分")
+    memory = require_memory_receipt(answer)
     if "output" not in answer:
         raise ValueError("诊断执行器必须返回 output")
     calls = fresh_calls(session, answer.get("events")) if session.prep.get("optimization") else []
@@ -127,7 +227,17 @@ def dispatch(session, pending, actor, command, judge, directory, timeout):
             raise ValueError("缺少独立的诊断步骤记录或步骤编号重复")
     verdict = invoke(directory, "judge", judge, {
         "input": sample.input, "expected": sample.expected, "output": answer["output"]}, timeout)
-    result = {"memory_disabled": True, "score": verdict.get("score"), "usage": {"elapsed_ms": elapsed}}
+    if isolation is None:
+        isolation = verdict.pop("_isolation", None)
+    else:
+        verdict.pop("_isolation", None)
+    result = {"memory_disabled": memory["memory_disabled"],
+              "memory_used": memory["memory_used"],
+              "score": verdict.get("score"), "usage": {"elapsed_ms": elapsed}}
+    if isolation:
+        result["isolation"] = isolation
+    if isinstance(expected_binding, dict):
+        result["candidate"] = dict(expected_binding)
     if not pending.get("eval") and isinstance(verdict.get("feedback"), str):
         result["feedback"] = verdict["feedback"]
     if calls:
