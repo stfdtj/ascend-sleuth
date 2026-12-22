@@ -92,6 +92,15 @@ class PrepTest(unittest.TestCase):
         data.update(overrides)
         return data
 
+    def test_material_matches_are_scoped_to_one_request(self):
+        request = {"requestId": "a" * 32}
+        rows = [{"id": "S-1", "source": "trace", "reason": "匹配现象"}]
+        prep.material_matches(self.root, self.base, dict(request, matches=rows))
+        self.assertEqual(prep.material_matches(self.root, self.base, request)["matches"], rows)
+        self.assertFalse(prep.material_matches(self.root, self.base, {"requestId": "b"*32})["ready"])
+        with self.assertRaises(prep.PrepError):
+            prep.material_matches(self.root, self.base, dict(request, matches=[dict(rows[0], id="unknown")]))
+
     def test_bootstrap_lists_native_surfaces(self):
         data = prep.action_bootstrap(self.root, self.base)
         self.assertTrue(data["ok"])
@@ -363,6 +372,56 @@ class PrepTest(unittest.TestCase):
         self.assertEqual(command.returncode, 0, command.stderr)
         raw = json.loads(Path(pair["state"]).read_text(encoding="utf-8"))
         self.assertEqual(raw["loop"]["state"]["samples"], ["S-1"])
+        self.assertEqual(raw["automation"]["verification"]["reserved"], 2)
+        update = {"prepId": pair["prepId"], "command": "adjust", "maxRounds": 4,
+                  "optimization": {"tokens": False, "steps": True, "weights": {"steps": 2},
+                                   "verificationBudget": 1, "searchTokens": 2000}}
+        self.assertTrue(prep.action_run_control(self.root, self.base, update)["ok"])
+        command = run_cli("experiment", "arms", "next", "--state", pair["state"])
+        self.assertEqual(command.returncode, 0, command.stderr)
+        raw = json.loads(Path(pair["state"]).read_text(encoding="utf-8"))
+        self.assertEqual(raw["automation"]["verification"]["reserved"], 0)
+        self.assertEqual(raw["loop"]["state"]["optimization"]["weights"], {"steps": 2})
+        from argparse import Namespace
+        from unittest.mock import patch
+        from evolve.cli.arms import cmd_arms_drive
+        from evolve import isolated_executor
+        update["optimization"] = {"tokens": True, "steps": False, "verificationBudget": 2}
+        update["maxRounds"] = 1
+        self.assertTrue(prep.action_run_control(self.root, self.base, update)["ok"])
+        with tempfile.TemporaryDirectory() as folder:
+            for role in ("worker", "target", "judge"):
+                (Path(folder) / role).mkdir()
+            calls = []
+            def invoke(directory, role, command, payload, timeout):
+                if role == "worker":
+                    action = payload["action"]
+                    return {"text": "updated", "change": "减少读取", "attribution": "重复读取",
+                            "evidence": "探索调用轨迹", "hypothesis": "复用数据减少调用",
+                            "events": [{"request_id": "w1", "input_tokens": 10, "output_tokens": 2}],
+                            **({"files": {k: v + " updated" for k, v in action["files"].items()}}
+                               if action.get("files") else {})}
+                if role == "judge":
+                    return {"score": 1}
+                self.assertEqual(set(payload), {"input", "candidate"})
+                calls.append(payload["candidate"])
+                return {"output": "ok", "diagnosis_steps": ["read"],
+                        "events": [{"request_id": str(len(calls)), "output_tokens": 5,
+                                    "input_tokens": 60 if "updated" in str(calls[-1]) else 95}]}
+            args = Namespace(state=pair["state"], isolated_executor_dir=folder,
+                             target_command='["target"]', worker_command='["worker"]',
+                             judge_command='["judge"]', timeout=5, max_actions=10)
+            with patch.object(isolated_executor, "invoke", side_effect=invoke):
+                self.assertEqual(cmd_arms_drive(args), 0)
+            raw = json.loads(Path(pair["state"]).read_text(encoding="utf-8"))
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[:2], calls[2:])
+            self.assertEqual(raw["arm_results"][0]["verification"]["status"], "passed")
+            self.assertEqual(raw["automation"]["verification"]["used"], 2)
+            self.assertEqual(len(raw["automation"]["executions"]), 5)
+            totals = prep._monitor_budget(raw)["totals"]
+            self.assertEqual(totals["tokens"]["used"], 342)
+            self.assertEqual(totals["target_runs"]["used"], 4)
         known = self.root / "knowledge" / "S-2.yaml"
         known.parent.mkdir(exist_ok=True)
         known.write_text("answer: leaked", encoding="utf-8")

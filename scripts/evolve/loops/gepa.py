@@ -282,6 +282,7 @@ class AgentRsiSession:
                     self.rounds.append(decide(self, candidate))
         elif kind == "reflect":
             if self.optimization:
+                self.budget.used["tokens"] = self.budget.spent("tokens") + (result.get("usage") or {}).get("tokens", 0)
                 note = result.get("change")
                 if not isinstance(note, str) or not note.strip():
                     raise GepaError("请在 change 中说明本轮归因、修改思路与目标")
@@ -365,7 +366,7 @@ class AgentRsiSession:
             "calls": self.calls,
             "max_metric_calls": self.max_metric_calls,
             "budget": self.budget.to_dict(),
-            "optimization_rounds": list(self.rounds),
+            "costs": self.costs, "optimization_rounds": list(self.rounds),
             "token_usage": self.token_usage,
             "cost_increase_ratio": self.cost_increase_ratio,
             "population": len(self.candidates),

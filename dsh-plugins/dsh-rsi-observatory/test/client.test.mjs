@@ -2910,7 +2910,46 @@ test('样本弹窗关闭撤销勾选，单独粘贴网址和路径可请求查�
   await button.props.onClick()
   assert.match(sent,/禁止读取 Memory/)
   assert.match(sent,/等待选择/)
+  assert.match(sent,/material-matches/)
+  assert.match(sent,/"requestId":"[0-9a-f]{32}"/)
   assert.equal(JSON.parse(sent.split('\n').at(-1)).materials,materials)
+})
+
+test('材料匹配回填只显示可探索样本，保持未勾选',async()=>{
+  const runtime=makeStatefulRuntime()
+  let tick,requestId
+  const {plugin}=loadPlugin({},runtime.React,{setTimeout:fn=>{tick=fn},clearTimeout(){}})
+  const props={boot:BOOT,runs:[],intent:{materials:'trace-A'},prep:async(action,payload)=>{
+    if(action==='design-session'){
+      requestId=payload.instruction.match(/"requestId":"([^"]+)"/)[1]
+      return {ok:true,sessionId:'session-a'}
+    }
+    if(action==='material-matches'&&payload.requestId===requestId)return {ok:true,ready:true,matches:[
+      {id:'S-EVAL',source:'trace-A',reason:'命中日志'},
+      {id:'S-TEST',source:'trace-B',reason:'禁止回填'}]}
+    return {ok:true,runs:[]}
+  }}
+  const draw=()=>runtime.render(plugin.__test.DesignExperiment,props,1)
+  let tree=await draw()
+  await findRuntimeButton(tree,'查找样本').props.onClick()
+  await draw()
+  await tick()
+  tree=await draw()
+  assert.match(runtimeText(tree),/命中日志/)
+  assert.doesNotMatch(runtimeText(tree),/禁止回填/)
+  assert.ok(findRuntimeButton(tree,'选择样本 · 已选 0 条'))
+})
+
+test('候选图保留重合点，使用历史权重解释当轮决策',async()=>{
+  const runtime=makeStatefulRuntime()
+  const {plugin}=loadPlugin({},runtime.React)
+  const arm={bestId:'c1',chart:[{id:'seed',tokens:100,quality:1},{id:'c1',tokens:100,quality:1}],
+    rounds:[{number:1,candidate:'c1',change:'优化日志',reason:'步骤降低',
+      policy:{steps:true,weights:{steps:3}},incremental:{steps:20},cumulative:{steps:20}}]}
+  const tree=await runtime.render(plugin.__test.OptimizationChart,{arm,policy:{tokens:true}},1)
+  assert.match(runtimeText(tree),/20.000 × 3/)
+  assert.match(runtimeText(tree),/原版 · 100.00/)
+  assert.match(runtimeText(tree),/第 1 轮 · 100.00/)
 })
 
 test('AlphaEvolve 用场景文件生成提案选择任务',async()=>{

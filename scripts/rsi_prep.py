@@ -2031,7 +2031,11 @@ def _commands(root: Path, spec_file: Path, state: Path,
         + " --source-run-id <candidate 所在 run_id>"
         + " --source-candidate-id <candidate id>"
     )
-    return {"init": init, "next": next_cmd, "apply": apply_eval,
+    drive = (next_cmd.replace("arms next", "arms drive", 1)
+             + " --isolated-executor-dir <受信执行目录>"
+             + " --target-command '<目标程序 JSON argv>' --worker-command '<优化程序 JSON argv>'"
+             + " --judge-command '<评分程序 JSON argv>' --max-actions 1")
+    return {"init": init, "drive": drive, "next": next_cmd, "apply": apply_eval,
             "applyReflect": apply_reflect, "applyMerge": apply_merge,
             "applyOptimize": apply_optimize,
             "result": result, "handoff": handoff}
@@ -2063,6 +2067,18 @@ def _task_markdown(draft: Dict[str, Any], spec: Dict[str, Any],
     goal = str(draft.get("goal") or "").strip() or "未填写"
     rules = [str(item).strip() for item in draft.get("userRules") or []
              if str(item).strip()]
+    if draft.get("optimization"):
+        return "\n".join([
+            f"# 自主优化任务 · {spec['id']}", "", goal, "",
+            "按 skills/evolve-drive/SKILL.md 的逐轮约定执行。禁止读取 Memory、历史对话和答案。",
+            "已初始化的任务直接恢复。只用受信的 Linux 离线程序，缺少隔离环境就停止。",
+            "每次推进一个动作。状态为 limit 时继续，暂停或待确认时等待，done 时登记结果。",
+            "验证阶段会自动派发原版和最终候选的独立复测。禁止手填回执。",
+            "修改时返回 attribution、evidence、hypothesis 和修改说明，诊断时返回 output、events、diagnosis_steps。",
+            "多文件候选返回完整 files。目标程序只能接收当前问题和候选。",
+            "", "实际命令中的参数由执行机提供，三个命令使用 JSON 字符串数组。",
+            "", "~~~bash", commands["drive"], "~~~", "", "结束后登记结果", "",
+            "~~~bash", commands["result"], "~~~", "", *rules, ""])
     lines = [
         f"# 实验任务：{spec['id']}", "", MEMORY_RULE,
         "",
@@ -2478,6 +2494,10 @@ def _monitor_event(entry: Dict[str, Any], experiment_id: str) -> Dict[str, Any]:
         "sampleId": str(record.get("sample_id") or record.get("sampleId") or "") or None,
         "score": record.get("score"),
         "tokens": record.get("tokens"),
+        "steps": record.get("steps"),
+        "verification": record.get("verification"),
+        "repeat": record.get("repeat"),
+        "elapsedMs": (record.get("usage") or {}).get("elapsed_ms") if isinstance(record.get("usage"), dict) else None,
         "reason": clip(record.get("reason") or "", 1000),
         "loop": str(record.get("loop") or "") or None,
         "runId": str(record.get("run") or "") or None,
@@ -2524,6 +2544,8 @@ def _monitor_evaluations(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         scope = "eval" if event.get("eval") else "search"
         logical_id = f"{scope}:{arm or '-'}:{candidate or '-'}:{sample}"
+        if event.get("verification"):
+            logical_id += f":{event['verification']}:{event['repeat']}"
         rows.append({
             "evaluationId": f"{logical_id}#{event['seq']}",
             "logicalId": logical_id,
@@ -2538,6 +2560,8 @@ def _monitor_evaluations(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "sampleId": sample,
             "score": event.get("score"),
             "tokens": event.get("tokens"),
+            "steps": event.get("steps"), "elapsedMs": event.get("elapsedMs"),
+            "verification": event.get("verification"), "repeat": event.get("repeat"),
             "seq": event.get("seq"),
         })
     return rows
@@ -2684,6 +2708,13 @@ def _monitor_budget(state: Dict[str, Any]) -> Dict[str, Any]:
         if count > measurement.get("coverage", {}).get("tokens", 0):
             tokens_known = False
     automation = state.get("automation") if isinstance(state.get("automation"), dict) else {}
+    if automation.get("executions"):
+        records = automation["executions"]
+        used["tokens"] = sum(c["input"] + c["output"] for entry in records for c in entry["calls"])
+        used["target_runs"] = sum(entry["kind"] == "evaluate" for entry in records)
+        used["worker_calls"] = len(records) - used["target_runs"]
+        tokens_known = True
+        limits["target_runs"] += (automation.get("verification") or {}).get("reserved", 0)
     automation_limits = automation.get("limits") if isinstance(automation.get("limits"), dict) else {}
     totals = {
         "target_runs": {"used": used["target_runs"], "limit": limits["target_runs"] or None},
@@ -2871,7 +2902,13 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
             if isinstance(item, dict):
                 snapshots[(name, str(item.get("id")))] = item
         usage_by_arm[name] = result.get("token_usage") or {}
+        from evolve.search_report import coordinates
+        scores = {c["id"]: c["scores"] for c in result.get("candidates") or []
+                  if ids and set(c.get("scores") or {}) == set(ids)
+                  and all(type(v) in (int, float) for v in c["scores"].values())}
         arm_rows.append({
+            "chart": coordinates(result, scores, set(ids)),
+            "incomplete": len(result.get("candidates") or []) - len(scores),
             "arm": name, "loop": loop_id, "monitor": monitor,
             "actions": [action.to_dict() for action in registered.actions] if registered else [],
             "active": index >= len(state.get("arm_results") or []),
@@ -3020,7 +3057,8 @@ def action_run_monitor(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
         "finishedAt": run.get("finished_at") or row.get("finishedAt"),
         "policyInfo": _monitor_policy(bundle),
         "environment": row.get("environment"),
-        "optimization": row.get("optimization"),
+        "optimization": (state.get("prep") or {}).get("optimization") or row.get("optimization"),
+        "verificationBudget": (state.get("automation") or {}).get("verification"),
         "adjustments": (state.get("automation") or {}).get("adjustments", []),
         "anchor": anchor(decisions["next"]),
         "historyAnchor": anchor(events[0]["seq"]) if full and events else None,
@@ -3578,9 +3616,33 @@ def action_run_control(root: Path, base: Path, payload: Dict[str, Any]) -> Dict[
                     return {"ok": False, "errors": ["只能在优化期间设置 1 到 1000 轮"]}
                 note = str(payload.get("instruction") or "").strip()[:1000]
                 changes = session.automation.setdefault("adjustments", [])
-                changes.append({"maxRounds": limit, "instruction": note, "at": _now_stamp()})
-                if session.loop and hasattr(session.loop, "optimization"):
-                    session.loop.optimization = dict(session.loop.optimization, maxRounds=limit)
+                from evolve.loops.optimization import GOALS, validate
+                patch = payload.get("optimization", {})
+                if not isinstance(patch, dict) or set(patch) - set(GOALS) - {"weights", "verificationBudget", "searchTokens"}:
+                    return {"ok": False, "errors": ["只能调整目标、权重和验证预算"]}
+                if "searchTokens" in patch and patch["searchTokens"] is not None:
+                    if type(patch["searchTokens"]) is not int or patch["searchTokens"] < 1:
+                        return {"ok": False, "errors": ["探索 Token 上限必须为正整数"]}
+                original = session.prep["optimization"]
+                latest = changes[-1].get("policy", original) if changes else original
+                policy = dict(latest, **patch, maxRounds=limit)
+                if policy.get("searchTokens") is None:
+                    policy.pop("searchTokens", None)
+                try:
+                    validate(policy)
+                except ValueError as exc:
+                    return {"ok": False, "errors": [str(exc)]}
+                loop = session.loop
+                rounds = getattr(loop, "rounds", [])
+                busy = bool(loop and (len(loop.candidates) > len(rounds) + 1 or
+                            (session.pending or {}).get("action", {}).get("kind") in ("reflect", "optimize")))
+                if limit < len(rounds) + int(busy):
+                    return {"ok": False, "errors": ["轮数上限不能低于已开始的轮次"]}
+                changes.append({"maxRounds": limit, "instruction": note, "at": _now_stamp(),
+                                "policy": policy, "previous": original, "pending": True,
+                                "effectiveRound": len(rounds) + int(busy) + 1})
+                if not busy:
+                    session.activate_adjustment()
             elif command == "pause":
                 if session.phase == "done":
                     raise ExperimentError("实验已经结束")
@@ -5862,7 +5924,38 @@ def action_explore_state(root: Path, base: Path, payload: Optional[Dict[str, Any
     }
 
 
+def material_matches(root, base, payload):
+    key = payload.get("requestId")
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{32}", key):
+        raise PrepError("E_MATERIAL", "材料请求编号无效")
+    folder = base / "workspace" / "material-matches"
+    if folder.is_symlink() or not folder.resolve().is_relative_to(base.resolve()):
+        raise PrepError("E_MATERIAL", "材料目录越界")
+    path = folder / (key + ".json")
+    if path.is_symlink():
+        raise PrepError("E_MATERIAL", "材料结果不能是链接")
+    if "matches" not in payload:
+        return _read_json(path) or {"ok": True, "ready": False}
+    rows = payload["matches"]
+    if not isinstance(rows, list) or len(rows) > 200:
+        raise PrepError("E_MATERIAL", "样本匹配结果应为列表，最多 200 条")
+    available = {s.id for s in SampleStore(base=base).read_all() if s.status == "active"}
+    matches = []
+    for item in rows:
+        if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or item["id"] not in available or any(not isinstance(item.get(k), str)
+                or not item[k].strip() for k in ("source", "reason"))):
+            raise PrepError("E_MATERIAL", "请核对样本编号、来源和匹配依据")
+        matches.append({k: item[k][:240] for k in ("id", "source", "reason")})
+    data = {"ok": True, "ready": True, "matches": matches,
+            "notice": str(payload.get("notice") or "")[:400]}
+    folder.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False))
+    return data
+
+
 ACTIONS = {
+    "material-matches": material_matches,
     "proposal-pr-agent-defaults": lambda r, b, p: _delivery_action(r, b, p, "agent-defaults"),
     "proposal-pr-agent-task": lambda r, b, p: _delivery_action(r, b, p, "agent-task"),
     "trace-step": lambda root, base, payload: _attribution(

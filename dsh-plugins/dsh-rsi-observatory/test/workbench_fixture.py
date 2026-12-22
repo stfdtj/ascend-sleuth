@@ -250,7 +250,7 @@ def build(target):
                "--policy", str(bundle / "policy.yaml"))
     run_evolve("experiment", "arms", "next", "--state", str(state_path))
     run_evolve("experiment", "arms", "apply", "--state", str(state_path),
-               "--kind", "evaluate", "--score", "0.2", "--feedback", "路由未命中",
+               "--kind", "evaluate", "--memory-disabled", "--score", "0.2", "--feedback", "路由未命中",
                "--tokens", "50")
     run_evolve("experiment", "arms", "next", "--state", str(state_path))
     reflect = target / "smoke-reflect.txt"

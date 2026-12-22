@@ -65,6 +65,30 @@ class ExperimentSession:
         self.arm_seed_sources: Dict[str, Dict[str, Any]] = {}
 
     # -- 状态推进 -------------------------------------------------------
+    def reserve_verification(self):
+        # Separate verification pool, never exposed to the search loop's Budget.
+        policy = self.prep["optimization"]
+        ids = self.spec.samples[self.spec.eval_role]
+        groups = [arm for arm in self.spec.arms if arm.loop in ("gepa", "reapo")]
+        required = 2 * len(ids) * policy.get("repetitions", 1) * len(groups)
+        limit = policy.get("verificationBudget", required)
+        separate = all(not set(ids).intersection(s for rows in self.spec.data_for(arm).values()
+                                                  for s in rows) for arm in groups)
+        self.automation["verification"] = {
+            "required": required, "limit": limit, "separate": separate,
+            "reserved": required if separate and required <= limit else 0,
+            "used": self.automation.get("verification", {}).get("used", 0)}
+
+    def activate_adjustment(self):
+        changes = self.automation.get("adjustments", [])
+        if changes and changes[-1].get("pending"):
+            item = changes[-1]
+            item["pending"] = False
+            self.prep["optimization"] = item["policy"]
+            if self.loop:
+                self.loop.optimization = dict(item["policy"])
+            self.reserve_verification()
+
     def next_action(self) -> Dict[str, Any]:
         if self.phase == "done" or self.stop_reason in ("user_stop", "time_limit", "target_score"):
             return {"kind": "stop", "reason": self.stop_reason or "complete"}
@@ -88,9 +112,22 @@ class ExperimentSession:
         if self.phase == "arm" and self.loop is None:
             self._start_arm()
         if self.phase == "arm":
-            action = self.loop.next_action()
-            if action["kind"] in ("reflect", "optimize") and self.automation.get("adjustments"):
-                action["user_update"] = self.automation["adjustments"][-1]["instruction"]
+            token_limit = (self.prep.get("optimization") or {}).get("searchTokens")
+            if token_limit and self.measurements.coverage.get("tokens", 0) != (
+                    self.measurements.evaluation_rollouts + self.measurements.optimizer_calls):
+                action = {"kind": "stop", "reason": "missing_token_usage"}
+            elif token_limit and self.measurements.totals.get("tokens", 0) >= token_limit:
+                action = {"kind": "stop", "reason": "tokens_budget"}
+            else:
+                action = self.loop.next_action()
+            if action["kind"] in ("reflect", "optimize") and self.prep.get("optimization"):
+                action["optimization"] = dict(self.loop.optimization)
+                action["previous_decisions"] = self.loop.rounds[-2:]
+                action["observations"] = self.loop.costs.get(action.get("candidate_id"), {})
+                action["required_review"] = ["attribution", "evidence", "hypothesis"]
+                action["change_direction"] = len(self.loop.rounds) >= 2 and not any(x["accepted"] for x in self.loop.rounds[-2:])
+                updates = [x for x in self.automation.get("adjustments", []) if not x.get("pending")]
+                action["user_update"] = updates[-1]["instruction"] if updates else ""
                 if self.loop.id == "reapo":
                     self.loop.pending = dict(action)
             if action.get("kind") == "stop":
@@ -107,6 +144,9 @@ class ExperimentSession:
         if self.phase == "eval":
             action = self.eval_loop.next_action()
             if self.pair and action["kind"] != "stop":
+                budget = self.automation.get("verification")
+                if budget and budget["used"] >= budget["reserved"]:
+                    raise ExperimentError("独立验证预算已用尽，禁止继续派发")
                 action["verification"] = self.pair["side"]
                 action["repeat"] = len(self.pair["results"]) + 1
             if action.get("kind") == "stop":
@@ -142,16 +182,34 @@ class ExperimentSession:
             raise ExperimentError("result must be an object")
         action = pending["action"]
         self.check_memory(pending, result)
+        if self.prep.get("bundle") and self.prep.get("optimization"):
+            if action["kind"] == "evaluate" and not (self.automation.get("executor_digest") and result.get("calls")):
+                raise ExperimentError("自主优化缺少隔离诊断调用记录")
+            if action["kind"] == "reflect" or (action["kind"] == "optimize" and result.get("tool") == "revise"):
+                review = {}
+                for key in ("attribution", "evidence", "hypothesis"):
+                    value = result.get(key)
+                    if not isinstance(value, str) or not value.strip():
+                        raise ExperimentError("本轮缺少归因、证据或可验证假设 " + key)
+                    review[key] = value.strip()[:500]
+                self.automation["review"] = review
         usage = read_usage(result)
         if pending.get("eval"):
             if self.pair and "tokens" not in usage and type(result.get("tokens")) is int and result["tokens"] >= 0:
                 usage = dict(usage, tokens=result["tokens"])
             self.eval_loop.apply(action, result)
             if self.pair:
+                ledger = self.automation.get("verification")
+                if ledger:
+                    ledger["used"] += 1
                 from .loops.optimization import measured
                 self.pair[self.pair["side"]][action["sample_id"]] = measured(result)
         else:
+            before = len(getattr(self.loop, "rounds", []) or []) if self.prep.get("optimization") else 0
             self.loop.apply(action, result)
+            if self.prep.get("optimization") and len(self.loop.rounds) > before:
+                self.loop.rounds[-1].update(self.automation.pop("review", {}))
+                self.activate_adjustment()
         self.measurements.record(action, usage)
         self.pending = None
         self.approved_action = None
@@ -228,15 +286,17 @@ class ExperimentSession:
         self.loop = spec.factory(cfg)
         if self.loop.id in ("gepa", "reapo"):
             self.loop.optimization = dict(self.prep.get("optimization") or {})
-            if self.loop.optimization and self.automation.get("adjustments"):
-                self.loop.optimization["maxRounds"] = self.automation["adjustments"][-1]["maxRounds"]
+
         self.measurements = Measurements()
         self.phase = "arm"
 
     def _finish_loop(self, stop_reason: str = "") -> None:
         self.measurements.finish()
         result = self.loop.result()
-        result.setdefault("measurements", self.measurements.result())
+        if self.prep.get("optimization"):
+            result["measurements"] = self.measurements.result()
+        else:
+            result.setdefault("measurements", self.measurements.result())
         result["arm"] = self.spec.arms[self.arm_index].name
         result["loop"] = self.spec.arms[self.arm_index].loop
         result["run_id"] = f"{self.spec.id}/{self.spec.arms[self.arm_index].name}"
@@ -248,12 +308,14 @@ class ExperimentSession:
         result["stop_reason"] = stop_reason or str(result.get("stop_reason") or "")
         self.arm_results.append(result)
         if self.prep.get("optimization") and result.get("loop") in ("gepa", "reapo"):
+            if "verification" not in self.automation:
+                self.reserve_verification()
             ids = self.spec.samples[self.spec.eval_role]
             if not result.get("best_id") or result["best_id"] == "seed":
                 result["verification"] = {"status": "unverified", "reason": "没有已采纳的修改"}
             elif not ids or not result.get("search_samples") or set(ids).intersection(result["search_samples"]):
                 result["verification"] = {"status": "unverified", "reason": "缺少与探索集分开的验证样本"}
-            elif len(ids) * 2 * self.prep["optimization"].get("repetitions", 1) > self.prep["optimization"].get("verificationBudget", float("inf")):
+            elif not self.automation["verification"]["reserved"]:
                 result["verification"] = {"status": "unverified", "reason": "独立验证预算不足，未启动对照"}
             else:
                 self.pair = {"side": "baseline", "baseline": {}, "candidate": {}, "results": []}
@@ -301,6 +363,7 @@ class ExperimentSession:
             comparison = paired_decision(policy, ids, pair["baseline"], pair["candidate"])
             for side in ("baseline", "candidate"):
                 comparison[side] = {sid: pair[side][sid]["score"] for sid in ids}
+            comparison["measurements"] = {k: pair[k] for k in ("baseline", "candidate")}
             pair["results"].append(comparison)
             if len(pair["results"]) < policy.get("repetitions", 1):
                 pair.update(side="baseline", baseline={}, candidate={})
@@ -365,6 +428,8 @@ class ExperimentSession:
             "primary_arm": primary,
             "optimization": self.prep.get("optimization") or {},
             "executor_digest": self.automation.get("executor_digest"),
+            "verification_budget": self.automation.get("verification"),
+            "adjustments": self.automation.get("adjustments", []),
             "adjusted_rounds": [a["maxRounds"] for a in self.automation.get("adjustments", [])],
             "primary_eval_score": (primary_result or {}).get("eval_score"),
             "arms": arms,

@@ -35,6 +35,25 @@ class SearchReportTest(unittest.TestCase):
              "decision": {"accepted": False}},
         ]
 
+    def test_six_charts_and_historical_weights(self):
+        from evolve.search_report import PAIRS, frontier_svg
+        from xml.etree import ElementTree
+        result = self._result()
+        result["optimization"] = {"time": True}
+        arm = result["arms"][0]
+        arm["costs"] = {"seed": {"S-1": {"tokens": 100, "steps": 25, "time": 12}},
+                        "c1": {"S-1": {"tokens": 80, "steps": 26, "time": 13}}}
+        arm["optimization_rounds"] = [{"candidate": "c1", "number": 1, "accepted": True,
+            "policy": {"tokens": True, "steps": True}, "change": "减少检索", "reason": "达标",
+            "incremental": {"tokens": 20, "steps": -4}, "gain": 8}]
+        facts = summarize(result, self._rows, "测试", "E")
+        report = render(facts)
+        self.assertIn("20.0000 × 1 − 4.0000 × 1", report)
+        self.assertEqual(report.count(".svg)"), 6)
+        for x, y in PAIRS:
+            pairs = [[p[x], p[y]] for p in facts["arms"][0]["chart"]]
+            ElementTree.fromstring(frontier_svg(pairs, x, y))
+
     def test_policy_and_metering(self):
         result = dict(self._result(), optimization={"tokens": True, "weights": {"tokens": 2}},
                       adjusted_rounds=[4], executor_digest="demo")

@@ -322,7 +322,7 @@ class ReapoLoop:
     def result(self) -> dict:
         best = self._best()
         return {
-            "optimization_rounds": self.rounds,
+            "costs": self.costs, "optimization_rounds": self.rounds,
             "search_samples": list(self.samples),
             "rollback_policy": self.settings["rollback_policy"],
             "loop": self.id, "initial_score": self._score(self.candidates[0]),

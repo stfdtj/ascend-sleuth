@@ -73,6 +73,8 @@ class PairedVerificationTest(unittest.TestCase):
         session = ExperimentSession(spec(arms=[arm("gepa", "gepa", params={"population": 2},
                                                     budget={"target_runs": 8})]))
         session.prep = {"optimization": {"tokens": True, "repetitions": 2, "verificationBudget": budget}}
+        session.reserve_verification()
+        self.assertEqual(session.automation["verification"]["reserved"], 4 if budget >= 4 else 0)
         seen = []
         for _ in range(16):
             pending = session.next_action()
@@ -98,8 +100,26 @@ class PairedVerificationTest(unittest.TestCase):
         if budget < 4:
             self.assertEqual(seen, [])
             return session.arm_results[0]["verification"]
+        self.assertEqual(session.automation["verification"]["used"], 4)
         self.assertEqual(seen, [("baseline", 1), ("candidate", 1), ("baseline", 2), ("candidate", 2)])
         return session.arm_results[0]["verification"]
+
+    def test_adjustment_waits_for_candidate_and_preserves_decision(self):
+        session = ExperimentSession(spec(arms=[arm("gepa", "gepa", params={"population": 3},
+                                                    budget={"target_runs": 8})]))
+        session.prep = {"optimization": {"tokens": True}}
+        for _ in range(2):
+            session.apply(session.next_action(), {"score": 1, "tokens": 100, "steps": 3})
+        pending = session.next_action()
+        session.automation["adjustments"] = [{"pending": True, "instruction": "steps",
+            "policy": {"steps": True, "weights": {"steps": 2}}, "maxRounds": 5}]
+        session.apply(pending, {"text": "better", "change": "reuse"})
+        for _ in range(2):
+            session.apply(session.next_action(), {"score": 1, "tokens": 80, "steps": 3})
+            session = ExperimentSession.from_dict(json.loads(json.dumps(session.to_dict())))
+        self.assertTrue(session.loop.rounds[0]["accepted"])
+        self.assertEqual(session.loop.rounds[0]["policy"], {"tokens": True})
+        self.assertEqual(session.next_action()["action"]["optimization"]["weights"], {"steps": 2})
 
     def test_memory_use_rejected_even_with_disabled_flag(self):
         session = ExperimentSession(spec())

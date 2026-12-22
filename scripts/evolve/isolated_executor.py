@@ -22,6 +22,8 @@ def identity(directory, commands):
         for path in sorted(folder.rglob("*")):
             if path.is_symlink() or not (path.is_file() or path.is_dir()):
                 raise ValueError("独立执行目录仅允许普通文件和目录")
+            if path.name.lower() in {"memory.md", "project_memory.md", ".codex", ".claude", ".dsh", "memories", "memory", ".git"}:
+                raise ValueError("执行目录含历史记录或 Memory 文件")
             if path.is_file():
                 digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
                 with path.open("rb") as stream:
@@ -43,6 +45,8 @@ def invoke(directory, role, command, payload, timeout):
         raise ValueError("请提供独立的角色程序目录")
     argv = [sandbox, "--die-with-parent", "--new-session", "--unshare-all",
             "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+            "--setenv", "HOME", "/tmp", "--setenv", "PYTHONNOUSERSITE", "1",
+            "--setenv", "XDG_CONFIG_HOME", "/tmp/config", "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
     for name in ("/usr", "/bin", "/lib", "/lib64"):
         if Path(name).is_dir():
@@ -59,6 +63,32 @@ def invoke(directory, role, command, payload, timeout):
     return result
 
 
+def meter(events):
+    """Aggregate provider completions independently of diagnosis steps. Only persist counts and opaque event hashes."""
+    if not isinstance(events, list) or not events:
+        raise ValueError("缺少诊断模型调用记录")
+    calls = {}
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError("模型调用记录格式错误")
+        key = event.get("request_id")
+        values = [event.get(k) for k in ("input_tokens", "output_tokens")]
+        if (not isinstance(key, str) or not key.strip() or key in calls
+                or any(type(v) is not int or v < 0 for v in values) or not sum(values)):
+            raise ValueError("模型调用记录重复或缺少有效用量")
+        calls[key] = values
+    return [{"id": hashlib.sha256(k.encode()).hexdigest(), "input": v[0], "output": v[1]}
+            for k, v in calls.items()]
+
+
+def fresh_calls(session, events):
+    calls = meter(events)
+    seen = {c["id"] for entry in session.automation.get("executions", []) for c in entry["calls"]}
+    if any(c["id"] in seen for c in calls):
+        raise ValueError("模型调用记录已使用，拒绝重复计费")
+    return calls
+
+
 def dispatch(session, pending, actor, command, judge, directory, timeout):
     if not session.prep.get("bundle") or not session.evaluation_boundary:
         raise ValueError("独立执行要求已冻结的工作台执行包")
@@ -66,7 +96,14 @@ def dispatch(session, pending, actor, command, judge, directory, timeout):
     if action["kind"] != "evaluate":
         if actor != "worker":
             raise ValueError("不支持该角色的独立动作")
-        return invoke(directory, actor, command, pending, timeout)
+        start = time.monotonic()
+        result = invoke(directory, actor, command, pending, timeout)
+        if session.prep.get("optimization"):
+            elapsed = round((time.monotonic() - start) * 1000)
+            calls = fresh_calls(session, result.pop("events", None))
+            tokens = sum(c["input"] + c["output"] for c in calls)
+            result.update(calls=calls, usage={"tokens": tokens, "elapsed_ms": elapsed})
+        return result
     if not judge:
         raise ValueError("独立执行需要独立的评分命令")
     base = Path(session.prep["bundle"]).resolve().parents[2]
@@ -81,11 +118,23 @@ def dispatch(session, pending, actor, command, judge, directory, timeout):
         raise ValueError("诊断执行器报告 Memory 未禁用，拒绝评分")
     if "output" not in answer:
         raise ValueError("诊断执行器必须返回 output")
+    calls = fresh_calls(session, answer.get("events")) if session.prep.get("optimization") else []
+    if calls:
+        trace = answer.get("diagnosis_steps")
+        if (not isinstance(trace, list) or not trace
+                or any(not isinstance(s, str) or not s.strip() for s in trace)
+                or len(set(trace)) != len(trace)):
+            raise ValueError("缺少独立的诊断步骤记录或步骤编号重复")
     verdict = invoke(directory, "judge", judge, {
         "input": sample.input, "expected": sample.expected, "output": answer["output"]}, timeout)
     result = {"memory_disabled": True, "score": verdict.get("score"), "usage": {"elapsed_ms": elapsed}}
     if not pending.get("eval") and isinstance(verdict.get("feedback"), str):
         result["feedback"] = verdict["feedback"]
+    if calls:
+        result.update(calls=calls, steps=len(trace), step_ids=trace,
+                      tokens=sum(c["input"] + c["output"] for c in calls))
+        result["usage"]["tokens"] = result["tokens"]
+        return result
     for key in ("tokens", "steps"):
         value = answer.get(key)
         if type(value) is int and value >= 0:

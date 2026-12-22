@@ -54,6 +54,41 @@ class EnvironmentTest(unittest.TestCase):
                                   "target", ["target"], ["judge"], Path("tools"), 5)
             self.assertEqual(invoke.call_count, 1)
 
+    def test_isolated_measurements_come_from_distinct_records(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from evolve import isolated_executor as executor
+        session = SimpleNamespace(prep={"bundle": "/tmp/base/workspace/prep/run",
+                                        "optimization": {"tokens": True}},
+                                  evaluation_boundary={"id": "test"}, automation={})
+        pending = {"action": {"kind": "evaluate", "sample_id": "s1"}}
+        event = {"request_id": "abc", "input_tokens": 19, "output_tokens": 2}
+        answer = {"output": "ok", "events": [event], "tokens": 1, "steps": 99,
+                  "diagnosis_steps": ["read", "route"], "usage": {"elapsed_ms": 30000}}
+        with patch.object(executor, "SampleStore") as store, patch.object(executor, "invoke") as invoke:
+            store.return_value.require.return_value = SimpleNamespace(input={}, expected={})
+            invoke.side_effect = [answer, {"score": 1}, answer]
+            with patch.object(executor.time, "monotonic", side_effect=[10, 10.125]):
+                data = executor.dispatch(session, pending, "target", ["t"], ["j"], Path("tools"), 1)
+            self.assertEqual(data["usage"], {"tokens": 21, "elapsed_ms": 125})
+            self.assertEqual(data["steps"], 2)
+            session.automation["executions"] = [data]
+            with self.assertRaisesRegex(ValueError, "重复"):
+                executor.dispatch(session, pending, "target", ["t"], ["j"], Path("tools"), 1)
+            self.assertEqual(invoke.call_count, 3)
+        for events in ([], [event, event], [dict(event, output_tokens=True)]):
+            with self.assertRaises(ValueError):
+                executor.meter(events)
+
+    def test_memory_assets_are_rejected(self):
+        from evolve.isolated_executor import identity
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "target").mkdir()
+            (root / "target" / "PROJECT_MEMORY.md").write_text("history", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Memory"):
+                identity(root, {"target": ["tool"]})
+
     def test_missing_sandbox_fails_closed(self):
         from unittest.mock import patch
         from evolve import isolated_executor as executor

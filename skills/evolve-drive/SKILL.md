@@ -35,7 +35,7 @@ description: >
 ~~~
 
 5. 运行 python scripts/rsi_prep.py design-start --payload-file <文件路径>。只在返回 ok 为 true 时继续。若返回 prepId 但启动失败，先查询 runs，避免重复创建。会话关联失败仅用 run-session-bind 重试，传 prepId 和 agentSessionId。没有会话标识时在对话里给出 prepId，便于用户手动选择。遇到 E_INPUT_DRIFT、E_EVAL_INTEGRITY 或 E_SEALED_FEEDBACK 时停止并报告原因，保留现场，禁止调整评分、替换样本、改写摘要或换用其他样本绕过检查；恢复原始输入或新建实验由用户决定。
-6. 阅读返回目录中的 AGENT-TASK.md。初始化已完成，使用返回的 state 从 experiment arms next 开始，按下文持续取动作、执行、回写直至停止。多文件必须按完整快照评估。新最优、明显回归、回退或改变方向时，结合证据向用户简报。长时间没有变化时适度总结。不得编造权重、耗时或评分。
+6. 阅读返回目录中的 AGENT-TASK.md。初始化已完成，使用返回的 state。设置了 optimization 时只用下文的隔离 drive 命令。其他实验从 experiment arms next 开始，按下文持续取动作、执行、回写直至停止。多文件必须按完整快照评估。新最优、明显回归、回退或改变方向时，结合证据向用户简报。长时间没有变化时适度总结。不得编造权重、耗时或评分。
 7. 用 experiment arms result 登记结果。执行包内的 report.generated.md 和 report.generated.json 由程序随归档更新，不要覆盖。将完整复盘写入执行包目录的 report.md，恢复实验后更新。记录目标、基线、条件、候选差异、失败与回退、改善与回归样本、停止原因、局限、待验证假设和下一步。区分搜索读数与独立验证结论。允许没有可交付成果。沿用提案流程，禁止自动合入。
 
 ## 实验记忆边界
@@ -52,15 +52,15 @@ description: >
 
 设置了 optimization 的任务按用户选择使用 GEPA 或 ReAPO。使用独立验证时将手选探索样本写入 samples.train，独立样本写入 samples.eval，evalRole 使用 eval。不得把验证样本交给搜索者，禁止用同源问题凑数。GEPA 仅探索时允许只传 eval，报告标记未独立验证。验证由状态机逐次派发原始版本及最终候选，按 verification、repeat 分别执行，禁止复用探索回执。复测次数由 repetitions 决定。用户调整只影响后续动作，按 user_update 更新方向，不能变更评分标准。ReAPO 用 revise 的 reason 记录修改依据。
 
-离线独立执行可通过 experiment arms drive 的 --isolated-executor-dir 指定 Linux 受信程序目录。target、judge、worker 子目录分别只读挂载为 /executor。使用 bubblewrap 关闭网络，隐藏仓库与用户目录。目标接收 input 和 candidate，返回 output、tokens、steps。独立评分器接收 input、output、expected，返回 score。耗时由父进程计量，步骤与 Token 仍来自执行器。未启动该模式时不得声称已使用系统隔离。独立样本对照仅用于筛选，正式提案仍走固定补丁与基线的验证流程。
+设置了 optimization 时必须通过 experiment arms drive 的 --isolated-executor-dir 指定 Linux 受信程序目录。target、judge、worker 子目录分别只读挂载为 /executor。使用 bubblewrap 关闭网络，隐藏仓库与用户目录。目标接收 input 和 candidate，返回 output、events 和 diagnosis_steps。events 逐次保留模型实际调用的 request_id、input_tokens 和 output_tokens。diagnosis_steps 按执行顺序列出诊断轨迹中的唯一步骤编号。独立评分器接收 input、output、expected，返回 score。父进程计时、合计调用用量并统计诊断步骤。执行器必须是受信的离线程序，运行目录只放必要程序、模型与授权知识。无法提供时停止，不得改用普通会话。独立样本对照仅用于筛选，正式提案仍走固定补丁与基线的验证流程。
 
-每次 evaluate 回执在顶层填写实际诊断步骤 steps、tokens，耗时填 usage.elapsed_ms。缺测留空，不以工具调用或模型调用代替。reflect 用 --result-file 交回候选内容及 change 字段，简述问题证据、本轮目标与修改思路，不包含标准答案。change_direction 为真时换方向。每个完成全样本评测的新候选计一轮，初始版本不计。轮数上限与算法预算同时有效，以先达到的条件为准。
+每次用 drive 推进一步，直到返回 done。进入独立验证后继续推进，不能复用之前的回答。优化程序每次回执也要返回当次模型调用的 events，用于计算探索预算。每次 reflect 或 revise 回执分别用 attribution、evidence、hypothesis 写明归因、探索证据和可验证的假设。reflect 还要返回候选内容及 change 字段，简述问题证据、本轮目标与修改思路，不包含标准答案。change_direction 为真时换方向。每个完成全样本评测的新候选计一轮，初始版本不计。轮数上限与算法预算同时有效，以先达到的条件为准。
 
 默认最多五轮，连续三轮无有效收益停止，连续两轮失败换方向。遵从面板的轮数、容忍度和最小收益设置。正确率不下降，原本正确的样本不能新增错误。成本约束始终与原始版本比较，本轮收益另与上一最佳版比较。缺少指标时先说明并补测，禁止用模型调用次数冒充诊断步骤。默认目标等权，按实际测量的改善比例加权，接近门槛或存在波动时复测。成本任务中算法若满分提前结束，报告算法限制，不绕过算法停止规则重启。
 
 诊断执行者只可访问当前问题、日志和冻结的授权知识库，禁止读取答案、历史诊断结论、其他会话与实验报告。优化者只可见探索样本和授权反馈。评分者在输出锁定后读取答案。独立验证样本对优化者隐藏，外部检索默认关闭。检查同源案例与已吸收答案，已知答案样本只用于回归。明确记录允许路径，并采用隔离工作目录及可用的权限控制。无法落实隔离时报告限制，越界读取的结果作废。
 
-搜索结束后预留预算，只对最终最佳候选与原始版本做独立验证，保持模型和评分一致。缺独立样本或预算时标记「尚未独立验证」，不得推荐提交。报告分别列探索收益与验证收益、逐轮归因与决策、两组对照、退化样本、实验成本和停止原因。内容写明改了什么、为何有效，避免候选代号。生成报告只能用已记录事实。
+启动时从独立验证次数上限中预留样本数乘以两倍复测次数。搜索结束后，只对最终最佳候选与原始版本做独立验证，保持模型和评分一致。缺独立样本或预算时标记「尚未独立验证」，不得推荐提交。报告分别列探索收益与验证收益、逐轮归因与决策、两组对照、退化样本、实验成本和停止原因。内容写明改了什么、为何有效，避免候选代号。生成报告只能用已记录事实。
 
 验证通过后提供创建 PR 或加入待提交。合并多项修改时提示用户，确认后新开独立会话联合验证，回写关联记录。提交前并列核对原始实验提交、最终验证提交和目标分支当前提交。影响实验的基线变动需重新验证。不得自动合入。缺少验证结果先查关联，再生成补测任务，不能将空判定直接解释成从未运行。
 
@@ -188,7 +188,7 @@ python3 scripts/evolve.py experiment arms result --state "$STATE"
 
 ## 持续推进与停止
 
-半自动运行由实验台创建会话并提交指令。进入会话后按 `experiment arms next → 执行动作 → apply → next` 循环推进：
+以下 next 和 apply 流程只适用于未设置 optimization 的实验。半自动运行由实验台创建会话并提交指令。进入会话后按 `experiment arms next → 执行动作 → apply → next` 循环推进：
 
 - 每次取动作前重新读取状态；动作完成后立即 `apply`，再取下一动作。
 - 长时间执行单个评估动作时，如执行端支持，可调用 `experiment arms heartbeat --state <state>` 刷新运行心跳；该命令不改变 pending、预算或实验状态。

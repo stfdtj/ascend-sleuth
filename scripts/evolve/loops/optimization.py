@@ -9,6 +9,8 @@ def validate(options):
         raise ValueError("优化设置必须为对象")
     if not options:
         return
+    if "searchTokens" in options and (type(options["searchTokens"]) is not int or options["searchTokens"] <= 0):
+        raise ValueError("探索 Token 上限必须为正整数")
     budget = options.get("verificationBudget", 1)
     if type(budget) is not int or budget <= 0:
         raise ValueError("验证次数上限必须是正整数")
@@ -57,6 +59,15 @@ def decide(loop, candidate):
     record = dict(number=len(loop.rounds)+1, candidate=candidate.id, previous=previous.id,
                   accepted=False, cumulative={}, incremental={},
                   change=loop.notes.get(candidate.id, "修改思路未记录"))
+    record["policy"] = dict(policy)
+    record["inputs"] = {}
+    if hasattr(loop, "pareto_ids"):
+        record["pareto"] = loop.pareto_ids()
+    record["regressions"] = [s for s in loop.samples
+                             if candidate.scores[s] < max(initial.scores[s], previous.scores[s])]
+    record["review"] = "修正假设后复测"
+    if loop.rounds and not loop.rounds[-1]["accepted"]:
+        record["review"] = "连续未改善，重新归因并更换方向"
     def reject(message):
         return dict(record, reason=message)
 
@@ -69,14 +80,16 @@ def decide(loop, candidate):
 
     for base, output in ((initial, "cumulative"), (previous, "incremental")):
         delta = record[output]
+        record["inputs"][output] = {
+            "quality": [sum(row.scores.values())/len(loop.samples) for row in (base, candidate)]}
         delta["quality"] = 100 * sum(candidate.scores[s]-base.scores[s] for s in loop.samples)/len(loop.samples)
         for metric in ("steps", "tokens", "time"):
             old, new = total(base, metric), total(candidate, metric)
+            record["inputs"][output][metric] = [old, new]
             if old is not None and new is not None and old:
                 delta[metric] = 100*(old-new)/old
-            elif old == new == 0:
-                delta[metric] = 0
-    if any(candidate.scores[s] < max(initial.scores[s], previous.scores[s]) for s in loop.samples):
+
+    if record["regressions"]:
         return reject("存在逐样本评分退化")
     for key, limit in (("steps", "stepTolerance"), ("tokens", "tokenTolerance")):
         if key not in record["cumulative"]:
@@ -89,7 +102,7 @@ def decide(loop, candidate):
     record["gain"] = round(gain, 8)
     if gain <= 0 or gain + 1e-10 < policy.get("minGain", 3):
         return reject("综合收益未达到要求")
-    return dict(record, accepted=True, reason="满足成本与逐样本约束，综合收益达标")
+    return dict(record, accepted=True, review="沿用本轮修改，复查剩余开销", reason="满足成本与逐样本约束，综合收益达标")
 
 def paired_decision(policy, samples, baseline, candidate):
     """Score a fresh pair independently of the search population."""
@@ -101,7 +114,7 @@ def paired_decision(policy, samples, baseline, candidate):
                            costs={"seed": baseline, "final": candidate},
                            best=lambda: seed, rounds=[], notes={})
     result = decide(view, side("final", candidate))
-    return {k: result[k] for k in ("accepted", "reason", "gain", "cumulative") if k in result}
+    return {k: result[k] for k in ("accepted", "reason", "gain", "cumulative", "regressions", "inputs") if k in result}
 
 
 def measured(result):

@@ -94,8 +94,13 @@ def _check_inputs(session: ExperimentSession, *, initializing: bool = False) -> 
                 raise ExperimentError("E_INPUT_DRIFT：代码或知识库已变化，请恢复实验基线")
         adjustments = session.automation.get("adjustments", [])
         if options and adjustments:
-            options = dict(options, maxRounds=adjustments[-1]["maxRounds"])
+            active = next((x for x in reversed(adjustments) if not x.get("pending")), None)
+            if active:
+                options = active.get("policy") or dict(options, maxRounds=active["maxRounds"])
+                validate(options)
         session.prep["optimization"] = options
+        if initializing and options:
+            session.reserve_verification()
         if session.loop and session.loop.id in ("gepa", "reapo") and session.loop.optimization != options:
             raise ExperimentError("E_INPUT_DRIFT：优化规则已变化")
         if not initializing and (snapshot.get("manifest") != sha256_text(text)
@@ -336,7 +341,7 @@ def _append_event(session: ExperimentSession, kind: str, **extra: Any) -> None:
 
 def _action_fields(action: Dict[str, Any]) -> Dict[str, Any]:
     fields: Dict[str, Any] = {"action_kind": str(action.get("kind") or "")}
-    for key in ("phase", "variant", "unit_id", "action_id"):
+    for key in ("phase", "variant", "unit_id", "action_id", "verification", "repeat"):
         if action.get(key) is not None:
             fields[key] = str(action[key])
     candidate = action.get("candidate_id") or action.get("candidateId")
@@ -411,6 +416,8 @@ def _append_applied_event(session: ExperimentSession, pending: Dict[str, Any],
             fields["feedback"] = str(result.get("feedback") or "")
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     tokens = result.get("tokens", usage.get("tokens"))
+    if type(result.get("steps")) is int:
+        fields["steps"] = result["steps"]
     if tokens is not None:
         fields["tokens"] = tokens
     if isinstance(usage, dict) and usage:
@@ -421,6 +428,8 @@ def _append_applied_event(session: ExperimentSession, pending: Dict[str, Any],
     if kind == "evaluate" and action.get("candidate_id") and action.get("sample_id"):
         fields["evaluation_id"] = (
             f"{pending.get('arm') or ''}:{action.get('candidate_id')}:{action.get('sample_id')}")
+        if action.get("verification"):
+            fields["evaluation_id"] += f":{action['verification']}:{action['repeat']}"
     _append_event(session, kind, **fields)
 
 
@@ -734,6 +743,8 @@ def cmd_arms_apply(args: argparse.Namespace) -> int:
         kind = pending["action"].get("kind")
         if args.kind and args.kind != kind:
             raise ExperimentError(f"pending action is {kind!r}, not {args.kind!r}")
+        if session.prep.get("optimization"):
+            raise ExperimentError("自主优化须隔离 Memory，必须通过 drive --isolated-executor-dir 执行，禁止手填回执")
         if session.automation.get("executor_digest"):
             raise ExperimentError("独立执行期间不能手工提交回执")
         session.automation["manual_or_external"] = True
@@ -790,8 +801,8 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
     """Run registered actions through real external executors, one at a time.
 
     Each executor receives the pending action as JSON on stdin and returns a JSON
-    result on stdout. The state and a completed result receipt are written
-    atomically so a restart does not repeat an already completed external call.
+    result on stdout. Only ordinary runs can resume from an external receipt.
+    Optimization requires fresh evidence for any action missing from the state.
     """
     state = Path(args.state)
     isolated = getattr(args, "isolated_executor_dir", None)
@@ -818,6 +829,8 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
                 status = "paused"
                 break
             bound = session.automation.get("executor_digest")
+            if session.prep.get("optimization") and not isolated:
+                raise ExperimentError("自主优化需要 Linux 隔离执行器，禁止普通会话执行")
             if isolated:
                 from ..isolated_executor import identity
                 current = identity(Path(isolated), commands)
@@ -857,7 +870,7 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
             if isolated:
                 key = current + ":" + key
             receipt = None
-            if receipt_path.is_file():
+            if not session.prep.get("optimization") and receipt_path.is_file():
                 stored = json.loads(receipt_path.read_text(encoding="utf-8"))
                 if stored.get("action_key") == key:
                     receipt = stored.get("result")
@@ -877,12 +890,21 @@ def cmd_arms_drive(args: argparse.Namespace) -> int:
                 if not isinstance(receipt, dict):
                     raise ExperimentError("external executor must return a JSON object")
                 session.check_memory(pending, receipt)
-                write_json_atomic(receipt_path, {"action_key": key, "result": receipt})
+                if not session.prep.get("optimization"):
+                    write_json_atomic(receipt_path, {"action_key": key, "result": receipt})
             if action.get("action_id") is not None and "action_id" not in receipt:
                 receipt = {**receipt, "action_id": action["action_id"]}
             before_ids = _candidate_ids(session)
             _check_inputs(session)
             _guard_sealed(session, pending)
+            if isolated and identity(Path(isolated), commands) != current:
+                raise ExperimentError("执行期间角色程序发生变化，结果作废")
+            if session.prep.get("optimization"):
+                session.automation.setdefault("executions", []).append({
+                    "action": key, "kind": action["kind"], "sample": action.get("sample_id"), "arm": pending["arm"],
+                    "candidate": action.get("candidate_id"), "side": action.get("verification"),
+                    "repeat": action.get("repeat"), "calls": receipt["calls"], "step_ids": receipt.get("step_ids", []),
+                    "elapsed_ms": receipt["usage"]["elapsed_ms"]})
             session.apply(pending, receipt)
             _save(state, session)
             _append_applied_event(session, pending, receipt, before_ids)
@@ -1027,7 +1049,14 @@ def _usage(arms: List[Dict[str, Any]]) -> Dict[str, Any]:
         values["target_runs"] += int(used.get("target_runs") or 0)
         values["target_runs"] += int(arm.get("eval_calls") or 0)
         values["worker_calls"] += int(used.get("worker_calls") or 0)
-        if "tokens" in used:
+        if arm.get("costs"):
+            for key in ("measurements", "eval_measurements"):
+                m = arm.get(key) or {}
+                count = m.get("evaluation_rollouts", 0) + m.get("optimizer_calls", 0)
+                if (m.get("usage_coverage") or {}).get("tokens", 0) != count or m.get("partial_history"):
+                    tokens_known = False
+                tokens += m.get("tokens") or 0
+        elif "tokens" in used:
             tokens += int(used.get("tokens") or 0)
         else:
             tokens_known = False
@@ -1115,7 +1144,7 @@ def _write_search_report(session: ExperimentSession, result: Dict[str, Any],
     if not session.prep.get("bundle"):
         return
     from _fs import atomic_write_text
-    from ..search_report import frontier_svg, render, summarize
+    from ..search_report import PAIRS, frontier_svg, render, summarize
     bundle = Path(session.prep["bundle"])
     facts = summarize(result, _arm_candidates, _trace_name(session), event_id)
     facts["boundaryId"] = (session.evaluation_boundary or {}).get("id")
@@ -1126,6 +1155,10 @@ def _write_search_report(session: ExperimentSession, result: Dict[str, Any],
     if manifest_path.is_file():
         facts["environment"] = json.loads(manifest_path.read_text(encoding="utf-8")).get("environment")
     for index, arm in enumerate(facts["arms"], 1):
+        for x, y in PAIRS[1:]:
+            pairs = [[p[x], p[y]] for p in arm["chart"] if x in p and y in p]
+            if pairs:
+                atomic_write_text(bundle / f"frontier-{index}-{x}-{y}.svg", frontier_svg(pairs, x, y))
         if arm.get("points"):
             atomic_write_text(bundle / f"frontier-{index}.svg", frontier_svg(arm["points"]))
     atomic_write_text(bundle / "report.generated.md", render(facts))
