@@ -218,6 +218,22 @@ def _find_resume_target(root: Path, resume_from: str):
     return None
 
 
+def _lite_missing(doc: dict, tr: dict) -> list[str]:
+    """Use the merged trace so a resume can rely on an earlier judgment."""
+    events = [e for e in doc.get("trace") or [] if isinstance(e, dict)]
+    last = next((e for e in reversed(events) if e.get("action") in ("hit", "miss", "tier3")), {})
+    missing = [key for key in ("reason", "output") if not str(last.get(key) or "").strip()]
+    if not str(tr.get("stop_reason") or "").strip():
+        missing.append("stop_reason")
+    fb = doc.get("feedback")
+    emitted = tr.get("fix_emitted", doc.get("fix_emitted"))
+    if emitted and tr.get("severity", doc.get("severity")) == "data-loss-risk":
+        missing.append("unsafe_fix")
+    if emitted and (not isinstance(fb, dict) or not fb.get("outcome")):
+        missing.append("feedback.outcome")
+    return missing
+
+
 def _set_transition(doc: dict, tr: dict, note: dict) -> None:
     if not isinstance(tr, dict):
         return
@@ -226,6 +242,14 @@ def _set_transition(doc: dict, tr: dict, note: dict) -> None:
     if not to:
         return
     at = _now_iso()
+    if doc.get("offload_scope") == "lite" and to in ("resolved", "escalated", "archived"):
+        doc["gaps"] = [g for g in doc.get("gaps") or [] if not isinstance(g, dict)
+                       or g.get("kind") != "incomplete_lite_closure"]
+        missing = _lite_missing(doc, tr)
+        if missing:
+            doc.setdefault("gaps", []).append({"kind": "incomplete_lite_closure",
+                                               "note_id": note.get("id"), "missing": missing})
+            return
     doc["status"] = to
     if to in ("resolved", "escalated", "archived"):
         if to == "resolved":
@@ -437,11 +461,16 @@ def do_apply(root: Path, plan: dict) -> dict:
         # Session-derived header keys come from the plan. Raw fact excerpts live in a
         # hidden sidecar so the main trace YAML stays near manual-trace size for panels.
         facts_for_file = header_in.get("facts") if isinstance(header_in.get("facts"), list) else []
+        # The collector rebuilds gaps on every flush, but applied notes are not replayed.
+        closure_gaps = [g for g in doc.get("gaps") or [] if isinstance(g, dict)
+                        and g.get("kind") == "incomplete_lite_closure"]
         for k, v in header_in.items():
             if k == "facts":
                 continue
             if k in HEADER_KEYS or k.startswith("detected_") or k.startswith("offload_"):
                 doc[k] = v
+        doc["gaps"] = [g for g in doc.get("gaps") or [] if not isinstance(g, dict)
+                       or g.get("kind") != "incomplete_lite_closure"] + closure_gaps
         doc.pop("facts", None)
         doc["trace_schema"] = SCHEMA
         doc["trace_producer"] = PRODUCER

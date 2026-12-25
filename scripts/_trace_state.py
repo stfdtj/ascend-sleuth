@@ -200,6 +200,24 @@ def feedback_of(doc: dict) -> dict:
     return {"outcome": None, "case": "", "pendingSince": doc.get("feedback_pending_since")}
 
 
+def verified_trace(doc: dict) -> bool:
+    """未命中案例时，只把现场确认有效且有结论依据的修复交给人复核。"""
+    reports = [r for r in doc.get("reports") or [] if isinstance(r, dict) and r.get("source") == "field"]
+    if reports and reports[-1].get("result") == "other_way":
+        return False
+    if (doc.get("status") != "resolved" or doc.get("fix_emitted") is not True
+            or doc.get("severity") == "data-loss-risk"
+            or feedback_of(doc)["outcome"] != "resolved"
+            or case_kind(doc.get("active_case")) == "case"
+            or case_kind(feedback_of(doc)["case"]) == "case"
+            or not str(doc.get("summary") or "").strip()):
+        return False
+    conclusion = next((e for e in reversed(doc.get("trace") or []) if isinstance(e, dict)
+                       and e.get("action") in ("hit", "miss", "tier3")), {})
+    return (conclusion.get("action") in ("miss", "tier3")
+            and bool(str(conclusion.get("output") or "").strip()))
+
+
 def sed_state(doc: dict) -> str:
     sed = doc.get("sedimented")
     if isinstance(sed, dict):
@@ -275,7 +293,7 @@ def derive(doc: dict, kb_case_ids: set[str], kb_cases: dict | None = None) -> di
     # 「待复核」：有报告或候选，但没有 case 候选。先验候选全部标成 produced 时不再算待复核——
     # 那批词条已经落盘，读者不用再读一遍报告决定要不要沉淀；报告里若另有事，由下一轮动作承接。
     need_review = (sed == "none" and not active_in_kb and not case_candidates
-                   and bool(pending_refs or other_candidates or (report and not ref_candidates)))
+                   and bool(pending_refs or other_candidates or ((report or verified_trace(doc)) and not ref_candidates)))
     need_promote = submitted and not closed
     need_work = open_ and not skeleton and not need_sed and not need_review and not submitted
     need_confirm = status == "resolved" and fb["outcome"] == "pending"
@@ -310,6 +328,11 @@ def derive(doc: dict, kb_case_ids: set[str], kb_cases: dict | None = None) -> di
         feedback_times = [_iso_ms((doc.get("feedback") or {}).get("confirmed_at"))
                           if isinstance(doc.get("feedback"), dict) else None]
         feedback_times += [_iso_ms(r.get("at")) for r in reports]
+        if doc.get("diagnosis_mode") == "lite" or doc.get("offload_scope") == "lite":
+            feedback_times += [_iso_ms(r.get("at")) for r in doc.get("revisions") or []
+                               if isinstance(r, dict)]
+            feedback_times += [_event_ms(e.get("ts")) for e in trace
+                               if isinstance(e, dict) and e.get("action") == "feedback"]
         feedback_times = [t for t in feedback_times if t is not None]
         report_events = []
         for ev in trace:

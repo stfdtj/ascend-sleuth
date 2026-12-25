@@ -340,17 +340,19 @@ def _has_feedback_event(events, case_id: str = "") -> bool:
 
 
 _GATE_HINTS = {
-    "triage.routed": "缺带 routed 的 triage 事件",
+    "unsafe_fix": "数据丢失风险下禁止给修复，请停训练、保留现场、通知 owner",
+    "triage.routed": "缺带 routed 的 triage 事件（轻量版跳过分类时须在结论写 reason 和 output）",
     "conclusion_event": "缺结论事件（hit / miss / tier3）",
     "stop_reason": "缺 stop_reason（用 --stop-reason 显式给出）",
-    "feedback.outcome": "命中单已给 fix 但未挂 feedback.outcome",
+    "feedback.outcome": "已给 fix 但未挂 feedback.outcome",
 }
 
 
 def _closing_gate_missing(doc: dict, updates: dict, args) -> list:
     events = [e for e in (doc.get("trace") or []) if isinstance(e, dict)]
     # 旧单可能只有 user 事件、没有诊断动作记录：不追溯阻断；有动作记录的单必须过闸。
-    if not any(e.get("action") for e in events):
+    lite = doc.get("diagnosis_mode") == "lite" or doc.get("offload_scope") == "lite"
+    if not lite and not any(e.get("action") for e in events):
         return []
     missing = []
     routed = any(
@@ -358,9 +360,13 @@ def _closing_gate_missing(doc: dict, updates: dict, args) -> list:
         or (e.get("action") == "triage_semantic" and str(e.get("namespace") or "").strip())
         for e in events
     )
-    if not routed:
+    # 轻量路径在结论里说明为何能直接核验，不生成虚假的分类事件。
+    conclusion = next((e for e in reversed(events) if e.get("action") in ("hit", "miss", "tier3")), {})
+    justified = lite and all(isinstance(conclusion.get(k), str) and conclusion[k].strip()
+                             for k in ("reason", "output"))
+    if not routed and not justified:
         missing.append("triage.routed")
-    if not any(e.get("action") in ("hit", "miss", "tier3") for e in events):
+    if not conclusion:
         missing.append("conclusion_event")
     if not (str(doc.get("stop_reason") or "").strip()
             or str(getattr(args, "stop_reason", None) or "").strip()):
@@ -369,7 +375,11 @@ def _closing_gate_missing(doc: dict, updates: dict, args) -> list:
     fix_emitted = updates.get("fix_emitted", doc.get("fix_emitted"))
     fb = doc.get("feedback") if isinstance(doc.get("feedback"), dict) else {}
     has_fb = str(fb.get("outcome") or "").strip() or _has_feedback_event(events, hit_case)
-    if hit_case and fix_emitted and not has_fb:
+    if lite and fix_emitted and updates.get("severity", doc.get("severity")) == "data-loss-risk":
+        missing.append("unsafe_fix")
+    if lite:
+        has_fb = fb.get("outcome") in ("pending", "resolved", "partial", "not_resolved", "not_applied")
+    if (hit_case or lite) and fix_emitted and not has_fb:
         missing.append("feedback.outcome")
     return missing
 

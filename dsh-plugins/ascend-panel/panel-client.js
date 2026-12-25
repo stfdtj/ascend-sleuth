@@ -957,7 +957,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         const others = Math.max(0, Number(s.sedimentCandidates || 0) - refs)
         if (others === 0) return false
       }
-      return !!(s.reportFile || s.sedimentCandidates)
+      return !!(s.reportFile || s.sedimentCandidates || s.state?.derived?.needReview)
     }
     // 未收尾：诊断还挂着，且既没有可沉淀结论、也没有待复核材料、也不是空壳、草稿也还没交。
     // 最后一条容易漏：草稿已交的单本身就"还挂着"，不排掉的话它会同时进「未收尾」与「已交草稿」，

@@ -12,7 +12,7 @@
 #     还没沉淀"，把选择权交回去。
 #
 # 「可沉淀」的判据（任一成立即可，都是 trace 里已经存在的事实，不做推断）：
-#   - `status` 是终态（resolved / escalated / archived）：诊断自己说收尾了；
+#   - 未命中案例，现场已验证修复有效，记录里有摘要和排查结论；
 #   - 有 `report_file`：步骤 6 跑过，说明结论已经写成人读报告；
 #   - 有 `sediment_candidates`：agent 在收尾时已经列出"这单能沉淀什么"。
 #   已经沉淀过的（`sedimented.state` 是 submitted / knowledge / archived）不进清单。
@@ -40,7 +40,7 @@ from pathlib import Path
 import yaml
 
 from exec_log_path import resolve_traces
-from _trace_state import is_terminal as _is_terminal, load_vocab as _load_vocab
+from _trace_state import verified_trace, load_vocab as _load_vocab
 from _cli import main_entry
 import trace_transition as tt
 
@@ -111,6 +111,8 @@ def why_actionable(doc: dict) -> str:
     bits = []
     if st in TERMINAL:
         bits.append(f"已收尾（{st}）")
+    if not report and not cands and verified_trace(doc):
+        bits.append("现场已验证修复，需复核诊断记录")
     if report:
         bits.append("有报告")
     if cands:
@@ -129,7 +131,7 @@ def collect(traces_dir: Path):
     for path in sorted(Path(traces_dir).glob("*.yaml")):
         sid = path.stem
         doc = load_trace(path)
-        if doc is None:
+        if not isinstance(doc, dict):
             unreadable.append(sid)
             continue
         if not doc.get("session_id"):
@@ -153,24 +155,26 @@ def collect(traces_dir: Path):
             "report_file": doc.get("report_file"),
             "active_case": doc.get("active_case"),
             "sediment_candidates": doc.get("sediment_candidates") or [],
+            "verified_trace": verified_trace(doc),
+            "done": sed_state(doc) in DONE_SEDIMENT,
             "produced_only": _produced_only(doc.get("sediment_candidates")),
             "why": why_actionable(doc),
         })
     rows = []
     for g in groups.values():
-        has_material = bool(g["reports"] or g["candidates"])
         ref_cands = [c for c in g["candidates"]
                      if isinstance(c, dict) and str(c.get("kind") or "") == "reference"]
         produced_refs = [c for c in ref_cands if str(c.get("status") or "") == "produced"]
         # 按单判：只有「该单的材料全部由已产出的先验候选构成」才算沉淀完。同组另一条只有
         # 报告的 session 还没沉淀时，整组仍进批量——分组是给人看的，不能把两单合成一个结论。
-        material_docs = [d for d in g["docs"] if d["report_file"] or d["sediment_candidates"]]
-        unsettled = [d for d in material_docs if not d["produced_only"]]
-        actionable = (has_material and not (g["states"] & DONE_SEDIMENT) and bool(unsettled))
+        pending = [d["session"] for d in g["docs"]
+                   if not d["done"] and not d["produced_only"]
+                   and (d["report_file"] or d["sediment_candidates"] or d["verified_trace"])]
+        actionable = bool(pending)
         g["sedimented"] = sorted(g["states"])
         g["statuses"] = sorted(g["statuses"])
         rows.append({
-            "key": g["key"], "sessions": g["sessions"], "statuses": g["statuses"],
+            "key": g["key"], "sessions": g["sessions"], "pending_sessions": pending, "statuses": g["statuses"],
             "sedimented": g["sedimented"], "reports": g["reports"],
             "candidates": g["candidates"], "docs": g["docs"],
             "updated": g["updated"], "actionable": actionable,
@@ -190,7 +194,7 @@ def render_text(rows, unreadable, show_all: bool):
     if unreadable:
         out.append(f"[warn] {len(unreadable)} 份 trace 解析失败，未计入：" + "、".join(unreadable[:5]))
     if not sel:
-        out.append("没有可沉淀的单：有结论的都沉淀过了，或者结论还没落到报告与候选上。")
+        out.append("暂无待整理的报告、候选或已验证修复的诊断记录。")
         return "\n".join(out)
     out.append(f"可沉淀 {len([r for r in sel if r['actionable']])} 组 / 共 {len(sel)} 组"
                + ("（含已沉淀、先验已产出与无可沉淀）" if show_all else ""))
@@ -211,7 +215,7 @@ def render_text(rows, unreadable, show_all: bool):
             out.append("    已产出: " + " ".join(r["producedRefs"]))
     act = [r for r in sel if r["actionable"]]
     if act:
-        ids = [s for r in act for s in r["sessions"]]
+        ids = [s for r in act for s in r["pending_sessions"]]
         out.append("")
         out.append("下一步（一次交给 to-postmortem，它按单起草、批量确认命名空间）：")
         out.append("  用 /to-postmortem 批量沉淀这些 session：" + "、".join(ids))

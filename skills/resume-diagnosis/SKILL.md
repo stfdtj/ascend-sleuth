@@ -8,6 +8,8 @@ description: >
 
 # Resume Diagnosis
 
+读到 `diagnosis_mode: lite` 或 `offload_scope: lite` 时，直接按 [轻量诊断](../diagnose/references/lite.md) 的续接约定恢复，跳过下方标准流程。
+
 诊断不是连续时段——你正跑 check 命令，被拉去开会，回来 agent 上下文已被 compact，诊断链路丢失。
 
 > **Async Trace 已开启时（`trace_offload.enabled: true`）**：本 skill 里"手工写 trace、运行 trace_transition.py、直接修订 report.md"的步骤全部跳过，改为：

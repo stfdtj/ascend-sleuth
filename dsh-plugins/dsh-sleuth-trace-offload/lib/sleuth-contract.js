@@ -256,6 +256,7 @@ export function buildMainBypassContext(reportMode = 'full') {
     reportOff
       ? '后台插件会从会话事件自动生成 traces/ 记录；当前为轻量档，不生成报告。主代理只负责诊断判断：诊断期间不要执行 trace_*.py，不要直接新建或修改 traces/ 下的 YAML 或报告文件；证据文件可写入 traces/evidence/。允许只读 traces/*.yaml 与 traces/*.report.md。'
       : '后台插件会从会话事件自动生成 traces/ 记录和报告。主代理只负责诊断判断：诊断期间不要执行 trace_*.py，不要直接新建或修改 traces/ 下的 YAML 或报告文件；证据文件可写入 traces/evidence/。允许只读 traces/*.yaml 与 traces/*.report.md。',
+    '使用 /diagnose lite 时，首次判断和续接都用 scope: "lite"，不请求后台报告。给修复后将收尾 transition 放在 feedback 事件中，未回报记 pending。下文 quick 和 full 的范围、报告与续接要求仅适用于标准诊断。',
     '每完成一个关键判断或收到用户反馈，就尽快调用 trace_note；一次可传多条 notes，但不要把整轮判断攒到最后一次调用。每条包含 step（1–6，按实际步骤原样填）、action（沿用现有动作词表）、output（给用户的结论或动作）、reason（判断依据）。hit/quickly_check 必填 case，feedback 必填 outcome，triage 必填 routed，reference_lookup 必填 purpose 与 outcome。',
     '可附带：summary（收尾时给人读的摘要）、last_action（还在等什么）、missing（缺什么材料）、excluded_cases、cases_used（本单最终用过的 case：{id, compat_state, used_fields}）、sediment_candidates、evidence_refs（工具调用 id、文件路径或命令行；不要填会话事件序号）。',
     'summary 的写法：全路收尾按现象（含读数）、排除链、根因、处置、状态五块写，合计不超过 600 字；第一句先写能单独读懂的问题与结论，状态条标题取这一句。快路一句话即可。知道来源（工单、群、会话标识）时在开头写明。transition.summary 只是旧入口的兜底，不要用它代替 note 级 summary。',

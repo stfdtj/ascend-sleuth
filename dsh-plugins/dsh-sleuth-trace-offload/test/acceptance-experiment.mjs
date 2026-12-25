@@ -119,6 +119,40 @@ async function main() {
   const tmp = await mkdtemp(join(tmpdir(), 'trace-offload-exp-'))
   const root = join(tmp, 'repo'); await mkdir(join(root, 'traces'), { recursive: true })
   try {
+    // Lite can close from direct evidence and resume without requesting a report.
+    {
+      const events = withNoteReceipts([user(1, 1000, '轻量诊断'), noteEvent(2, 1100, 'lite1', [{
+        scope: 'lite', step: 5, action: 'tier3', reason: '用用户提供的对照结果直接核验',
+        output: '已确认配置差异', summary: '复现与现场配置不同',
+      }]), noteEvent(3, 1200, 'lite2', [{ step: 6, action: 'feedback', outcome: 'resolved',
+        output: '现场确认恢复', reason: '同一请求复测通过',
+        transition: { to: 'resolved', kind: 'root_cause', severity: 'service-affecting',
+          fix_emitted: true, stop_reason: 'resolved_confirmed' },
+      }])])
+      const info = buildPlan({ sessionId: 'session-exp-lite', events, options: { nowMs: 1300 } })
+      const res = await runStore({ root, plan: info.plan })
+      assert.ok(res.ok)
+      assert.equal(res.scope, 'lite')
+      assert.equal(res.report_requested, false)
+      const body = await readFile(res.path, 'utf8')
+      assert.match(body, /status: resolved/)
+      assert.match(body, /severity: service-affecting/)
+      assert.match(body, /outcome: resolved/)
+      assert.doesNotMatch(body, /action: triage/)
+      const next = withNoteReceipts([user(1, 1400, '续接'), noteEvent(2, 1500, 'lite3', [{
+        step: 5, scope: 'lite', action: 'resume', resume_from: res.filename.replace(/\.yaml$/, ''),
+        output: '核对旧单', reason: '补充现场信息',
+      }])])
+      const resumed = await runStore({ root, plan: buildPlan({
+        sessionId: 'session-exp-lite-resume', events: next, options: { nowMs: 1600 },
+      }).plan })
+      assert.equal(resumed.path, res.path)
+      assert.equal(resumed.scope, 'lite')
+      const after = await readFile(resumed.path, 'utf8')
+      assert.match(after, /复现与现场配置不同/)
+      assert.match(after, /action: resume/)
+      assert.match(after, /outcome: resolved/)
+    }
     // S1 quick path: no report requested, exact step, no fabricated events.
     {
       const events = withNoteReceipts([user(1, 1000, '快路问题'), noteEvent(2, 1100, 'q1', [triage('quick')], true), noteEvent(3, 1200, 'q2', [hit()])])

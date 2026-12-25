@@ -8,6 +8,8 @@ ascend-sleuth 是昇腾 NPU 训练/推理问题的 Agent Skills 诊断系统。�
 
 ## 内容放置与加载
 
+显式选择 `/diagnose lite` 或续接轻量会话时，按 `skills/diagnose/references/lite.md` 决定何时分类、追问和记录。下面的固定路由顺序和逐步记录要求适用于标准诊断。两种模式共用安全约束。
+
 - **两套传递机制**：常驻指令（本文件、`AGENTS.md`）会话开始整份注入，只放每次都要遵守的约束 + 指路；skill（`skills/<name>/SKILL.md`）只注入 name + `description`，正文按需读。判断标准：一条内容只在某个动作发生时才需要 → 放那个动作发生时才会读的文件，不放在这里。
 - **三层知识加载**：Tier 1 `triage-tree.yaml` 路由（改词只改 `triage-tree.d/<性质>.yaml`，清单见其 `00-protocol.md`）；Tier 2 `knowledge/<ns>/*.yaml`，先读读侧视图 `knowledge/_index/`（字段与读取成本见 `docs/adr/0004`，现算 `python3 scripts/index_read_cost.py`），候选 ≤5 后读本体用 quickly_check 验证；Tier 3 `postmortems/` 关键词 grep 兜底。诊断流程入口见 `skills/diagnose/SKILL.md`。
 - **域判断先于负载/性质两维度**：按仓库根 `domains.yaml` 的域列表读 `knowledge/_index/<域名>.list`，命中前提是主证据在设备面；细节见 `domains.yaml` 与 diagnose 流程附录。

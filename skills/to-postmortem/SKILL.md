@@ -48,6 +48,8 @@ agent 读取文件，后续流程同内联。
 /to-postmortem 批量沉淀这些 session：<session-id-a>、<session-id-b>
 ```
 
+批量清单按组展示时，只处理 `pending_sessions` 里的会话。没有报告或候选时，核对原始证据、实际采用的修复和现场反馈。证据不足就列出缺项，保留待复核状态。只为实际写出草稿的会话回写对应路径。
+
 session id 解析到 `traces/<id>.yaml`（`traces/` 锚主检出，用 `python3 scripts/shared_dir.py traces` 取绝对路径）；每个 session 各成一条草稿，批量确认命名空间、每单各跑语义校验（同上面的批量模式）。来源 trace 的 `sedimented.state` 逐单回写 `submitted`。
 
 **谁该进这批，先问脚本，别凭记忆**：`python3 scripts/sediment_batch.py` 只读清点——按「已收尾 / 有报告 / 有候选」列出还没沉淀的单，同一问题的多条 session 并成一组，并打印直接可用的批量命令；`--json` 给起草时读（含每组的报告文件名与候选正文，不必重读全部事件）。它不改 `status`、不改 `feedback.outcome`（那两条是诊断侧的事），也不判断该不该入库。

@@ -72,6 +72,8 @@ skills 是项目级的，不是全局安装：安装器只在检出目录里建�
 
 ### 使用示例
 
+想按现有线索直接排查，可显式调用 `/diagnose lite`。例如，输入 `/diagnose lite 首次推理报 EI0002，先核对哪两端的日志？`。轻量版只追问会改变判断的信息，保留证据和反馈，按需出报告。使用 Async Trace 时请同时更新本分支的插件。普通 `/diagnose` 仍采用标准流程。详见[轻量诊断](skills/diagnose/references/lite.md)。
+
 在 agent 中调用 `/diagnose`，把客户给的症状、框架版本与日志片段粘贴给它：
 
 ```

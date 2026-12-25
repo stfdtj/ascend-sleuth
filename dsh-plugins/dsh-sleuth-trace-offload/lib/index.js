@@ -48,7 +48,7 @@ const NOTE_PROPERTIES = {
   summary: { type: 'string', description: '收尾时给人读的摘要：全路第一句先写能单独读懂的问题与结论（状态条标题取这句），后面按现象（含读数）、排除链、根因、处置、状态五块写，合计不超过 600 字；快路一句话即可。同一条 note 同时写 summary 与 transition.summary 时以本条为准。' },
   last_action: { type: 'string', description: '还在等用户什么（面板等待提示）' },
   missing: { type: 'string', description: '还缺什么材料/证据' },
-  scope: { type: 'string', enum: ['quick', 'full'], description: '第一次判断时声明本次诊断范围' },
+  scope: { type: 'string', enum: ['quick', 'full', 'lite'], description: '第一次判断时声明本次诊断范围' },
   resume_from: { type: 'string', description: '新会话续接旧诊断时，旧 trace 的 session_id（或文件名）；只在续接会话第一次 trace_note 时写' },
   report: { type: 'boolean', description: '全路收尾时设为 true，请求生成/修订报告' },
   report_requested: { type: 'boolean' },

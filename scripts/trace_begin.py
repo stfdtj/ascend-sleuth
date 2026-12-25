@@ -324,6 +324,7 @@ def build_header(*, slug: str, harness_session: str, created_at: str, kb_rev: st
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="起一份诊断轨迹的顶层 header（派生字段机器填）")
+    ap.add_argument("--lite", action="store_true", help="使用轻量诊断，允许说明依据后跳过分类")
     ap.add_argument("--slug", help="会话名，形如 2026-10-30-<issue 号>-<短名>（= 文件名）")
     ap.add_argument("--framework", default="", help="detected_framework（材料里有就填）")
     ap.add_argument("--platform", default="", help="detected_platform（如 A2-910B）")
@@ -405,6 +406,8 @@ def main() -> int:
                         summary=args.summary,
                         model=model, tokens_start=tokens_start)
 
+    if args.lite:
+        text = "diagnosis_mode: lite\n" + text
     if args.print_only:
         sys.stdout.write(text)
         if why:

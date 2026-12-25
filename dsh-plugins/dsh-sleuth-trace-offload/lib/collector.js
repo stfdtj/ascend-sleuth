@@ -11,7 +11,7 @@ export const FEEDBACK_OUTCOMES = Object.freeze(['pending', 'resolved', 'not_reso
 export const TRANSITION_STATUSES = Object.freeze(['resolved', 'escalated', 'archived', 'in_progress'])
 export const SEVERITIES = Object.freeze(['benign', 'service-affecting', 'data-loss-risk'])
 export const OUTCOMES = Object.freeze(['hit', 'miss', 'skipped'])
-export const SCOPES = Object.freeze(['quick', 'full'])
+export const SCOPES = Object.freeze(['quick', 'full', 'lite'])
 export const COMPAT_STATES = Object.freeze(['match', 'mismatch', 'unknown'])
 
 const TEXT_LIMIT = 300
@@ -250,7 +250,7 @@ export function validateNote(raw) {
   for (const k of STRING_FIELDS) {
     if (raw[k] !== undefined && raw[k] !== null && typeof raw[k] !== 'string') errors.push(`${k} 必须是字符串`)
   }
-  if (raw.scope !== undefined && !SCOPES.includes(raw.scope)) errors.push('scope 只能是 quick 或 full')
+  if (raw.scope !== undefined && !SCOPES.includes(raw.scope)) errors.push('scope 只能是 quick、full 或 lite')
   if (raw.report !== undefined && typeof raw.report !== 'boolean') errors.push('report 必须是布尔值')
   if (raw.report_requested !== undefined && typeof raw.report_requested !== 'boolean') errors.push('report_requested 必须是布尔值')
   if (raw.evidence_refs !== undefined) {

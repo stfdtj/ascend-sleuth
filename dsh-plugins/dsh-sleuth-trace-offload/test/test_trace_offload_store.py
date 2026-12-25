@@ -42,6 +42,22 @@ class StoreTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_lite_incomplete_closure_preserves_evidence_and_records_gap(self):
+        close = {"to": "resolved", "fix_emitted": True, "stop_reason": "resolved_confirmed"}
+        event = {"step": 5, "scope": "lite", "action": "tier3", "output": "对照配置", "transition": close}
+        payload = plan(notes=[{"id": "lite:1", "seq": 1, "ts": 1000, "args": event}])
+        payload["header"].update(offload_scope="lite", offload_report_requested=False, trace=[event])
+        result = store.do_apply(self.root, payload)
+        doc = yaml.safe_load(Path(result["path"]).read_text(encoding="utf-8"))
+        self.assertNotEqual(doc.get("status"), "resolved")
+        self.assertEqual(doc["trace"][0]["output"], "对照配置")
+        self.assertEqual(doc["gaps"][-1]["missing"], ["reason", "feedback.outcome"])
+        payload["header"].update(gaps=[], offload_session_seq=2)
+        result = store.do_apply(self.root, payload)
+        again = yaml.safe_load(Path(result["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(again["gaps"], doc["gaps"])
+        self.assertIn("unsafe_fix", store._lite_missing(doc, dict(close, severity="data-loss-risk")))
+
     def test_apply_creates_marked_trace_and_applies_notes_once(self):
         notes = [
             {"id": "c1:0", "seq": 2, "ts": 1000, "args": {

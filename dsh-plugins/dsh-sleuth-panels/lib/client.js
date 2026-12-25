@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:10143892c657)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:f98ebca11928)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:9c7f47c807fe)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:10143892c657) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:f98ebca11928) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -1031,7 +1031,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         const others = Math.max(0, Number(s.sedimentCandidates || 0) - refs)
         if (others === 0) return false
       }
-      return !!(s.reportFile || s.sedimentCandidates)
+      return !!(s.reportFile || s.sedimentCandidates || s.state?.derived?.needReview)
     }
     // 未收尾：诊断还挂着，且既没有可沉淀结论、也没有待复核材料、也不是空壳、草稿也还没交。
     // 最后一条容易漏：草稿已交的单本身就"还挂着"，不排掉的话它会同时进「未收尾」与「已交草稿」，
