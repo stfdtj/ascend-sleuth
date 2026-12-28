@@ -33,7 +33,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from groom_causality import PROMOTING, source_hashes, source_texts
+from groom_causality import PROMOTING, promotion_issue, source_hashes, source_texts
 from groom_common import (
     source_changed, assessment_action, canonical_content_sha, case_fingerprint, draft_cases, dump_json,
     find_drafts, is_ancestor, knowledge_changes, load_assessment, load_json, load_yaml,
@@ -358,11 +358,17 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
             group = "deferred"
             deferred_reasons.append("PR 已关闭未合入，不自动重提")
         causal_issues = a.get("causal_issues") or []
-        if group in ("ready", "question") and not a.get("causal_review"):
+        if group == "ready" and assessment_action(doc) in PROMOTING:
+            # 旧版评估缺少审核记录，要重新核对。已核对但证据不足的项保持暂缓。
+            issue = promotion_issue(doc, d.case_path, cases[0])
+            if issue:
+                stale_reasons.append(issue)
+                stale = True
+                group = "stale"
+                causal_issues = [issue]
+                gate = {"allowed": False, "blocked_reason": "causal-review-required"}
+        if group == "question" and not a.get("causal_review"):
             causal_issues = ["缺少单案例因果审核，请重跑 groom"]
-        if group == "ready" and a.get("proposed_novelty") in PROMOTING and causal_issues:
-            group = "deferred"
-            gate = {"allowed": False, "blocked_reason": "causal-review-required"}
         if group == "deferred" and causal_issues and a.get("proposed_novelty") in PROMOTING:
             deferred_reasons.extend(causal_issues)
         if group == "deferred" and not deferred_reasons:

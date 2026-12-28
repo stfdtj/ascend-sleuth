@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "dsh-plugins" / "dsh-sleuth-copilot" / "lib"))
 import groom_common as gm  # noqa: E402
 import pr_status as pr  # noqa: E402
 import sediment_state as ss  # noqa: E402
-from tests.groom_fixtures import commit_all, git, run_py  # noqa: E402
+from tests.groom_fixtures import causal_review, commit_all, git, run_py  # noqa: E402
 
 CASE_TMPL = """cases:
   - id: {cid}
@@ -41,6 +41,9 @@ CASE_TMPL = """cases:
       - "测试症状"
     root_cause: "测试根因"
     fix: "测试修复"
+    verification:
+      source: investigation
+      detail: "现场确认测试根因，执行测试修复后恢复"
     severity: service-affecting
     fix_type: config-change
     quickly_check:
@@ -111,6 +114,9 @@ def write_assessment(repo: Path, key: str, commit: str, decision: str = "new_pat
         provenance["target_ref"] = target_ref
     sidecar = {
         "assessment": {
+            "causal_review": causal_review({"draft": case}),
+            "causal_issues": [],
+            "source_hashes": {},
             "proposed_novelty": proposed or decision,
             "candidate_case": candidate,
             "confidence": "high",
@@ -303,6 +309,19 @@ class StateTest(SedimentCase):
         row = self.draft(self.collect())
         self.assertEqual(row["state"], "decided")
         self.assertNotIn("人的批准", " ".join(row["staleReasons"]))
+
+    def test_missing_review_needs_reassessment_before_pr(self):
+        write_draft(self.repo)
+        path = write_assessment(self.repo, "2026-10-20-draft-a", fresh_commit(self.repo))
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for field in ("causal_review", "causal_issues", "source_hashes"):
+            del doc["assessment"][field]
+        path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+        row = self.draft(self.collect())
+        self.assertEqual(row["state"], "need_rerun")
+        self.assertIn("因果审核", " ".join(row["staleReasons"]))
+        self.assertFalse(row["decisionValid"])
+        self.assertNotEqual(row["next"]["kind"], "pr")
 
     def test_valid_decision_is_decided(self):
         write_draft(self.repo)
