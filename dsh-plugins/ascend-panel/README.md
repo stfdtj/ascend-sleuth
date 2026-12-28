@@ -252,7 +252,7 @@ reference 疑似失效，按 `review_window_days` 取近期）。读不到时只
 后两条路装的是同一个包，落进 profile 的是同一处状态，差别只在谁去调插件管理器：模型的工具、
 脚本，还是用户点界面。
 
-「自动沉淀」页依赖独立插件 `dsh-sleuth-autoclose`，需要单独安装。开启即授权每周整理并向展示的仓库提 PR。旧版自动收尾仍只负责收尾。支持范围与重试行为见[插件说明](../dsh-sleuth-autoclose/README.md)。
+「自动沉淀」页依赖独立插件 `dsh-sleuth-autoclose`，需要单独安装。默认沿用「知识库」的同步远端和分支。「开启本地整理」只整理草稿和收尾已登记的 PR，只有「开启并授权提 PR」允许自动发布。支持范围与重试行为见[插件说明](../dsh-sleuth-autoclose/README.md)。
 
 ### 快速开始
 

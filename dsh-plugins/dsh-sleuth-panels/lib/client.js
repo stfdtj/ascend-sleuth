@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:b26727f8e253)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:98c28a6c4250)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:2c06815e7c8d)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:b26727f8e253) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:98c28a6c4250) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -476,7 +476,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 构建时注入的面板包版本（`scripts/build_panel_bundle.js` 把占位符换成 package.json 的 version）。
     // 为什么要有：面板是「装进 profile 的常驻插件 + 浏览器按 rev 缓存」两层，改完看不到新版时
     // 无法区分"装的还是旧包"与"浏览器缓存了旧 bundle"。有这个串，一眼就能判。
-    const PANEL_VERSION = '0.11.38'
+    const PANEL_VERSION = '0.11.39'
 
     function shortUrl(u) {
       const s = String(u).replace(/^https?:\/\//i, '')
@@ -5379,6 +5379,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const weekly = !!cfg.weekly
       const scope = cfg.weekly || (target && target.scope)
       const dest = scope && scope.target
+      const localOnly = dest?.localOnly === true
+      const enableLabel = localOnly ? '开启本地整理' : '开启并授权提 PR'
       const latest = plugin && plugin.weekly
       const counts = data.counts && typeof data.counts === 'object' ? data.counts : {}
       const mergedCount = Number.isFinite(Number(counts.merged)) ? Number(counts.merged) : merged.length
@@ -5573,34 +5575,35 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           borderRadius: 'var(--r-sm)', background: T.bg2, fontSize: 'var(--t-sm)', lineHeight: 1.6, color: T.text2 } },
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
             React.createElement('span', { style: { fontSize: 'var(--t-lg)', fontWeight: 700, color: T.text } },
-              weekly ? '每周一次 · 已授权提 PR' : cfg.enabled ? '仅自动收尾 · 未授权提 PR' : '每周一次 · 已关闭'),
+              weekly ? (localOnly ? '每周一次 · 仅本地整理' : '每周一次 · 已授权提 PR')
+                : cfg.enabled ? '仅自动收尾 · 未授权提 PR' : '每周一次 · 已关闭'),
             React.createElement('button', {
               type: 'button', role: 'switch', 'aria-checked': weekly, 'aria-label': '自动沉淀',
               disabled: saving || (!weekly && !dest),
               onClick: () => saveConfig(weekly ? { weekly: false } : { weekly: true, scope }),
               style: { ...btnGhost, marginLeft: 'auto', color: 'var(--acc-blue)', fontWeight: 600 },
-            }, weekly ? '关闭自动沉淀' : scope?.sandboxMode === 'danger-full-access'
-              ? '以完全权限开启并授权提 PR' : '开启并授权提 PR')),
+            }, weekly ? '关闭自动沉淀' : (scope?.sandboxMode === 'danger-full-access' ? '以完全权限' : '') + enableLabel)),
           dest ? React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
-            '提交目标　' + dest.repo + ' → ' + dest.base + '　账号　' + dest.login,
-            React.createElement('div', null, '专用分支　kb/' + dest.login + '/sediment-*　模型服务　'
-              + scope.provider + ' / ' + scope.model),
+            '知识库　' + dest.remote + ' / ' + dest.base + '　' + dest.repo,
+            !localOnly && React.createElement('div', null, '账号　' + dest.login + '　专用分支　kb/' + dest.login + '/sediment-*'),
+            React.createElement('div', null, '模型服务　' + scope.provider + ' / ' + scope.model),
             React.createElement('div', null, scope.sandboxMode === 'danger-full-access'
               ? '执行权限　完全权限。后台脚本不受工作区沙箱限制。' : '执行权限　工作区写'))
-            : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取提交目标…'),
-          React.createElement('div', { style: { marginTop: 8 } },
+            : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取知识库设置…'),
+          dest && React.createElement('div', { style: { marginTop: 8 } },
             '开启后，DSH 会把本机已闭环的诊断材料（含历史记录）交给上面的模型整理。'
-            + '允许自动推送案例并新建 PR。自动提 PR 会检查验证来源字段，手动整理不受此限制。根因和来源真实性均需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
+            + (localOnly ? '当前远端或账号无法自动提 PR。草稿保存在本机，请审核后手动提交。'
+              : '允许自动推送案例并新建 PR。自动提 PR 会检查验证来源字段，手动整理不受此限制。根因和来源真实性均需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。')),
           React.createElement('div', null,
             'DSH 关闭期间不运行，重启后补跑。合入并核对通过后归档草稿，清理评估与快照。'
-            + '关闭开关会停止后续发布，手动提 PR 仍需确认。'),
+            + '关闭开关会停止后续自动任务。'),
           cfg.blocked ? React.createElement('div', { style: { color: T.error } }, cfg.blocked)
             : latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
             '上次执行　' + new Date(latest.at).toLocaleString() + '　' + latest.summary,
             latest.url ? '　' + latest.url : '') : null,
           weekly && !cfg.blocked && (latest?.ok === false || data.attempt || plugin?.paused) ? React.createElement('button',
             { type: 'button', disabled: saving, style: btnGhost, onClick: resumePlugin }, '重试本周整理') : null,
-          weekly && data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
+          weekly && !localOnly && data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
             data.attempt.repo + ' · ' + data.attempt.login + ' · ' + data.attempt.head.slice(0, 12)
             + ' 尚未完成登记。请先重试。仍失败时可只补录原 PR 链接，未查到 PR 就结束这次尝试。分支和草稿都会保留。',
             React.createElement('button', { type: 'button', disabled: saving, style: btnGhost,

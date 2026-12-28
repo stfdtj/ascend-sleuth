@@ -57,17 +57,19 @@ const ctx = {
           partial: { exitCode: 1, text: JSON.stringify(partial) },
           only: { exitCode: 1, text: JSON.stringify({ ...partial, quarterly: [] }) },
           legacy: { exitCode: 2, text: JSON.stringify(partial) },
+          denied: { exitCode: 1, text: JSON.stringify(partial) },
           failure: { exitCode: 1, text: 'Traceback (most recent call last):' },
           crashed: { exitCode: 3, text: JSON.stringify(partial) },
           shape: { exitCode: 2, text: JSON.stringify({ quarterly: [], unreadable: [{ path: 'bad.md' }] }) },
         }
         const key = Object.keys(replies).find(name => spec.command.includes('"' + name + '"'))
-        const reply = replies[key] || (key === 'denied' ? { exitCode: 2, text: JSON.stringify(partial) } : replies.shape)
+        const reply = replies[key]
         return { exitCode: reply.exitCode, sandbox: { denied: key === 'denied' },
           stdout: { text: reply.text } }
       }
       if (!spec.command.includes('groom_sweep.py')) {
         const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
+        if (args.includes('"--target"')) assert.equal(args.includes('"--local-only"'), !!weekly.target.localOnly)
         if (args.includes('"--save-draft"')) {
           const [sid, fp, tmp, sha, peerSha] = args.slice(-5).map(a => a.slice(1, -1))
           const md = tmp.endsWith('.md')
@@ -120,7 +122,7 @@ const ctx = {
               assert.match(await tool.execute({ action: 'search', text: 'only' }), /"quarterly":\[\]/)
               assert.match(await tool.execute({ action: 'search', text: 'legacy' }), /unreadable/)
               for (const text of ['denied', 'failure', 'crashed', 'shape']) {
-                await assert.rejects(tool.execute({ action: 'search', text }))
+                await assert.rejects(tool.execute({ action: 'search', text }), /未能执行/)
               }
               assert.equal(await tool.execute({ action: 'read', path: 'postmortems/2026-Q1/example.md' }), 'example')
               const text = '# sediment-auto/v1 abc\ncases: [{source_session: local, title: old}]'
@@ -238,14 +240,28 @@ try {
   assert.match(calls.at(-2), /整理本地/)
   assert.equal(calls.at(-1), 'disposed')
   assert.equal(await readFile(log, 'utf8'), 'SSP')
+  const originalTarget = weekly.target
+  const missingStatus = { exitCode: 0, stdout: { text: JSON.stringify({
+    ok: true, applied: true, checked: { ok: false, code: 'E_CHECK_PARTIAL' }, results: [],
+  }) } }
+  sweepResult = missingStatus
+  weekly.target = { remote: 'corp', base: 'next', repo: 'codehub.example/team/kb', localOnly: true }
+  await enable()
+  await restarted.loadConfig()
   agentMode = 'resume'
   const file = record.draft_key + '.case.yaml'
   const sha = createHash('sha256').update(await readFile(join(inbox, file))).digest('hex')
   const companion = '<!-- sediment-auto/v1 abc -->\nsource_session: local'
   await writeFile(join(inbox, record.draft_key + '.md'), companion)
   await stub([{ ...record, step: 'resume', file, resume_sha256: sha,
-    companion_sha256: createHash('sha256').update(companion).digest('hex') }], [])
+    companion_sha256: createHash('sha256').update(companion).digest('hex') }], [item])
   assert.equal((await restarted.sweep()).ok, true, restarted.state.lastSummary)
+  assert.equal(await readFile(log, 'utf8'), 'SS', '本地整理完成后不调用发布')
+  assert.match(restarted.state.weekly.summary, /1 份草稿待手动提交/)
+  assert.match(restarted.state.weekly.summary, /部分旧 PR 状态未查到/)
+  weekly.target = originalTarget
+  await enable()
+  await restarted.loadConfig()
   agentMode = 'ok'
   // 本人修改过 PR，已合入但不能归档旧稿。周任务仍能发布其他就绪案例。
   sweepResult = { exitCode: 2, stdout: { text: JSON.stringify({
@@ -258,9 +274,7 @@ try {
   assert.equal(partial.failures, 0)
   assert.equal(restarted.state.weekly.ok, true)
   assert.equal(await readFile(log, 'utf8'), 'SP')
-  sweepResult = { exitCode: 0, stdout: { text: JSON.stringify({
-    ok: true, applied: true, checked: { ok: false }, results: [],
-  }) } }
+  sweepResult = missingStatus
   await stub([], [item])
   assert.equal((await restarted.sweep()).ok, false)
   assert.equal(await readFile(log, 'utf8'), '')

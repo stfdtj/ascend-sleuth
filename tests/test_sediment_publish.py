@@ -128,6 +128,39 @@ class WeeklyTest(unittest.TestCase):
     def publish(self):
         return pub.publish(self.root, self.grant["id"])
 
+    def test_sync_remote_without_saved_target_and_local_grant_cannot_upgrade(self):
+        settings = self.root / ".local/settings.json"
+        write_json(settings, {"sync": {"remote": "team", "branch": "incoming/docs"}})
+        self.token = ""
+        local = pub.weekly_target(self.root)
+        self.assertTrue(local["localOnly"])
+        self.token = "fixture"
+        self.assertEqual(pub.weekly_target(self.root, local_only=True), local)
+        self.assertEqual(pub.weekly_target(self.root), dict(self.target, base="incoming/docs"))
+        write_json(self.config, {"enabled": True, "weekly": dict(self.grant, target=local)})
+        with self.assertRaisesRegex(pub.Blocked, "仅授权本地整理"):
+            self.publish()
+        self.assertNotIn("target", json.loads(settings.read_text(encoding="utf-8")))
+
+    def test_internal_remote_is_read_without_github_or_credentials(self):
+        settings = self.root / ".local/settings.json"
+        sync = {"remote": "corp", "branch": "release/稳定版+1"}
+        git(self.root, "remote", "add", "corp", "https://user:secret@codehub.example/team/docs.git?token=secret")
+        write_json(settings, {"sync": sync, "target": self.settings})
+        self.assertEqual(pub.weekly_target(self.root), self.target)
+        write_json(settings, {"sync": sync})
+        with patch.object(pub, "GitHub", side_effect=AssertionError("unexpected GitHub call")):
+            local = pub.weekly_target(self.root)
+            self.assertTrue(local["localOnly"])
+            self.assertEqual((local["remote"], local["base"], local["repo"]),
+                             ("corp", "release/稳定版+1", "codehub.example/team/docs"))
+            self.assertNotIn("secret", json.dumps(local))
+            git(self.root, "remote", "set-url", "corp", "git@codehub.example:team/docs.git")
+            self.assertNotEqual(pub.weekly_target(self.root), local)
+        write_json(pub.prs.ledger_path(self.root), {"target": self.settings})
+        self.assertEqual(pub.weekly_target(self.root), self.target)
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"sync": sync})
+
     def test_dirty_workspace_and_retry_after_creation(self):
         self.draft("ONE")
         self.draft("TWO")

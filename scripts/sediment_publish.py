@@ -28,7 +28,7 @@ from exec_log_path import log_lock
 from groom_common import (
     CANONICAL_CONTENT_FIELDS, assessment_action, assessment_matches_draft, atomic_write_text, canonical_case_content,
     draft_cases, dump_json, dump_yaml, find_drafts, load_assessment, load_json, repo_root,
-    shared_inbox,
+    shared_inbox, stable_sha,
 )
 from verify_pr_body import detect_template, REQUIRED_SECTIONS
 
@@ -62,33 +62,50 @@ def git(root, *args, **kw):
 
 
 def local_target(root):
-    require(deployment_sync_mode(root) != "offline", "离线部署不能自动提交")
+    require(deployment_sync_mode(root) != "offline", "离线部署无法获取整理所需的最新知识库快照")
     settings, _, problem = _settings.load_settings(root)
-    t = settings.get("target") or {}
-    remote, base = t.get("remote"), t.get("base")
-    require(not problem and t.get("source") == "user"
-            and t.get("platform") == "github" and remote and base,
-            "请先在知识库设置中保存 GitHub 提交目标")
-    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", remote)
-            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", base),
+    require(not problem, "无法读取知识库设置，请检查配置文件")
+    t = settings.get("target") or _settings.normalize_target(prs.load_ledger(root).get("target"))
+    # 单独选过提交目标时保留该选择，否则沿用知识库页显示的同步源。
+    remote, base = (t["remote"], t["base"]) if t else (settings["sync"]["remote"], settings["sync"]["branch"])
+    require(re.fullmatch(r"\w[\w.+-]*", remote) and re.fullmatch(r"\w[\w.+/-]*", base),
             "请检查远端和目标分支名称")
     git(root, "check-ref-format", "refs/heads/" + base)
-    url = t["url"]
+    try:
+        url = git(root, "remote", "get-url", "--all", remote)
+    except Blocked:
+        raise Blocked("找不到知识库远端，请在「知识库」页核对远端设置") from None
+    require(url and "\n" not in url and (not t or url == t["url"]),
+            "知识库远端地址已变化或有多个地址，请核对设置")
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
                          r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?", url)
-    require(match and match[1].split("/")[1] not in (".", "..")
-            and git(root, "remote", "get-url", "--all", remote) == url
-            and git(root, "remote", "get-url", "--push", "--all", remote) == url,
-            "提交地址已变化或有多个地址，请核对并重新保存目标")
-    return dict(remote=remote, base=base, repo=match[1], url=url, root=str(root))
+    publishable = match and match[1].split("/")[1] not in (".", "..") and (
+        not t or (t["source"] == "user" and t["platform"] == "github"))
+    return dict(remote=remote, base=base, repo=match[1] if publishable else None, url=url, root=str(root))
+
+
+def weekly_target(root, local_only=False):
+    target = local_target(root)
+    if target["repo"] and not local_only:
+        try:
+            return GitHub(root, target).target
+        except (Blocked, ValueError, KeyError, TypeError, AttributeError):
+            pass  # 没有推送权限、未登录或无法确认账号时仍可整理。
+    # 不把内网远端 URL 中的凭据写进授权。地址改变仍需重新确认。
+    url = target.pop("url")
+    parsed = prs.parse_remote_url(re.split(r"[?#]", url, 1)[0])
+    repo = f"{parsed['host']}/{parsed['repo']}" if parsed["host"] else target["remote"]
+    return dict(target, repo=repo, localOnly=True, remoteId=stable_sha(url))
 
 
 class GitHub:
     """Git 和 PR 使用同一次认证。只允许向 GitHub 的已确认仓库创建新分支。"""
 
-    def __init__(self, root):
+    def __init__(self, root, target=None):
         self.root = root
-        target = local_target(root)
+        target = target or local_target(root)
+        require(target["repo"] and git(root, "remote", "get-url", "--push", "--all", target["remote"]) == target["url"],
+                "该远端不支持自动提交或推送地址不一致")
         token = run(root, "gh", "auth", "token", "--hostname", "github.com")
         require(token, "请先登录 GitHub CLI")
         self.env = dict(os.environ, GH_TOKEN=token, GH_HOST="github.com", GH_PROMPT_DISABLED="1",
@@ -381,6 +398,7 @@ def publish(root, grant_id, resolve_head=None):
         grant = config.get("weekly") or {}
         require(config.get("enabled") is True and grant_id and grant.get("id") == grant_id
                 and grant.get("provider") and grant.get("model"), "未开启自动沉淀")
+        require(not grant["target"].get("localOnly"), "仅授权本地整理，未授权自动提交")
         # 只保留上次提交凭据，不另存草稿队列。上次登记不完整时先查原 PR。
         attempt = load_json(receipt) if receipt.exists() else {}
         week = list(date.today().isocalendar()[:2])
@@ -496,12 +514,16 @@ def main():
     parser.add_argument("--json", action="store_true")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--target", action="store_true")
+    parser.add_argument("--local-only", action="store_true", help="核对本地整理的远端，不查询发布账号")
     group.add_argument("--grant")
     parser.add_argument("--resolve-attempt", metavar="HEAD", help="只核对原 PR，补录链接或结束未建 PR 的尝试")
     args = parser.parse_args()
+    if args.local_only and not args.target:
+        parser.error("--local-only 只能用于核对目标")
     try:
         root = repo_root(Path(args.repo).resolve())
-        result = {"target": GitHub(root).target} if args.target else publish(root, args.grant, args.resolve_attempt)
+        result = ({"target": weekly_target(root, args.local_only)} if args.target
+                  else publish(root, args.grant, args.resolve_attempt))
         print(dump_json(dict(ok=True, **result)))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, (Blocked, groom_recheck.SubmissionConflict)) else f"自动发布未完成（{type(exc).__name__}）"

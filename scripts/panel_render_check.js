@@ -5150,6 +5150,10 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
       if (method === 'ascend-metrics-load') return { ok: true, periods: periods }
       if (method === 'ascend-traces-list') return { ok: true, sessions: [] }
       if (method === 'ascend-autoclose-state') return { ok: true, merged: [], last: null, failures: 0, log: [] }
+      if (method === 'ascend-autoclose-config') return { ok: true, scope: {
+        target: { remote: 'corp', base: 'next', repo: 'codehub.example/team/kb', localOnly: true },
+        provider: 'local', model: 'demo', sandboxMode: 'workspace-write',
+      } }
       if (method === 'ascend-kb-health') {
         return { ok: true, cases: { total: 1, lowConfidence: 0, byCategory: {}, byNamespace: {} }, references: { total: 0, draftCount: 0, staleCount: 0, byType: {} } }
       }
@@ -5187,6 +5191,8 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     expect('切到「自演进」子页渲染看板', evo.text.includes('自演进 · 体检'), evo.text.slice(0, 160))
     const ac = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'autoclose' }, pageHost, { views })
     expect('切到「自动沉淀」子页', ac.text.includes('自动沉淀') && ac.text.includes('每周一次'), ac.text.slice(0, 160))
+    expect('知识库远端不支持提单时可开启本地整理', ac.text.includes('开启本地整理')
+      && ac.text.includes('corp / next') && !/授权提 PR|专用分支|undefined/.test(ac.text), ac.text.slice(0, 400))
     expect('自动收尾失败项有状态文案', /FAILURE_LABELS/.test(ascSrc) && /statusText\(item\)/.test(ascSrc))
     expect('自动收尾有首跑确认/立即运行/删除清单/数据来源',
       /confirmFirstRun/.test(ascSrc) && /runNowPlugin/.test(ascSrc)

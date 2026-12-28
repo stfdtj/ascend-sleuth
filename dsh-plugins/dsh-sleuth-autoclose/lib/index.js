@@ -715,11 +715,14 @@ export function apply(ctx, config = {}) {
               const archiveOnly = payload.applied === true && payload.checked?.ok === true
                 && result.exitCode === 2 && payload.ok === false && resultSummary.failed > 0
                 && items.some(item => item.draft)
-              if ((!state.lastOk && !archiveOnly) || payload.checked?.ok === false) {
+              const localPartial = grant.target.localOnly && state.lastOk && payload.applied === true
+                && payload.checked?.code === 'E_CHECK_PARTIAL'
+              if (!localPartial && ((!state.lastOk && !archiveOnly) || payload.checked?.ok === false)) {
                 throw new Error('PR 状态未能同步，本轮暂停发布')
               }
               const outcome = await weeklyRun(ctx, mainRoot || repo, inboxPath, grant,
                 access, controller.signal)
+              if (localPartial) outcome.summary += '，部分旧 PR 状态未查到'
               Object.assign(state.weekly, { summary: outcome.summary, url: outcome.url || '', ok: true })
             } catch (error) {
               state.lastOk = false

@@ -224,9 +224,8 @@ export function weeklyAccess(ctx, repo, inbox, grant, py, signal, runShell, poli
       try { data = JSON.parse(out) } catch {}
       // 搜索约定用非零码报告有文件读不出，但有的 shell 会把退出码压成 1。
       // 按结果契约判断：命中、本机草稿和不可读列表齐全，且确有读不出的文件。
-      const partial = name === 'search_postmortems.py' && !result.sandbox?.denied
-        && [1, 2].includes(result?.exitCode) && data && typeof data === 'object'
-        && Array.isArray(data.quarterly) && Array.isArray(data.local_unreviewed)
+      const partial = name === 'search_postmortems.py' && [1, 2].includes(result?.exitCode)
+        && !result.sandbox?.denied && Array.isArray(data?.quarterly) && Array.isArray(data.local_unreviewed)
         && Array.isArray(data.unreadable) && data.unreadable.length
       if (partial) return out
       throw new Error(data?.message || name + ' 未能执行，请检查权限、脚本和网络')
@@ -239,7 +238,7 @@ export function weeklyAccess(ctx, repo, inbox, grant, py, signal, runShell, poli
     return result
   }
   const authorize = async () => {
-    const { target } = await call('sediment_publish.py', '--target')
+    const { target } = await call('sediment_publish.py', '--target', ...(grant.target.localOnly ? ['--local-only'] : []))
     ensure(isDeepStrictEqual(target, grant.target), '提交目标或账号已变化，请重新开启自动沉淀')
     await check()
   }
@@ -266,11 +265,15 @@ export async function weeklyRun(ctx, repo, inbox, grant, access, signal) {
   // 一次扫描同时核对漏项和就绪数量。发布脚本仍会复查每个草稿及提交。
   const after = scan.items.length ? await call('sediment_auto.py') : scan
   ensure(Array.isArray(after.items) && Number.isInteger(after.ready_count), '缺少自动草稿清单')
-  const attempt = await readOptional(join(inbox, '.groom', 'weekly-attempt.json'))
   let result = { summary: scan.items.length ? '本轮没有可提交的增量' : '没有待整理的记录' }
-  if (after.ready_count || (attempt && !attempt.done && !attempt.abandoned)) {
-    await authorize()
-    result = await call('sediment_publish.py', '--grant', grant.id)
+  if (grant.target.localOnly) {
+    result.summary = '仅本地整理，' + after.ready_count + ' 份草稿待手动提交'
+  } else {
+    const attempt = await readOptional(join(inbox, '.groom', 'weekly-attempt.json'))
+    if (after.ready_count || (attempt && !attempt.done && !attempt.abandoned)) {
+      await authorize()
+      result = await call('sediment_publish.py', '--grant', grant.id)
+    }
   }
   const remaining = after.items.filter(item => scan.items.some(old =>
     old.session_id === item.session_id && old.fingerprint === item.fingerprint))
