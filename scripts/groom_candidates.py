@@ -4,14 +4,14 @@
 # 它只做"缩小阅读面"，不做语义判断：
 #   - 输入 = 快照的 `knowledge/_index.yaml` 行（一行一条 case，不含全文）+ 本地草稿；
 #   - 打分 = 报错字面量命中 / token 交集 / 标签与标题重叠（确定性、可复现）；
-#   - 输出 = 每份草稿一张 work order：草稿本体 + 有界候选（默认 6，硬上限 8）的摘录。
+#   - 输出 = 每份草稿一张 work order：草稿本体 + 有界候选（默认 6，硬上限 8）的完整内容。
 #
 # 为什么不直接把全库给 agent：一次 groom 十几份草稿 × 160 条 case，全量正文是十几万 token，
 # 而且大部分与草稿无关。候选检索是**注意力预算**，语义判断才是 agent 的活。
 #
 # 为什么检索也要看 root_cause/fix（索引行里没有）：索引行只有标题/症状/token，而改写过的
 # 重复根因常常症状词不同、根因词相同。本脚本用索引行做**召回**（宽松），再把候选全文的
-# root_cause/fix 摘录给 agent 复核；不在这里做"像不像"的结论。
+# root_cause/fix 给 agent 复核；不在这里做"像不像"的结论。
 #
 # 用法：
 #   python3 scripts/groom_candidates.py --snapshot <meta.json> --all
@@ -27,9 +27,11 @@ import sys
 from pathlib import Path
 
 from _lexical import tokens_of
+from groom_causality import (LINKS, PROMOTING, promotion_issue, review_complete,
+                             source_hashes, source_texts)
 from groom_common import (
     SCHEMA_WORK_ORDER, Draft, assessment_matches_draft, canonical_content_sha, case_fingerprint, draft_cases,
-    draft_text_of, dump_json, find_drafts, is_ancestor, knowledge_changes, load_assessment,
+    draft_text_of, json_case, dump_json, find_drafts, is_ancestor, knowledge_changes, load_assessment,
     load_json, load_yaml, normalize_commit, now_iso, sanitize_key, shared_inbox, short_sha,
     source_fingerprint, work_order_id,
 )
@@ -154,88 +156,31 @@ def rank(row, draft_units, draft_tokens, draft_tags, draft_sig_text, draft_acron
     }
 
 
-def _trunc(value, n):
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text if len(text) <= n else text[:n].rstrip() + "…"
-
-
-def case_excerpt(path: Path, row, rel_file: str):
-    """候选的**有界**摘录：只取判重需要的字段，不把整库正文送出去。"""
-    case = {}
-    try:
-        data = load_yaml(path) or {}
-        cases = data.get("cases") if isinstance(data, dict) else None
-        if isinstance(cases, list) and cases:
-            case = cases[0] if isinstance(cases[0], dict) else {}
-    except Exception:
-        case = {}
-    symptoms = case.get("symptoms") or row.get("symptoms") or []
-    if isinstance(symptoms, str):
-        symptoms = [symptoms]
-    diagnosis = []
-    for step in (case.get("diagnosis") or [])[:3]:
-        if isinstance(step, dict):
-            diagnosis.append({
-                "check": _trunc(step.get("check"), 200),
-                "command_template": _trunc(step.get("command_template"), 200),
-                "expected": _trunc(step.get("expected"), 160),
-                "fix_on_mismatch": _trunc(step.get("fix_on_mismatch"), 200),
-            })
-    qc = case.get("quickly_check") or {}
-    primary = (qc.get("primary") or {}) if isinstance(qc, dict) else {}
-    return {
-        "id": row.get("id"),
-        "title": _trunc(case.get("title") or row.get("title"), 240),
-        "category": row.get("category"),
-        "namespace": row.get("ns"),
-        "tags": (case.get("tags") or row.get("tags") or [])[:12],
-        "symptoms": [_trunc(s, 240) for s in symptoms[:5]],
-        "root_cause": _trunc(case.get("root_cause"), 500),
-        "fix": _trunc(case.get("fix"), 500),
-        "compat": _trunc(case.get("compat") or row.get("compat"), 240),
-        "platforms": case.get("platforms") or [],
-        "verification": case.get("verification") or {},
-        "quickly_check": {
-            "command_template": _trunc(primary.get("command_template"), 240),
-            "expected": _trunc(primary.get("expected"), 200),
-        },
-        "diagnosis_head": diagnosis,
-        "file": rel_file,
-        "content_sha256": canonical_content_sha(case) if case else None,
-        "retrieval": None,  # 由调用方填
-    }
+def case_payload(path: Path, row, rel_file: str):
+    """候选条数有上限，选中的案例保留全部步骤、判据和适用条件。"""
+    data = load_yaml(path)
+    case = next((c for c in data["cases"] if c.get("id") == row["id"]), None)
+    if not case:
+        raise ValueError(f"{rel_file} 中找不到候选 {row['id']}")
+    return {**json_case(case), "namespace": row.get("ns"), "file": rel_file,
+            "content_sha256": canonical_content_sha(case)}
 
 
 def draft_payload(draft: Draft, case: dict):
-    postmortem = (draft.postmortem_path.read_text(encoding="utf-8")
-                  if draft.postmortem_path else case.get("postmortem_text"))
-    symptoms = case.get("symptoms") or []
-    if isinstance(symptoms, str):
-        symptoms = [symptoms]
-    return {
+    sources = source_texts(draft.case_path)
+    payload = {
+        **json_case(case),
         "draft_key": draft.key,
         "layout": draft.layout,
         "case_file": str(draft.case_path),
         "case_id": case.get("id"),
-        "title": case.get("title"),
-        "category": case.get("category"),
-        "tags": case.get("tags") or [],
-        "symptoms": symptoms,
-        "root_cause": case.get("root_cause"),
-        "fix": case.get("fix"),
-        "compat": case.get("compat"),
-        "platforms": case.get("platforms") or [],
-        "verification": case.get("verification") or {},
-        "quickly_check": case.get("quickly_check") or {},
-        "diagnosis": case.get("diagnosis") or [],
-        "source_session": case.get("source_session"),
         "case_sha256": case_fingerprint(case),
         "source_sha256": source_fingerprint(draft),
-        **({"postmortem_text": _trunc(postmortem, 6000),
-            "postmortem_truncated": len(postmortem.strip()) > 6000} if postmortem else {}),
+        "source_hashes": source_hashes(sources),
     }
+    if draft.postmortem_path:
+        payload["postmortem_text"] = sources[draft.postmortem_path.name]
+    return payload
 
 
 def select_candidates(rows, payload, top, min_candidates):
@@ -285,14 +230,9 @@ def select_candidates(rows, payload, top, min_candidates):
     out = []
     for score, row in selected:
         rel = str(row.get("file") or "")
-        path = (snapshot_path_root / rel) if rel else None
-        excerpt = case_excerpt(path, row, rel) if path and path.exists() else {
-            "id": row.get("id"), "title": _trunc(row.get("title"), 240),
-            "category": row.get("category"), "namespace": row.get("ns"),
-            "file": rel, "retrieval": None,
-        }
-        excerpt["retrieval"] = score
-        out.append(excerpt)
+        candidate = case_payload(snapshot_path_root / rel, row, rel)
+        candidate["retrieval"] = score
+        out.append(candidate)
     return out, len(scored), len(scored) - len(selected)
 
 
@@ -326,6 +266,12 @@ def _reuse_assessment(repo: Path, inbox: Path, meta: dict, draft: Draft, pr_entr
 
     provenance = doc.get("provenance") or {}
     valid = assessment_matches_draft(draft, cases[0], doc)
+    assessment = doc.get("assessment") or {}
+    if valid and "source_hashes" in assessment:
+        try:
+            valid = assessment["source_hashes"] == source_hashes(source_texts(draft.case_path))
+        except (OSError, ValueError):
+            valid = False
     # 在途 PR 只核对本地草稿，目标分支前进不触发重新评估。
     if state in ("open", "unknown"):
         if valid:
@@ -345,13 +291,18 @@ def _reuse_assessment(repo: Path, inbox: Path, meta: dict, draft: Draft, pr_entr
         conflict = legacy_override_reason(doc)
         if conflict:
             return "deferred", conflict
-        group = (doc.get("assessment") or {}).get("disposition")
+        group = assessment.get("disposition")
         if (doc.get("promotion_gate") or {}).get("blocked_reason") == "validation-failed":
             return None
-        assessment = doc.get("assessment") or {}
+        if ((doc.get("promotion_gate") or {}).get("blocked_reason") == "causal-review-required"
+                and not review_complete(assessment.get("causal_review"))):
+            return None
         if (group in (None, "ready", "local_only") and not assessment.get("review_required")
                 and assessment.get("proposed_novelty") in LOCAL_POSTMORTEMS):
             return "local_only", "复盘保留在本地，不提 PR"
+        if group in ("ready", None) and assessment.get("proposed_novelty") in PROMOTING:
+            if promotion_issue(doc, draft.case_path, cases[0]):
+                return None
         return group or "ready", reason
     return None
 
@@ -477,11 +428,10 @@ def main():
             continue
         try:
             payload = draft_payload(draft, cases[0])
-        except (OSError, UnicodeError) as exc:
-            skipped.append({"draft": draft.key, "group": "deferred",
-                            "reason": f"原始文件读取失败：{exc}"})
-            continue
-        candidates, pool_size, omitted = select_candidates(rows, payload, top, min_candidates)
+            candidates, pool_size, omitted = select_candidates(rows, payload, top, min_candidates)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"{draft.key} 的来源或候选不完整，不能只凭索引评估：{exc}", file=sys.stderr)
+            return 2
         order = {
             "schema": SCHEMA_WORK_ORDER,
             "run_id": run_id,
@@ -498,6 +448,7 @@ def main():
             "pool_size": pool_size,
             "omitted_candidates": omitted,
             "instructions": {
+                "causal_review_first": LINKS,
                 "compare_each_candidate": True,
                 "must_cover_all_candidates": True,
                 "actions": list(ACTIONS),
@@ -512,7 +463,7 @@ def main():
         orders.append(order)
 
     doc = {
-        "schema": "groom-work-orders/v1",
+        "schema": "groom-work-orders/v2",
         "run_id": run_id,
         "created_at": now_iso(),
         "snapshot": {

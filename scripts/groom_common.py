@@ -20,7 +20,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 try:
@@ -97,6 +97,17 @@ def load_yaml(path: Path):
 def load_json(path: Path):
     with open(path, encoding="utf-8-sig") as fh:
         return json.load(fh)
+
+
+def json_case(value):
+    """完整案例中的 YAML 日期在工作单和记录复核时统一按 ISO 文本比较。"""
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: json_case(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [json_case(v) for v in value]
+    return value
 
 
 def dump_json(obj) -> str:
@@ -364,7 +375,7 @@ def sha_of_text(text: str) -> str:
 
 def case_fingerprint(case: dict) -> str:
     """草稿 case 的内容指纹（用于判断评估之后草稿是否被改过）。"""
-    return sha_of_text(json.dumps(case, ensure_ascii=False, sort_keys=True))
+    return sha_of_text(json.dumps(json_case(case), ensure_ascii=False, sort_keys=True))
 
 
 # 评估授权绑定的是**安全相关的 Case 内容**，不是文件字节：升格时 id / 文件名 / title 可以变，
@@ -379,6 +390,8 @@ SET_LIKE_FIELDS = {"tags", "platforms", "fix_side_effects"}
 
 
 def _canon_value(value, id_token=None, sort_list=False):
+    if isinstance(value, date):
+        return value.isoformat()
     if isinstance(value, str):
         text = value  # 命令、正则与修复中的空白可能有语义，必须逐字绑定。
         if id_token:
@@ -462,6 +475,8 @@ def work_order_id(order: dict) -> str:
         "snapshot_commit": (order.get("snapshot") or {}).get("commit"),
         "draft_key": (order.get("draft") or {}).get("draft_key"),
         "draft_sha256": (order.get("draft") or {}).get("case_sha256"),
+        **({"sources": order["draft"]["source_hashes"]}
+           if "source_hashes" in (order.get("draft") or {}) else {}),
         **({"source_sha256": order["draft"]["source_sha256"]}
            if "source_sha256" in (order.get("draft") or {}) else {}),
         "candidates": sorted(

@@ -16,6 +16,7 @@ from _settings import load_settings, normalize_target
 from _yaml import load_text
 from exec_log_path import resolve_traces
 from groom_close_draft import source_sessions
+from groom_causality import promotion_issue, review_complete
 from groom_common import (
     assessment_matches_draft, draft_cases, find_drafts, load_assessment,
     normalize_commit, shared_inbox, stable_sha,
@@ -180,7 +181,12 @@ def _checked(draft, doc):
             or not prov.get("compared_against_commit")
             or not assessment_matches_draft(draft, draft_cases(draft)[0], doc)):
         return False
+    if gate.get("blocked_reason") == "causal-review-required" and group == "deferred":
+        # 已核对过但缺少支持性证据时，保留缺口。漏填审核则要重新执行。
+        return bool(review_complete(assessment.get("causal_review")) and assessment.get("causal_issues"))
     if group == "ready":
+        if promotion_issue(doc, draft.case_path, draft_cases(draft)[0]):
+            return False
         action = assessment.get("proposed_novelty")
         binding = doc.get("content_binding") or {}
         candidates = {c["id"]: c["content_sha256"] for c in binding.get("candidate_bindings") or []}

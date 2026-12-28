@@ -13,7 +13,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from tests.groom_fixtures import (  # noqa: E402
-    commit_all, git, init_repo, make_index, run_py, snapshot_meta, write_case, write_draft,
+    causal_review, commit_all, git, init_repo, make_index, run_py, snapshot_meta, write_case, write_draft,
     write_json,
 )
 from groom_status import print_decision_prompts, status_rows  # noqa: E402
@@ -66,6 +66,7 @@ class StatusTest(unittest.TestCase):
                                "reason": "已核实独立根因", "independent_cause": "恢复链路后复测通过",
                                "distinguish": "先检查链路状态"},
             "draft_sha256": self.order["draft"]["case_sha256"],
+            "causal_review": causal_review(self.order),
             "candidate_ids": [c["id"] for c in self.order["candidates"]],
         })
 

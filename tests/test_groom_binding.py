@@ -15,6 +15,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from tests.groom_fixtures import (  # noqa: E402
+    causal_review,
     legacy_decision,
     commit_all, init_repo, make_index, run_py, snapshot_meta, write_case, write_draft, write_json,
 )
@@ -65,6 +66,7 @@ class BindingTest(unittest.TestCase):
                                "reason": "已核实独立根因", "independent_cause": "恢复链路后复测通过",
                                "distinguish": "先检查链路状态"},
             "draft_sha256": order["draft"]["case_sha256"],
+            "causal_review": causal_review(order),
             "candidate_ids": [c["id"] for c in order["candidates"]],
             "agent": {"id": "binding-test"},
             "comparisons": [{
@@ -114,7 +116,7 @@ class BindingTest(unittest.TestCase):
             ]
         else:
             lines += ["human_decision_assessment_id:", "human_decision_content_sha256:"]
-        lines += ["review_required: false", "-->", ""]
+        lines += ["causal_review: supported", "review_required: false", "-->", ""]
         return "\n".join(lines)
 
     # ---------------------------------------------------------------- P1-1
@@ -328,6 +330,31 @@ class BindingTest(unittest.TestCase):
         findings, _ = check(self._marker(self.m0, sha), self.repo, self.m0, head2,
                             enforce_marker=True)
         self.assertIn("content-mismatch", [f["code"] for f in findings])
+
+    def test_accept_cannot_override_insufficient_evidence(self):
+        meta = self.meta()
+        work, order = self.candidates(meta)
+        review = causal_review(order)
+        review["evidence_cause"] = {"verdict": "insufficient", "reason": "缺少本次端口读数"}
+        self.result(order, causal_review=review, final_decision={
+            "action": "new_pattern", "reason": "需核实现场范围", "needs_human": True,
+            "independent_cause": "链路故障", "distinguish": "核对端口",
+            "question": "是否测过端口？", "impact": "缺读数无法定位"})
+        p = run_py(self.repo, "scripts/groom_record.py", "--snapshot", str(meta),
+                   "--work-orders", str(work), "--results-dir", str(self.results))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        sidecar = assessment_path(self.inbox, "draft-a")
+        doc = load_yaml(sidecar)
+        self.assertEqual(doc["assessment"]["disposition"], "question")
+        answer = ("scripts/groom_answer.py", "--draft-key", "draft-a", "--snapshot", str(meta),
+                  "--assessment-id", doc["assessment_id"], "--note", "没有读数")
+        p = run_py(self.repo, *answer, "--accept")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("缺少本次端口读数", p.stderr)
+        self.assertFalse(load_yaml(sidecar)["promotion_gate"]["allowed"])
+        p = run_py(self.repo, *answer, "--wait")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(load_yaml(sidecar)["assessment"]["disposition"], "deferred")
 
     def test_generated_marker_authorizes_only_the_assessed_content(self):
         meta_a = self.meta(self.m0, "meta-a.json")

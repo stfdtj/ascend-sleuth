@@ -49,13 +49,9 @@ disable-model-invocation: true
    - 汇总与算分（步骤 3.6 与 4）：汇总与算分都是脚本（`trace_entry_activity.py`、`score_entries.py`），
      只读它们的输出摘要；步骤 4 是全库一次算完，不做逐条判断（公式住在脚本里，见 docs/mechanism/diagnosis-observability.md 3.4）；
    - 先验层跳过规则：`references/` 本轮没有变更时，R1/R5/R5.5/R6 不跑，摘要写一句"references 无变更，跳过维护"；R7 索引触发检测、R8 缺口候选、R9 固定回归样例候选、R10 流程留出检验每轮跑；R2 走主流程第 2 步，R4 走信号表，R3 默认不跑。
-3. **预分诊比对不全文重读**：先用 `scripts/groom_snapshot.py` 取到确定的远端 commit，再用
-   `scripts/groom_candidates.py` 的**有界候选工作单**（默认 6 条、硬上限 8 条）把草稿交给子 agent；
-   子 agent 只读工作单里的草稿与候选摘录，不读全库。没有候选工作单时，才退回**命中 (namespace × category)
-   的索引分片行** `knowledge/_index/<ns>__<category>.list`（一行一条 case；category 未定回退 `<ns>.list`；
-   不读全库总表）按 symptoms/tags 定位候选，并只读 1-2 个最高分候选全文核对。draft 头注释已有
-   to-postmortem/issue-ingest 产出的分诊建议 → 复核证据是否成立，不重判。
-4. 变更摘要 = 各脚本输出摘要 + agent 判断行；审计链在演进卡（EV 卡）/PR，不靠每次重读全库。
+3. **只读本单相关材料**。先用 `scripts/groom_snapshot.py` 确认远端提交，再用
+   `scripts/groom_candidates.py` 选出候选。每份草稿默认选 6 条，最多 8 条。
+   读完本单草稿、随附来源和每条入选案例。缺正文时先修复工作单，不能只凭索引判断。
 
 ## Agent 语义比对（Groom 的强制前置，先于 intake）
 
@@ -127,14 +123,14 @@ python3 scripts/pr_status.py --set-target --remote <远端名> --base <分支名
 python3 scripts/groom_candidates.py --snapshot <snapshot.json> --all --out <work-orders.json>
 ```
 
-每份草稿一张工作单：草稿本体 + 候选（默认 6 条，硬上限 8 条）的 root_cause / fix / 症状 / 诊断摘录。
+工作单包含完整草稿、随附来源的文件名与指纹，以及入选案例的全部字段。多份工作单共用一个文件时，按 `draft_key` 只取当前这一份。长文分段读至末尾。
 候选不足时用同分类/全库最高分补位，池大小与省略数写在工作单里。**不要把整个 knowledge/ 塞给子 agent。**
 
 ### 2. 子 agent 比对（有界、只读、逐条覆盖）
 
 - 有 subagent / Task 工具时：**每份草稿一个子 agent**；同时最多 3 个（硬上限 4）。提示词与返回 schema
   见 [references/subagent-prompts.md](references/subagent-prompts.md)。
-- 子 agent 只读工作单，**不写任何 Case 文件、不升格、不合并、不删草稿**。
+- 子 agent 只读工作单和 `draft.source_hashes` 列出的本地来源，**不写任何 Case 文件、不升格、不合并、不删草稿**。
 - 读取全部候选，综合给一份处理建议。先分清本次现场的观察与推断，再查候选。具体判法和所需依据见上面的提示词。
 - 只在有具体误合并风险时请求一次独立复核。补查会改变结论的证据，保留复核意见。缺口未变就停止重判。
 - **顺序回退**：Harness 没有子 agent 机制时，主 agent 按同一提示逐份顺序做，返回同一 schema；
@@ -150,8 +146,9 @@ python3 scripts/groom_record.py --snapshot <snapshot.json> --work-orders <work-o
 - **结果文件**：每份草稿只放一个 `<draft_key>.result.json`；重复评估要覆盖同名文件，不要生成 `<draft_key>-r2.result.json`。出现第二份 primary 会整份拒绝，不会静默取第一份。
 - **子 agent 返回**：优先完整 JSON 或单个 ```json 围栏；第二个围栏、未闭合围栏、显式 `Correction:` / `Actual:` 第二份结果、独立成行的第二份 JSON 值都会拒绝。围栏外的普通解释可容忍；解析器不会在自然语言里扫描数字、引号或 `true`。
 - **按具体根因判断**。`variant` 要求本次独立证实同因、有增量、操作前能区分适用条件。`new_pattern` 要有独立根因和验证方法。不能证明同因也不能推定不同因。有可追溯的排查经验但还不能形成规则时，先在目标分支的季度复盘里查实验步骤和结果。能指出下次排查可以多做哪项检查或少走哪一步，才选 `postmortem_only`。已有案例或复盘完整记录了同一经验时选 `skip`，写清依据。
+- 对有案例草稿的现场，先用 `causal_review` 核对观测、根因、失效过程、修复和原文，再用 `final_decision` 给出建议。两者同级。新增和更新都要通过五项核对并能定位两处引文。结单状态或相似案例不能替代本次证据。缺证据时指出哪一项缺什么，随附来源变化后重评。只有 Markdown 复盘时可直接留在本地。
 - `final_decision` 中没有安全建议时填 `action: null` 和 `missing_evidence`。疑点会影响决定才说明 `impact`，需要人补充时才填 `needs_human: true` 和 `question`。`ambiguous` 只标记存在会影响决定的疑点，不是分类，也不单独触发提问。执行失败由 agent 修正，不能当成语义歧义或已覆盖。
-- 旧结果没有 `final_decision` 时仍按原规则读取。新评估一律使用最终建议。脚本校验字段、候选和内容绑定，语义由 agent 负责。
+- 旧结果仍可查看。缺完整正文或因果审核时，提交前重新生成工作单并评估。新评估一律使用最终建议。脚本校验字段、候选和内容绑定，语义由 agent 负责。
 - **评估和授权分开**。答复只更新本地判断。手动流程重评或改稿后，要重新核对提交范围并征得用户同意。
 - 状态落在 `postmortems/inbox/.groom/assessments/<key>.yaml`（inbox 是 .gitignore 的本地队列，
   状态文件不进 git）；草稿原字节不变，永久 Case ID 不变。

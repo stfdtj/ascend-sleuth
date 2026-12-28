@@ -53,6 +53,7 @@ from collections import Counter
 from pathlib import Path
 
 from _lexical import tokens_of
+from groom_causality import PROMOTING, promotion_issue
 from groom_common import (
     LOCAL_POSTMORTEMS, legacy_decision_matches, source_changed, postmortem_matches,
     assessment_action, canonical_content_sha, compute_submission_id, dump_json,
@@ -665,6 +666,11 @@ def check_local(keys, repo: Path, base_ref: str, head_ref: str,
             add("error", "assessment-gate-blocked",
                 f"评估闸门仍阻塞：{gate['blocked_reason']}", key)
             continue
+        if action in PROMOTING:
+            issue = promotion_issue(doc, draft.case_path, current_draft)
+            if issue:
+                add("error", "causal-review-required", issue, key)
+                continue
         assessed, stale_errors = _local_stale(repo, doc, base)
         # 过期项也要提示并发新增的潜在重复，但不可将缺失的提交交给 git diff。
         if not stale_errors or (normalize_commit(repo, assessed) and is_ancestor(repo, assessed, base)):
@@ -856,6 +862,11 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
             add("error", "category-mismatch",
                 f"{case['id']} 的 marker 分类与提交内容不一致，不能据此缩小复核范围。",
                 case=case["id"])
+        # 已合入的旧 PR 仍可按当时的批准收尾。新提交必须有单案例审核结论。
+        if (not post_merge and marker.get("human_decision") in ("new_pattern", "variant")
+                and marker.get("causal_review") != "supported"):
+            add("error", "causal-review-required",
+                f"{case['id']} 缺少通过的单案例因果审核，请重跑 groom 并更新标记。", case=case["id"])
         covered_ids.add(id(marker))
         if marker.get("assessed_content_sha256") != case["content_sha256"]:
             add("error", "content-mismatch",
