@@ -142,6 +142,34 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("评估", self.cli(*cmd, sha, "new", code=2)["message"])
         self.assertEqual(target.read_text(encoding="utf-8"), body.replace("初稿", "修订"))
 
+    def test_resume_pair_requires_both_versions_and_same_origin(self):
+        self.trace("one")
+        item = auto.Batch(self.repo).collect()["items"][0]
+        key, fp = item["draft_key"], item["fingerprint"]
+        tmp = self.inbox / ".groom" / "runs" / "weekly-test" / "pending"
+        tmp.mkdir(parents=True)
+        case, md = (self.inbox / (key + ext) for ext in (".case.yaml", ".md"))
+        case.write_text(f"# sediment-auto/v1 {fp}\ncases: [{{source_session: one}}]", encoding="utf-8")
+        md.write_text(f"<!-- sediment-auto/v1 {fp} -->\n<!-- source_session: one -->", encoding="utf-8")
+
+        def scan():
+            return auto.Batch(self.repo).collect()["items"][0]
+
+        before = scan()
+        for path, field, peer in ((case, "resume_sha256", "companion_sha256"),
+                                  (md, "companion_sha256", "resume_sha256")):
+            item = scan()
+            staged = tmp / path.name
+            staged.write_bytes(path.read_bytes() + b"\n# update")
+            if path == md:
+                with self.assertRaisesRegex(ValueError, "已变化"):
+                    auto.save_draft(self.repo, "one", fp, staged, item[field], before[peer])
+            auto.save_draft(self.repo, "one", fp, staged, item[field], item[peer])
+            self.assertEqual(path.read_bytes(), staged.read_bytes())
+            self.assertTrue(staged.with_suffix(".original").exists())
+        md.write_text("manual", encoding="utf-8")
+        self.assertNotIn("resume_sha256", scan())
+
     def test_old_promotion_requires_evidence_after_it(self):
         old = {"sedimented": {"state": "knowledge"},
                "sediment_history": [{"at": "2026-10-01", "to": "knowledge"}]}

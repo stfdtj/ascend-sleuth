@@ -5505,15 +5505,18 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               disabled: saving || (!weekly && !dest),
               onClick: () => saveConfig(weekly ? { weekly: false } : { weekly: true, scope }),
               style: { ...btnGhost, marginLeft: 'auto', color: 'var(--acc-blue)', fontWeight: 600 },
-            }, weekly ? '关闭自动沉淀' : '开启并授权提 PR')),
+            }, weekly ? '关闭自动沉淀' : scope?.sandboxMode === 'danger-full-access'
+              ? '以完全权限开启并授权提 PR' : '开启并授权提 PR')),
           dest ? React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
             '提交目标　' + dest.repo + ' → ' + dest.base + '　账号　' + dest.login,
             React.createElement('div', null, '专用分支　kb/' + dest.login + '/sediment-*　模型服务　'
-              + scope.provider + ' / ' + scope.model))
+              + scope.provider + ' / ' + scope.model),
+            React.createElement('div', null, scope.sandboxMode === 'danger-full-access'
+              ? '执行权限　完全权限。后台脚本不受工作区沙箱限制。' : '执行权限　工作区写'))
             : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取提交目标…'),
           React.createElement('div', { style: { marginTop: 8 } },
             '开启后，DSH 会把本机已闭环的诊断材料（含历史记录）交给上面的模型整理。'
-            + '允许自动推送案例并新建 PR。脚本核对字段和提交内容，根因和证据来源仍需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
+            + '允许自动推送案例并新建 PR。自动提 PR 会检查验证来源字段，手动整理不受此限制。根因和来源真实性均需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
           React.createElement('div', null,
             'DSH 关闭期间不运行，重启后补跑。合入并核对通过后归档草稿，清理评估与快照。'
             + '关闭开关会停止后续发布，手动提 PR 仍需确认。'),

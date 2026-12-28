@@ -46,7 +46,7 @@ const ctx = {
     }) }
     if (name === 'shell') return { async run(spec) {
       assert.ok(spec.signal)
-      assert.equal(spec.sandboxPolicy.mode, 'workspace-write')
+      assert.equal(spec.sandboxPolicy.mode, mode)
       if (spec.command.includes('search_postmortems.py')) {
         assert.match(spec.command, /--quarterly-only/)
         const partial = { quarterly: [{ path: 'example.md', line: 1 }], unreadable: [{ path: 'bad.md' }] }
@@ -56,8 +56,13 @@ const ctx = {
       if (!spec.command.includes('groom_sweep.py')) {
         const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
         if (args.includes('"--save-draft"')) {
-          const [sid, fp, tmp, sha] = args.slice(-5).map(a => a.slice(1, -1))
-          const path = join(inbox, record.draft_key + '.case.yaml')
+          const [sid, fp, tmp, sha, peerSha] = args.slice(-5).map(a => a.slice(1, -1))
+          const md = tmp.endsWith('.md')
+          const path = join(inbox, record.draft_key + (md ? '.md' : '.case.yaml'))
+          if (agentMode === 'resume') {
+            const peer = join(inbox, record.draft_key + (md ? '.case.yaml' : '.md'))
+            assert.equal(peerSha, createHash('sha256').update(await readFile(peer)).digest('hex'))
+          }
           assert.equal(sid, record.session_id)
           assert.equal(fp, record.fingerprint)
           if (sha !== 'new' && sha !== createHash('sha256').update(await readFile(path)).digest('hex')) {
@@ -104,17 +109,21 @@ const ctx = {
               await assert.rejects(tool.execute({ action: 'write', path, text: text + ' traces/x.yaml' }), /本机路径/)
               await tool.execute({ action: 'write', path, text })
               assert.equal(await tool.execute({ action: 'read', path: join(inbox, path) }), text)
-              assert.equal(await tool.execute({ action: 'candidates', path }), 'orders')
-              assert.match(await tool.execute({ action: 'record', path, text: '{}' }), /recorded/)
+              assert.match(await tool.execute({ action: 'candidates', path }), /truncated/)
+              const decision = { action: 'record', path, text: '{"final_decision":{"action":"new_pattern"}}' }
+              await assert.rejects(tool.execute(decision), /补读快照原文/)
+              await tool.execute({ action: 'read', path: 'knowledge/demo.yaml' })
+              assert.match(await tool.execute(decision), /recorded/)
             } else if (agentMode === 'resume') {
               const text = '# sediment-auto/v1 abc\ncases: [{source_session: local}]'
               await tool.execute({ action: 'write', path, text })
               assert.equal(await readFile(join(inbox, path), 'utf8'), text)
+              await tool.execute({ action: 'write', path: record.draft_key + '.md', text: '<!-- sediment-auto/v1 abc -->\nsource_session: local\nupdated' })
               await writeFile(join(inbox, path), text + '\n# 手工修订')
               await assert.rejects(tool.execute({ action: 'write', path, text }), /已变化/)
             } else {
               // 中断后的自动草稿可以原样重评，不能新建同名手稿或覆盖已有内容。
-              assert.equal(await tool.execute({ action: 'candidates', path }), 'orders')
+              assert.match(await tool.execute({ action: 'candidates', path }), /truncated/)
               await assert.rejects(tool.execute({ action: 'write', path: record.draft_key + '.md', text: 'overlap' }))
             }
             if (agentMode === 'revoke') await writeFile(config, '{"enabled":false}')
@@ -137,7 +146,8 @@ async function stub(scan, ready) {
   await writeFile(join(scripts, 'groom_candidates.py'),
     "const pos = process.argv.indexOf('--run-id');"
     + "if(pos<0||process.argv[pos+1]!=='sediment-auto/v1')process.exit(2);"
-    + "require('node:fs').writeFileSync(process.argv[process.argv.indexOf('--out')+1], 'orders')")
+    + "const batch={orders:[{candidates:[{file:'knowledge/demo.yaml',truncated:['fix']}]}]};"
+    + "require('node:fs').writeFileSync(process.argv[process.argv.indexOf('--out')+1], JSON.stringify(batch))")
   await writeFile(join(scripts, 'groom_record.py'), "console.log('recorded')")
   const prelude = "const args = process.argv.slice(2);const fs = require('node:fs');"
     + "if(!args.includes('--json')||!args.includes('--repo')) process.exit(2);"
@@ -153,6 +163,8 @@ async function stub(scan, ready) {
 
 try {
   await mkdir(dir, { recursive: true })
+  await mkdir(join(repo, 'knowledge'))
+  await writeFile(join(repo, 'knowledge', 'demo.yaml'), 'fix: full')
   await mkdir(join(repo, 'postmortems', '2026-Q1'))
   await writeFile(join(repo, 'postmortems', '2026-Q1', 'example.md'), 'example')
   await enable()
@@ -190,8 +202,17 @@ try {
   assert.match(JSON.parse(await readFile(stateFile, 'utf8')).lastSummary, /授权会话/)
   assert.equal(calls.length, 1, '模型变化和只读模式都应在首次收尾前停止')
   mode = 'danger-full-access'
+  assert.equal((await restarted.sweep({force:true})).ok, false, '旧授权不能自动获得完全权限')
+  assert.equal(calls.length, 1)
+  weekly.sandboxMode = mode
+  await enable()
+  await restarted.loadConfig()
+  await restarted.resume()
   assert.equal((await restarted.sweep()).ok, true)
   mode = 'workspace-write'
+  weekly.sandboxMode = mode
+  await enable()
+  await restarted.loadConfig()
   assert.equal(await readFile(log, 'utf8'), 'SP')
   assert.equal(calls.length, 2, '只有待发布清单时不启动模型')
   await stub([record], [item])
@@ -202,7 +223,10 @@ try {
   agentMode = 'resume'
   const file = record.draft_key + '.case.yaml'
   const sha = createHash('sha256').update(await readFile(join(inbox, file))).digest('hex')
-  await stub([{ ...record, step: 'resume', file, resume_sha256: sha }], [])
+  const companion = '<!-- sediment-auto/v1 abc -->\nsource_session: local'
+  await writeFile(join(inbox, record.draft_key + '.md'), companion)
+  await stub([{ ...record, step: 'resume', file, resume_sha256: sha,
+    companion_sha256: createHash('sha256').update(companion).digest('hex') }], [])
   assert.equal((await restarted.sweep()).ok, true, restarted.state.lastSummary)
   agentMode = 'ok'
   // 本人修改过 PR，已合入但不能归档旧稿。周任务仍能发布其他就绪案例。

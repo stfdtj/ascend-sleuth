@@ -211,6 +211,14 @@ try {
   assert.equal(off.enabled, false)
   assert.equal(off.weekly, null)
   assert.equal(saves, 3)
+  assert.equal(scope.sandboxMode, 'workspace-write')
+  mode = 'danger-full-access'
+  assert.equal((await configure({ action: 'save', weekly: true, scope })).ok, false)
+  const full = await configure({ action: 'target' })
+  assert.equal(full.scope.sandboxMode, mode)
+  assert.equal((await configure({ action: 'save', weekly: true, scope: full.scope })).weekly.sandboxMode, mode)
+  mode = 'workspace-write'
+  assert.match((await configure({})).blocked, /权限/)
   console.log('dsh-sleuth-panels autoclose-failure-smoke: ok')
 } finally {
   fs.rmSync(root, { recursive: true, force: true })

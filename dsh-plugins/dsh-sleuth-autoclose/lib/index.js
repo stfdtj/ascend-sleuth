@@ -225,8 +225,10 @@ export function apply(ctx, config = {}) {
       let session
       try { if (id) session = ctx.get('sessions')?.get?.(id) } catch {}
       const policy = id === null || session ? policyFor(session) : null
-      if (policy?.mode === 'workspace-write') return policy
-      return policy?.mode === 'danger-full-access' ? workspace : { mode: 'read-only' }
+      // 旧授权只允许工作区写。完全权限必须在开启时明确选定，运行时仍须匹配。
+      const mode = weekly.sandboxMode ?? 'workspace-write'
+      return policy?.mode === mode && ['workspace-write', 'danger-full-access'].includes(mode)
+        ? policy : { mode: 'read-only' }
     }
     // 旧的仅收尾配置沿用发现检出的会话。
     const found = repoSession && policyFor(repoSession)

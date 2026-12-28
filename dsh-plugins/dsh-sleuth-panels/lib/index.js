@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:3269f78ab3a2)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:e682cfb8f17d)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:3269f78ab3a2) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:e682cfb8f17d) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -166,7 +166,7 @@ return {
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
-    const PANEL_VERSION = '0.11.37'
+    const PANEL_VERSION = '0.11.38'
     const PANEL_VERSION_KNOWN = /^\d+\.\d+/.test(PANEL_VERSION)
 
     // fs 缺失时**只降级依赖它的功能**，不再让整个插件静默不注册。
@@ -1048,9 +1048,11 @@ return {
       }
     }
 
-    function weeklyPermission(id) {
-      const mode = id !== undefined && readPolicy(id, true)?.mode
-      if (mode === 'workspace-write' || mode === 'danger-full-access') return ''
+    function weeklyPermission({ sessionId, sandboxMode = 'workspace-write' }) {
+      const mode = sessionId !== undefined && readPolicy(sessionId, true)?.mode
+      if (mode === 'workspace-write' || mode === 'danger-full-access') {
+        return mode === sandboxMode ? '' : '授权时的执行权限与当前会话不一致，请关闭后重新确认。'
+      }
       return mode === 'read-only' ? '授权会话只读，周任务已停止。恢复写权限后可重试。'
         : '无法确认原授权会话，请关闭自动沉淀后重新开启。'
     }
@@ -1062,7 +1064,7 @@ return {
       const positive = n => Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0
       const minutes = doc => positive(doc.intervalMinutes) || positive(doc.intervalHours) * 60
       return {
-        weekly, blocked: weekly && weeklyPermission(weekly.sessionId),
+        weekly, blocked: weekly && weeklyPermission(weekly),
         enabled: typeof file.enabled === 'boolean'
           ? file.enabled : status.enabled === true,
         intervalMinutes: Math.max(1, Math.min(10080, minutes(file) || minutes(status) || 1440)),
@@ -1075,10 +1077,15 @@ return {
       if (!model || !model.provider || !model.model || !ctx.get('agents')?.create) {
         return { ok: false, message: '请检查 DSH 版本和默认模型设置' }
       }
+      const policy = readPolicy(sessionId, true)
+      if (!['workspace-write', 'danger-full-access'].includes(policy?.mode)) {
+        return { ok: false, message: '请在可写会话中开启自动沉淀。' }
+      }
       const result = await runTraceScript(sessionId,
-        [root + '/scripts/sediment_publish.py', '--target', '--json', '--repo', root], false)
+        [root + '/scripts/sediment_publish.py', '--target', '--json', '--repo', root], false, policy)
       if (!result.ok || !result.target) return { ok: false, message: result.message || '无法读取提交目标' }
-      return { ok: true, scope: { target: result.target, provider: model.provider, model: model.model } }
+      return { ok: true, scope: { target: result.target, provider: model.provider, model: model.model,
+        sessionId, sandboxMode: policy.mode } }
     }
 
     async function saveAutoCloseConfig(cwd, args, sessionId) {
@@ -1102,11 +1109,11 @@ return {
       if (args.weekly === true) {
         const shown = await weeklyTarget(root, sessionId)
         if (!shown.ok || JSON.stringify(args.scope) !== JSON.stringify(shown.scope)) {
-          return { ok: false, error: shown.message || '提交目标、账号或模型已变化，请刷新后重新开启' }
+          return { ok: false, error: shown.message || '提交目标、账号、模型或执行权限已变化，请刷新后重新开启' }
         }
-        const error = weeklyPermission(sessionId || null)
+        const error = weeklyPermission(shown.scope)
         if (error) return { ok: false, error }
-        raw.weekly = { ...shown.scope, sessionId: sessionId || null, id: String(Date.now()) }
+        raw.weekly = { ...shown.scope, id: String(Date.now()) }
         raw.enabled = true
       }
       if (args.weekly === false || typeof args.enabled === 'boolean') {
@@ -3377,10 +3384,10 @@ return {
       return can ? { canWrite: true, writeRoot: main, reasonCode: '', reason: '' }
                  : { canWrite: false, writeRoot: main, reasonCode: 'E_PERM', reason: '当前会话没有写权限' }
     }
-    async function runTraceScript(sessionId, argv, write) {
+    async function runTraceScript(sessionId, argv, write, readOverride) {
       const cwd = await resolveCwd(sessionId)
       const repoCwd = await resolveRepoCwd(sessionId)
-      const pol = write ? { mode: 'workspace-write', workspaceRoot: (await writeCaps(sessionId)).writeRoot } : readPolicy(sessionId)
+      const pol = write ? { mode: 'workspace-write', workspaceRoot: (await writeCaps(sessionId)).writeRoot } : readOverride || readPolicy(sessionId)
       const py = await resolvePython(cwd, pol)
       if (!py) return { ok: false, code: 'E_PY', message: '未找到 Python 3 解释器' + (resolvePython.lastError ? '：' + resolvePython.lastError : '') }
       let r = null

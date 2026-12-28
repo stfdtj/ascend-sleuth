@@ -199,6 +199,8 @@ def save_draft(root, sid, fp, filename, expected, peer_sha):
             raw = file.read_bytes() if file.exists() else None
             if ("new" if raw is None else hashlib.sha256(raw).hexdigest()) != wanted:
                 raise ValueError("草稿已变化，请保留原稿")
+            if raw is not None and not _owned(Draft(key, file, "markdown" if file.suffix == ".md" else "flat"), sid, fp):
+                raise ValueError("只能修正原诊断的自动草稿")
             return raw
 
         checked(peer, peer_sha)
@@ -207,8 +209,6 @@ def save_draft(root, sid, fp, filename, expected, peer_sha):
             with target.open("x", encoding="utf-8", newline="") as stream:
                 stream.write(body)
         else:
-            if not _owned(Draft(key, target, draft.layout), sid, fp):
-                raise ValueError("只能修正原诊断的自动草稿")
             with path.with_suffix(".original").open("xb") as backup:
                 backup.write(original)
             atomic_write_text(target, body)
@@ -373,8 +373,11 @@ class Batch:
                     work.append(item)
                 elif not doc:
                     resume = dict(item, step="resume", file=draft.case_path.name)
-                    if not draft.postmortem_path:
+                    peer = draft.postmortem_path
+                    if not peer or _owned(Draft(draft.key, peer, "markdown"), item["session_id"], item["fingerprint"]):
                         resume["resume_sha256"] = hashlib.sha256(draft.case_path.read_bytes()).hexdigest()
+                        if peer:
+                            resume["companion_sha256"] = hashlib.sha256(peer.read_bytes()).hexdigest()
                     work.append(resume)
                 elif not _checked(draft, doc):
                     work.append(dict(item, step="refresh", file=draft.case_path.name))

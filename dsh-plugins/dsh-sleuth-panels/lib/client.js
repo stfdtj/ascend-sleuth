@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:2a6e02f5e5bb)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:b26727f8e253)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:2c06815e7c8d)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:2a6e02f5e5bb) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:b26727f8e253) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -476,7 +476,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 构建时注入的面板包版本（`scripts/build_panel_bundle.js` 把占位符换成 package.json 的 version）。
     // 为什么要有：面板是「装进 profile 的常驻插件 + 浏览器按 rev 缓存」两层，改完看不到新版时
     // 无法区分"装的还是旧包"与"浏览器缓存了旧 bundle"。有这个串，一眼就能判。
-    const PANEL_VERSION = '0.11.37'
+    const PANEL_VERSION = '0.11.38'
 
     function shortUrl(u) {
       const s = String(u).replace(/^https?:\/\//i, '')
@@ -5579,15 +5579,18 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               disabled: saving || (!weekly && !dest),
               onClick: () => saveConfig(weekly ? { weekly: false } : { weekly: true, scope }),
               style: { ...btnGhost, marginLeft: 'auto', color: 'var(--acc-blue)', fontWeight: 600 },
-            }, weekly ? '关闭自动沉淀' : '开启并授权提 PR')),
+            }, weekly ? '关闭自动沉淀' : scope?.sandboxMode === 'danger-full-access'
+              ? '以完全权限开启并授权提 PR' : '开启并授权提 PR')),
           dest ? React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
             '提交目标　' + dest.repo + ' → ' + dest.base + '　账号　' + dest.login,
             React.createElement('div', null, '专用分支　kb/' + dest.login + '/sediment-*　模型服务　'
-              + scope.provider + ' / ' + scope.model))
+              + scope.provider + ' / ' + scope.model),
+            React.createElement('div', null, scope.sandboxMode === 'danger-full-access'
+              ? '执行权限　完全权限。后台脚本不受工作区沙箱限制。' : '执行权限　工作区写'))
             : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取提交目标…'),
           React.createElement('div', { style: { marginTop: 8 } },
             '开启后，DSH 会把本机已闭环的诊断材料（含历史记录）交给上面的模型整理。'
-            + '允许自动推送案例并新建 PR。脚本核对字段和提交内容，根因和证据来源仍需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
+            + '允许自动推送案例并新建 PR。自动提 PR 会检查验证来源字段，手动整理不受此限制。根因和来源真实性均需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
           React.createElement('div', null,
             'DSH 关闭期间不运行，重启后补跑。合入并核对通过后归档草稿，清理评估与快照。'
             + '关闭开关会停止后续发布，手动提 PR 仍需确认。'),

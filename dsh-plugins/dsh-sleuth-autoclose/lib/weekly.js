@@ -36,11 +36,17 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
   const work = await mkdtemp(join(runs, 'weekly-'))
   const snapshot = join(work, 'snapshot.json')
   const files = new Map()
+  const drafts = new Map()
   for (const item of scan.items) {
-    for (const ext of ['.case.yaml', '.md']) files.set(join(inbox, item.draft_key + ext), item)
+    for (const ext of ['.case.yaml', '.md']) {
+      const name = item.draft_key + ext
+      const file = join(inbox, name)
+      files.set(file, item)
+      const sha = name === item.file ? item.resume_sha256 : item.companion_sha256
+      if (item.step === 'resume' && sha) drafts.set(file, sha)
+    }
   }
   const digest = text => createHash('sha256').update(text).digest('hex')
-  const drafts = new Map()
   function verifyMarker(file, body) {
     const item = files.get(file)
     const marker = 'sediment-auto/v1 ' + item.fingerprint
@@ -55,6 +61,7 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
     return body
   }
   let tree
+  const delivered = new Set()
   async function read(file) {
     const path = await realpath(resolve(repo, file))
     const allowed = ['skills', 'docs', 'knowledge', 'references', 'examples', 'triage-tree.d']
@@ -66,7 +73,9 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
     const quarterly = /^postmortems\/\d{4}-Q[1-4]\/[^/.][^/]*\.md$/.test(relative(repo, path).split(sep).join('/'))
     ensure(allowed || quarterly || trace || path.startsWith(work + sep)
       || path === join(repo, 'triage-tree.yaml'), '只能读取本批材料和知识库说明')
-    return readFile(path, 'utf8')
+    const body = await readFile(path, 'utf8')
+    if (tree && path.startsWith(join(tree, 'knowledge') + sep)) delivered.add(path)
+    return body
   }
 
   return {
@@ -114,9 +123,8 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
         if (path.endsWith('.case.yaml')) ensure(!/(?:traces|postmortems[/\\]inbox)[/\\]/i.test(text),
           '请移除案例中的本机路径（包括 verification.detail），保留验证事实后重试')
         const item = files.get(file)
-        const resume = item.step === 'resume' && item.file === path && item.resume_sha256
-        ensure(!item.step || resume, '只能修正未评估的单份自动草稿')
-        const expected = drafts.get(file) || resume || 'new'
+        ensure(!item.step || drafts.has(file), '只能修正未评估且来源一致的自动草稿')
+        const expected = drafts.get(file) || 'new'
         const peer = join(inbox, item.draft_key + (path.endsWith('.md') ? '.case.yaml' : '.md'))
         const tmp = join(await mkdtemp(join(work, 'pending-')), path)
         await writeFile(tmp, text, { flag: 'wx' })
@@ -144,6 +152,15 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
         return readFile(orders, 'utf8')
       }
       ensure(action === 'record', '未知操作')
+      // 只有实际返回过本快照的原文，才允许基于截断候选建议发布或跳过。
+      if (['new_pattern', 'variant', 'skip'].includes(JSON.parse(text)?.final_decision?.action)) {
+        const batch = JSON.parse(await readFile(orders, 'utf8'))
+        for (const candidate of batch.orders.flatMap(order => order.candidates)) {
+          if (!candidate.truncated?.length) continue
+          const full = resolve(tree, candidate.file)
+          ensure(delivered.has(full), '候选摘录有截断，请用 read 补读快照原文后重新判断：' + full)
+        }
+      }
       const dir = await mkdtemp(join(work, 'results-'))
       await writeFile(join(dir, 'draft.result.json'), text, 'utf8')
       return python('groom_record.py', '--snapshot', snapshot, '--work-orders', orders,
