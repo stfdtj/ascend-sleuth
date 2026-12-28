@@ -222,9 +222,13 @@ export function weeklyAccess(ctx, repo, inbox, grant, py, signal, runShell, poli
     if (result?.exitCode !== 0 || result?.sandbox?.denied) {
       let data
       try { data = JSON.parse(out) } catch {}
-      // 搜索约定退出码 2 表示有文件读不出。只接受仍带命中列表的部分结果。
-      if (name === 'search_postmortems.py' && result?.exitCode === 2 && !result.sandbox?.denied
-          && Array.isArray(data?.quarterly) && Array.isArray(data.unreadable) && data.unreadable.length) return out
+      // 搜索约定用非零码报告有文件读不出，但有的 shell 会把退出码压成 1。
+      // 按结果契约判断：命中、本机草稿和不可读列表齐全，且确有读不出的文件。
+      const partial = name === 'search_postmortems.py' && !result.sandbox?.denied
+        && [1, 2].includes(result?.exitCode) && data && typeof data === 'object'
+        && Array.isArray(data.quarterly) && Array.isArray(data.local_unreviewed)
+        && Array.isArray(data.unreadable) && data.unreadable.length
+      if (partial) return out
       throw new Error(data?.message || name + ' 未能执行，请检查权限、脚本和网络')
     }
     return out

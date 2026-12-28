@@ -49,9 +49,22 @@ const ctx = {
       assert.equal(spec.sandboxPolicy.mode, mode)
       if (spec.command.includes('search_postmortems.py')) {
         assert.match(spec.command, /--quarterly-only/)
-        const partial = { quarterly: [{ path: 'example.md', line: 1 }], unreadable: [{ path: 'bad.md' }] }
-        return { exitCode: 2, sandbox: { denied: spec.command.includes('denied') },
-          stdout: { text: JSON.stringify(spec.command.includes('invalid') ? {} : partial) } }
+        const hit = { quarterly: [{ path: 'example.md', line: 1 }], local_unreviewed: [], unreadable: [] }
+        const partial = { ...hit, unreadable: [{ path: 'bad.md' }] }
+        // PowerShell 5.1 经 DSH 包装会把退出码 2 压成 1，所以用例按实际返回码造。
+        const replies = {
+          normal: { exitCode: 0, text: JSON.stringify(hit) },
+          partial: { exitCode: 1, text: JSON.stringify(partial) },
+          only: { exitCode: 1, text: JSON.stringify({ ...partial, quarterly: [] }) },
+          legacy: { exitCode: 2, text: JSON.stringify(partial) },
+          failure: { exitCode: 1, text: 'Traceback (most recent call last):' },
+          crashed: { exitCode: 3, text: JSON.stringify(partial) },
+          shape: { exitCode: 2, text: JSON.stringify({ quarterly: [], unreadable: [{ path: 'bad.md' }] }) },
+        }
+        const key = Object.keys(replies).find(name => spec.command.includes('"' + name + '"'))
+        const reply = replies[key] || (key === 'denied' ? { exitCode: 2, text: JSON.stringify(partial) } : replies.shape)
+        return { exitCode: reply.exitCode, sandbox: { denied: key === 'denied' },
+          stdout: { text: reply.text } }
       }
       if (!spec.command.includes('groom_sweep.py')) {
         const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
@@ -102,8 +115,13 @@ const ctx = {
             await assert.rejects(tool.execute({ action: 'auto', args: ['--record', 'foreign', 'abc'] }))
             const path = record.draft_key + '.case.yaml'
             if (agentMode === 'ok') {
-              assert.match(await tool.execute({ action: 'search', text: 'example' }), /unreadable/)
-              for (const text of ['denied', 'invalid']) await assert.rejects(tool.execute({ action: 'search', text }))
+              assert.match(await tool.execute({ action: 'search', text: 'normal' }), /"quarterly":\[/)
+              assert.match(await tool.execute({ action: 'search', text: 'partial' }), /unreadable/)
+              assert.match(await tool.execute({ action: 'search', text: 'only' }), /"quarterly":\[\]/)
+              assert.match(await tool.execute({ action: 'search', text: 'legacy' }), /unreadable/)
+              for (const text of ['denied', 'failure', 'crashed', 'shape']) {
+                await assert.rejects(tool.execute({ action: 'search', text }))
+              }
               assert.equal(await tool.execute({ action: 'read', path: 'postmortems/2026-Q1/example.md' }), 'example')
               const text = '# sediment-auto/v1 abc\ncases: [{source_session: local, title: old}]'
               await assert.rejects(tool.execute({ action: 'write', path, text: text + ' traces/x.yaml' }), /本机路径/)
