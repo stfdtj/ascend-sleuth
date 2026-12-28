@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.groom_fixtures import causal_review  # noqa: E402
 from tests.groom_fixtures import ROOT, commit_all, git, init_repo, write_case, write_json
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -116,8 +115,7 @@ class WeeklyTest(unittest.TestCase):
             review_state="ready", draft_sha256=groom.case_fingerprint(case),
             source_sha256=groom.source_fingerprint(draft),
             content_binding=dict(sha256=groom.canonical_content_sha(case)),
-            assessment=dict(causal_review=causal_review({"draft": case}), source_hashes={}, causal_issues=[],
-                            proposed_novelty=action, disposition="ready", confidence="high",
+            assessment=dict(proposed_novelty=action, disposition="ready", confidence="high",
                             candidate_case=cid if action == "variant" else None,
                             rationale="实验已确认", basis=dict(independent_cause="新依据", distinguish="核验")),
             provenance=dict(compared_against_commit=self.base, target_ref="refs/remotes/team/main",

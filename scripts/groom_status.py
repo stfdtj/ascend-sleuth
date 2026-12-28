@@ -33,7 +33,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from groom_causality import PROMOTING, promotion_issue, source_hashes, source_texts
 from groom_common import (
     source_changed, assessment_action, canonical_content_sha, case_fingerprint, draft_cases, dump_json,
     find_drafts, is_ancestor, knowledge_changes, load_assessment, load_json, load_yaml,
@@ -329,12 +328,6 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
                 stale_reasons.append("评估缺草稿内容绑定，需要重跑")
             elif current and (current != doc.get("draft_sha256") or source_changed(d, doc)):
                 stale_reasons.append("草稿内容在评估后被改过")
-            if "source_hashes" in a and pr_state not in ("open", "unknown", "merged"):
-                try:
-                    if a["source_hashes"] != source_hashes(source_texts(d.case_path)):
-                        stale_reasons.append("复盘或来源材料已变化，请重跑 groom")
-                except (ValueError, OSError) as exc:
-                    stale_reasons.append(f"来源无法读取：{exc}")
             if current_content and not binding.get("sha256"):
                 stale_reasons.append("评估缺规范化内容绑定，需要重跑")
             elif current_content and current_content != binding.get("sha256"):
@@ -357,20 +350,6 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
         if pr_state == "closed" and group in ("ready", "question"):
             group = "deferred"
             deferred_reasons.append("PR 已关闭未合入，不自动重提")
-        causal_issues = a.get("causal_issues") or []
-        if group == "ready" and assessment_action(doc) in PROMOTING:
-            # 旧版评估缺少审核记录，要重新核对。已核对但证据不足的项保持暂缓。
-            issue = promotion_issue(doc, d.case_path, cases[0])
-            if issue:
-                stale_reasons.append(issue)
-                stale = True
-                group = "stale"
-                causal_issues = [issue]
-                gate = {"allowed": False, "blocked_reason": "causal-review-required"}
-        if group == "question" and not a.get("causal_review"):
-            causal_issues = ["缺少单案例因果审核，请重跑 groom"]
-        if group == "deferred" and causal_issues and a.get("proposed_novelty") in PROMOTING:
-            deferred_reasons.extend(causal_issues)
         if group == "deferred" and not deferred_reasons:
             reason = a.get("missing_evidence") or a.get("rationale")
             if reason:
@@ -424,7 +403,6 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
             "target_source": target["source"],
             "target_warnings": target["warnings"],
             "stale": stale,
-            "causal_issues": causal_issues,
             "stale_reasons": stale_reasons,
             "progress_notes": progress_notes,
             "deferred_reasons": deferred_reasons,
@@ -522,9 +500,7 @@ def question_round(rows, *, seen=(), limit=None):
     unseen = [r for r in concrete if r.get("assessment_id") not in seen]
     questions = [
         {"number": i, "draft": r["draft"], "assessment_id": r.get("assessment_id"),
-         "text": question_text(r, i),
-         "can_accept": r.get("proposed_novelty") in LABELS and not (
-             r.get("proposed_novelty") in PROMOTING and r.get("causal_issues"))}
+         "text": question_text(r, i), "can_accept": r.get("proposed_novelty") in LABELS}
         for i, r in enumerate(unseen[:limit], 1)
     ]
     remaining = len(unseen) - len(questions)
@@ -558,9 +534,6 @@ def print_decision_prompts(rows, draft_key=None, *, seen=(), limit=None):
                 counts.append(f"{n} 份{label}")
         if counts:
             print("，".join(counts) + "。")
-    for row in rows:
-        if row.get("group") == "deferred" and row.get("causal_issues") and row.get("proposed_novelty") in PROMOTING:
-            print(f"{row['draft']} 暂不能入库。{'；'.join(row['causal_issues'])}")
     if batch["shown_pending"]:
         print(f"之前展示的 {batch['shown_pending']} 个问题仍未回答，先保留。")
     if questions:
@@ -612,14 +585,12 @@ def print_decision_prompts(rows, draft_key=None, *, seen=(), limit=None):
         print(f"待核：{reason}")
     agree = "covered" if novelty == "duplicate" else novelty
     options = []
-    if r.get("causal_issues"):
-        print("补证后才能新增或更新。" + "；".join(r["causal_issues"]))
-    if (not r.get("causal_issues") or agree == "covered") and agree in (*PROMOTING, "covered") and (
+    if agree in ("new_pattern", "variant", "covered") and (
             agree not in ("variant", "covered") or candidate != "—"):
         options.append(f"同意建议：{agree}" + (f"（{candidate}）" if candidate != "—" else ""))
-    if not r.get("causal_issues"):
-        options += ["改判 new_pattern", "改判 variant（请给候选 Case ID）"]
     options += [
+        "改判 new_pattern",
+        "改判 variant（请给候选 Case ID）",
         "改判 covered（请给候选 Case ID）",
         "跳过（本轮不处理，不写状态）",
     ]

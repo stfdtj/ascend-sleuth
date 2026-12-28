@@ -58,9 +58,8 @@ except ImportError:  # pragma: no cover - 环境问题，明确报错而不是�
 
 from exec_log_path import log_lock, resolve_traces
 import pr_status
-from groom_causality import PROMOTING, promotion_issue
 from groom_common import (
-    canonical_content_sha, legacy_decision_matches, source_changed, postmortem_matches,
+    legacy_decision_matches, source_changed, postmortem_matches,
     assessment_action, assessment_guard, assessment_path, case_fingerprint, draft_cases, dump_json,
     find_drafts, load_assessment, now_iso,
     quarterly_postmortem, repo_root, shared_inbox,
@@ -538,16 +537,6 @@ def run(args) -> int:
             failed = True
             continue
         plan = plan_one(doc, draft, root, knowledge, args.case_id, args.postmortem)
-        if plan["status"] == "ready" and plan["decision"] in PROMOTING and draft.key not in merged:
-            try:
-                issue = promotion_issue(doc, draft.case_path, draft_cases(draft)[0])
-                actual = knowledge[plan["case_id"]][0]
-                if not issue and canonical_content_sha(actual) != (doc.get("content_binding") or {}).get("sha256"):
-                    issue = "正式案例与审核内容不一致，请核对缺失的证据和诊断步骤"
-            except (OSError, ValueError, IndexError, yaml.YAMLError) as exc:
-                issue = f"无法核对草稿：{exc}"
-            if issue:
-                plan.update(status="error", reason=issue)
         if plan["status"] == "ready" and plan["session"]:
             if args.apply:
                 plan["trace"] = writeback_trace(root, traces, plan["session"],

@@ -9,7 +9,6 @@ import argparse
 import sys
 from pathlib import Path
 
-from groom_causality import PROMOTING, promotion_issue
 from groom_common import (
     source_changed, case_fingerprint, compute_assessment_id, draft_cases, dump_json, find_drafts,
     load_json, now_iso, rotate_submission, shared_inbox, stable_sha, update_assessment,
@@ -215,12 +214,6 @@ def main():
             raise AnswerError("草稿在评估后被改过；先重跑 groom_record.py，旧评估不能答疑")
         if draft.layout == "markdown" and args.action in ("variant", "new_pattern"):
             raise AnswerError("先补案例草稿并重新评估，不能直接将复盘升为案例")
-        effective = ((doc.get("assessment") or {}).get("proposed_novelty")
-                     if args.action == "accept" else args.action)
-        if effective in PROMOTING:
-            issue = promotion_issue(doc, draft.case_path, cases[0])
-            if issue:
-                raise AnswerError(issue)
         updated, changed = apply_answer(doc, args.action, args.candidate, args.by, args.note,
                                         expected_id=args.assessment_id, basis=basis)
         return updated if changed else None

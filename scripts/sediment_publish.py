@@ -24,7 +24,6 @@ import route_check
 from _cli import main_entry
 from _kb_sync import deployment_sync_mode, redact_secrets
 from exec_log_path import log_lock
-from groom_causality import promotion_issue
 from groom_common import (
     CANONICAL_CONTENT_FIELDS, assessment_action, assessment_matches_draft, atomic_write_text, canonical_case_content,
     draft_cases, dump_json, dump_yaml, find_drafts, load_assessment, load_json, repo_root,
@@ -212,8 +211,6 @@ def prepare(root, base, target, draft, item):
     cases = draft_cases(draft)
     require(len(cases) == 1 and assessment_matches_draft(draft, cases[0], doc)
             and cases[0].get("source_session") == item["session_id"], "草稿已变或来源不符")
-    issue = promotion_issue(doc, draft.case_path, cases[0])
-    require(not issue, issue)
     case = {k: v for k, v in cases[0].items()
             if k not in ("created_at", "novelty", "covered_by", "variant_of")}
     require(set(case) <= CASE_FIELDS, "含有需手动核对的案例字段")

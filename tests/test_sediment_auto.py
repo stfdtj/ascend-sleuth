@@ -16,7 +16,6 @@ import sediment_auto as auto  # noqa: E402
 from groom_common import assessment_path, load_yaml  # noqa: E402
 from pr_status import ledger_path  # noqa: E402
 from tests.groom_fixtures import (  # noqa: E402
-    causal_review,
     commit_all, init_repo, make_index, run_py, snapshot_meta, write_case, write_draft, write_json,
 )
 
@@ -159,7 +158,7 @@ class LocalWorkflowTest(unittest.TestCase):
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
         return json.loads(p.stdout)
 
-    def prepare(self, actions, *, manual=False, adjust=None):
+    def prepare(self, actions, *, manual=False):
         for sid in actions:
             put(self.traces / f"{sid}.yaml", {"session_id": sid, "status": "resolved", "summary": "证据甲"})
         self.items = {i["session_id"]: i for i in self.cli()["items"]}
@@ -194,43 +193,18 @@ class LocalWorkflowTest(unittest.TestCase):
                 "postmortem_only": {"increment": "已验证规避"},
                 None: {"missing_evidence": "待确认版本"},
             }.get(action, {})
-            result = {
+            write_json(results / f"{key}.result.json", {
                 "draft_key": key, "agent": {"id": "fixture"}, "work_order_id": order["work_order_id"],
                 "snapshot_commit": order["snapshot"]["commit"], "draft_sha256": order["draft"]["case_sha256"],
                 "candidate_ids": [c["id"] for c in order["candidates"]],
-                **({"causal_review": causal_review(order)} if action in ("variant", "new_pattern") else {}),
                 "final_decision": {"action": action, "needs_human": False, "reason": "现场依据", **extra},
-            }
-            if adjust:
-                adjust(sid, result)
-            write_json(results / f"{key}.result.json", result)
+            })
         p = run_py(self.repo, "scripts/groom_record.py", "--snapshot", str(self.meta),
                    "--work-orders", str(work), "--results-dir", str(results))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def record(self, sid, code=0):
         return self.cli("--record", sid, self.items[sid]["fingerprint"], code=code)
-
-    def test_gap_stays_local_but_missing_review_can_be_retried(self):
-        def adjust(sid, result):
-            if sid == "missing":
-                del result["causal_review"]
-            else:
-                result["causal_review"]["evidence_cause"] = {
-                    "verdict": "insufficient", "reason": "本次未读取队列，不能沿用其他节点读数"}
-
-        self.prepare({"missing": "new_pattern", "gap": "variant"}, adjust=adjust)
-        self.record("missing", code=2)
-        self.assertEqual(self.record("gap")["group"], "deferred")
-        self.assertEqual(sessions(self.cli()), {"missing"})
-        self.assertFalse(self.cli("--ready")["items"])
-        work = self.base / "retry.json"
-        p = run_py(self.repo, "scripts/groom_candidates.py", "--snapshot", str(self.meta),
-                   "--all", "--out", str(work))
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        retry = json.loads(work.read_text(encoding="utf-8"))
-        self.assertEqual([o["draft"]["draft_key"] for o in retry["orders"]],
-                         [self.items["missing"]["draft_key"]])
 
     def test_successful_batch_with_local_and_failed_items(self):
         self.prepare({"new": "new_pattern", "update": "variant", "covered": "skip",

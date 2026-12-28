@@ -44,9 +44,7 @@ python scripts/groom_candidates.py --snapshot <snapshot.json> --run-id sediment-
 
 对 `step: refresh` 的草稿单独加 `--refresh`。先检查快照和上次错误。若草稿与候选实质相同，核实已有案例完整覆盖后选 `skip`，不能只换标题、编号或注释。
 
-先读 [单案例证据核对和返回格式](subagent-prompts.md)。同一次评估先核对本次观测、根因、修复和来源，再比较工作单中的全部候选。有案例草稿时，在结果顶层同时填写 `causal_review` 和 `final_decision`。只有 Markdown 复盘时只需给出本地处理建议。缺证据时在本地保留具体缺口，不能用相似案例补证。不得把引文、现场材料或评估文件写进 PR。
-
-核对相关参考资料、已有复盘、在审改动和本批其他草稿，避免重复。工作单漏了关键候选时只补缺项。已复用的有效评估直接进入登记，不重判。按工作单逐份保存 `<draft_key>.result.json`，再记录结果。
+只对生成的工作单比对全部候选。核对相关参考资料、已有复盘、在审改动和本批其他草稿，避免重复。工作单漏了关键候选时只补缺项。已复用的有效评估直接进入登记，不重判。按工作单逐份保存 `<draft_key>.result.json`，再记录结果。
 
 ```bash
 python scripts/groom_record.py --snapshot <snapshot.json> --work-orders <work.json> --results-dir <结果目录> --json

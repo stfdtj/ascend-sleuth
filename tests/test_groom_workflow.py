@@ -13,7 +13,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from tests.groom_fixtures import (  # noqa: E402
-    causal_review,
     commit_all, git, init_repo, legacy_order, make_index, run_py, write_case, write_draft,
 )
 from groom_recheck import check_local  # noqa: E402
@@ -64,7 +63,6 @@ def groom_once(test, clone, draft_key, coverage_case=None):
         "work_order_id": order["work_order_id"],
         "snapshot_commit": order["snapshot"]["commit"],
         "draft_sha256": order["draft"]["case_sha256"],
-        "causal_review": causal_review(order),
         "candidate_ids": [c["id"] for c in order["candidates"]],
     }, ensure_ascii=False), encoding="utf-8")
     run_ok(test, clone, "scripts/groom_record.py", "--snapshot", str(snap),
