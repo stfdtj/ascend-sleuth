@@ -549,10 +549,11 @@ def _git_remotes(root) -> list:
     pairs = []
     seen = set()
     for line in (proc.stdout or "").splitlines():
-        parts = line.split()
-        if len(parts) < 3 or parts[2] != "(fetch)":
+        # 本地路径可能含空格，部分克隆的 (fetch) 后还会显示 [blob:none] 等过滤器。
+        match = re.fullmatch(r"(\S+)\s+(.+?)\s+\(fetch\)(?:\s+\[.*\])?", line)
+        if not match:
             continue
-        name, url = parts[0], parts[1]
+        name, url = match.groups()
         if name in seen:
             continue
         seen.add(name)

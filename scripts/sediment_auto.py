@@ -20,7 +20,7 @@ from groom_close_draft import source_sessions
 from groom_common import (
     Draft, assessment_guard, assessment_matches_draft, assessment_path, atomic_write_text,
     draft_cases, find_drafts, load_assessment,
-    normalize_commit, shared_inbox, stable_sha,
+    normalize_commit, shared_inbox, stable_sha, weekly_source,
 )
 from groom_decision import LOCAL_REASONS, REQUIRED, automatic_hold
 from groom_status import status_rows
@@ -355,11 +355,16 @@ class Batch:
         settings, _, problem = load_settings(self.root)
         if problem:
             raise ValueError(problem)
-        target = settings.get("target") or normalize_target(self.ledger.get("target"))
+        target = weekly_source(self.inbox) or settings.get("target") or normalize_target(self.ledger.get("target"))
         ref = f"refs/remotes/{target['remote']}/{target['base']}" if target else None
         commit = normalize_commit(self.root, ref or "HEAD")
-        return {row["draft"]: row["group"] for row in status_rows(
-            self.root, commit, self.inbox, configured_target_ref=ref, drafts=drafts)}
+        # 两个远端可以指向同一提交。发布复核绑定的是完整引用，切换后仍须重评。
+        expected = ref or f"refs/remotes/{settings['sync']['remote']}/{settings['sync']['branch']}"
+        groups = {}
+        for row in status_rows(self.root, commit, self.inbox, configured_target_ref=ref, drafts=drafts):
+            changed = row.get("target_ref") and row["target_ref"] != expected
+            groups[row["draft"]] = "stale" if changed and row["group"] == "ready" else row["group"]
+        return groups
 
     def collect(self, ready=False):
         work, candidates, errors = [], [], []
@@ -381,10 +386,10 @@ class Batch:
                     work.append(resume)
                 elif not _checked(draft, doc):
                     work.append(dict(item, step="refresh", file=draft.case_path.name))
+                elif doc["assessment"]["disposition"] == "ready":
+                    candidates.append((item, draft, submitted))
                 elif not submitted:
                     work.append(dict(item, step="record"))
-                elif doc["assessment"]["disposition"] == "ready":
-                    candidates.append((item, draft))
             except Exception as exc:
                 # YAML 解析异常可能带原文，不回传现场材料。
                 errors.append({"session_id": path.stem, "error": type(exc).__name__})
@@ -392,18 +397,20 @@ class Batch:
         eligible = []
         if candidates:
             try:
-                groups = self.groups([draft for _, draft in candidates])
+                groups = self.groups([draft for _, draft, _ in candidates])
             except Exception:
                 # 批读共享 git 查询。异常时逐项定位损坏的评估，其他草稿仍可返回。
                 groups = {}
-                for item, draft in candidates:
+                for item, draft, _ in candidates:
                     try:
                         groups.update(self.groups([draft]))
                     except Exception as exc:
                         errors.append({"session_id": item["session_id"], "error": type(exc).__name__})
-            for item, draft in candidates:
+            for item, draft, submitted in candidates:
                 group = groups.get(draft.key)
-                if group == "ready":
+                if group == "ready" and not submitted:
+                    work.append(dict(item, step="record"))
+                elif group == "ready":
                     eligible.append(item)
                 elif group == "stale":
                     work.append(dict(item, step="refresh", file=draft.case_path.name))

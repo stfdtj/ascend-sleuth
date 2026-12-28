@@ -461,16 +461,14 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  async function runShell(command) {
+  async function runShell(command, workdir = mainRoot || repo) {
     const shell = ctx.get('shell')
     if (!shell) throw new Error('shell 服务不可用')
     const signal = controller?.signal
     signal?.throwIfAborted()
     const request = {
       command, signal,
-      // cwd 落在主检出：worktree 检出在沙箱根之外时，cwd 本身可能被拒；
-      // `--repo` 仍显式指向要处理的检出，脚本从那里读、写共享 inbox。
-      workdir: mainRoot || repo,
+      workdir,
       timeoutMs,
       stdoutMaxBytes: 8 * 1024 * 1024,
       env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', GIT_TERMINAL_PROMPT: '0' },
@@ -625,22 +623,32 @@ export function apply(ctx, config = {}) {
       let payload = {}
       // 首次安装先 dry-run：只出计划，用户确认后下一次才带 --apply。
       const grant = weekly
+      let runRoot = mainRoot || repo
       if (grant && !options.force) state.weekly = { id: grant.id, at: state.lastRun, summary: '正在同步 PR' }
       const preview = !grant && state.firstRunConfirmed !== true
       try {
         let access
         if (grant) {
+          // 只使用同一克隆中由会话或插件指定的工作树，不能直接执行配置文件里的路径。
+          if (grant.target.root && resolve(grant.target.root) !== resolve(runRoot)) {
+            const known = [repo, ...sessionsList().filter(s => !grant.sessionId || s.id === grant.sessionId).map(sessionCwd)]
+            const cwd = known.find(dir => dir && resolve(dir) === resolve(grant.target.root))
+            if (!cwd || resolve(await gitCommonRoot(cwd)) !== resolve(runRoot)) {
+              throw new Error('找不到授权时的知识库工作树，请在原工作树重新打开会话')
+            }
+            runRoot = resolve(cwd)
+          }
           controller = new AbortController()
           timeout = setTimeout(() => controller.abort(), timeoutMs)
-          access = weeklyAccess(ctx, mainRoot || repo, inboxPath, grant, commandOf(pythonInfo),
-            controller.signal, runShell, deploymentPolicy)
+          access = weeklyAccess(ctx, runRoot, inboxPath, grant, commandOf(pythonInfo),
+            controller.signal, command => runShell(command, runRoot), deploymentPolicy)
           await access.authorize()
         }
         const script = `${repo.replace(/[\\/]+$/, '')}/scripts/groom_sweep.py`
         const command = (grant ? `${commandOf(pythonInfo)} scripts/groom_sweep.py --repo .`
           : `${commandOf(pythonInfo)} "${script}" --repo "${repo}"`) + ' --fetch --source plugin --json'
           + (preview ? '' : ' --apply')
-        const result = await runShell(command)
+        const result = await runShell(command, runRoot)
         controller?.signal.throwIfAborted()
         const text = String(result?.stdout?.text || '')
         try {
@@ -720,7 +728,7 @@ export function apply(ctx, config = {}) {
               if (!localPartial && ((!state.lastOk && !archiveOnly) || payload.checked?.ok === false)) {
                 throw new Error('PR 状态未能同步，本轮暂停发布')
               }
-              const outcome = await weeklyRun(ctx, mainRoot || repo, inboxPath, grant,
+              const outcome = await weeklyRun(ctx, runRoot, inboxPath, grant,
                 access, controller.signal)
               if (localPartial) outcome.summary += '，部分旧 PR 状态未查到'
               Object.assign(state.weekly, { summary: outcome.summary, url: outcome.url || '', ok: true })

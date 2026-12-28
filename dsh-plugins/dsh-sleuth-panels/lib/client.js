@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:98c28a6c4250)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:7fe837e8a090)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:2c06815e7c8d)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:98c28a6c4250) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:7fe837e8a090) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -476,7 +476,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 构建时注入的面板包版本（`scripts/build_panel_bundle.js` 把占位符换成 package.json 的 version）。
     // 为什么要有：面板是「装进 profile 的常驻插件 + 浏览器按 rev 缓存」两层，改完看不到新版时
     // 无法区分"装的还是旧包"与"浏览器缓存了旧 bundle"。有这个串，一眼就能判。
-    const PANEL_VERSION = '0.11.39'
+    const PANEL_VERSION = '0.11.40'
 
     function shortUrl(u) {
       const s = String(u).replace(/^https?:\/\//i, '')
@@ -5313,6 +5313,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const [state, setState] = React.useState({ loading: true, data: null })
       const [config, setConfig] = React.useState(null)
       const [target, setTarget] = React.useState(null)
+      const [sources, setSources] = React.useState(null)
+      const [selection, setSelection] = React.useState(null)
       const [configError, setConfigError] = React.useState('')
       const [configNote, setConfigNote] = React.useState('')
       const [saving, setSaving] = React.useState(false)
@@ -5323,6 +5325,11 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         let alive = true
         let pollDispose = null
         let queried = false
+        setSelection(null)
+        setSources(null)
+        host.call('ascend-autoclose-config', { action: 'sources', sessionId: sessionId || null })
+          .then(value => { if (alive) setSources(value || {}) })
+          .catch(() => { if (alive) setSources({ message: '无法扫描本机远端，请刷新重试' }) })
         const schedule = () => {
           // 动态客户端包没有全局定时器；轮询走注入的 timer 服务，缺席就只保留手动刷新。
           if (!alive || !timer || typeof timer.timeout !== 'function') return
@@ -5377,10 +5384,15 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const plugin = data.plugin || null
       const cfg = config || data.config || { enabled: false, intervalMinutes: 1440 }
       const weekly = !!cfg.weekly
-      const scope = cfg.weekly || (target && target.scope)
+      const remotes = sources?.remotes || []
+      const pick = selection || cfg.weeklySource || { remote: '', base: '' }
+      const selected = remotes.find(r => r.name === pick.remote)
+      const changed = !weekly && (pick.remote !== (cfg.weeklySource?.remote || '') || pick.base !== (cfg.weeklySource?.base || ''))
+      const scope = cfg.weekly || (!changed && target?.scope)
       const dest = scope && scope.target
       const localOnly = dest?.localOnly === true
-      const enableLabel = localOnly ? '开启本地整理' : '开启并授权提 PR'
+      const enableLabel = !dest ? '开启自动沉淀' : localOnly ? '开启本地整理' : '开启并授权提 PR'
+      const field = { ...btnGhost, background: T.bg, color: T.text, font: 'inherit', maxWidth: '100%', minWidth: 0 }
       const latest = plugin && plugin.weekly
       const counts = data.counts && typeof data.counts === 'object' ? data.counts : {}
       const mergedCount = Number.isFinite(Number(counts.merged)) ? Number(counts.merged) : merged.length
@@ -5583,7 +5595,36 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               onClick: () => saveConfig(weekly ? { weekly: false } : { weekly: true, scope }),
               style: { ...btnGhost, marginLeft: 'auto', color: 'var(--acc-blue)', fontWeight: 600 },
             }, weekly ? '关闭自动沉淀' : (scope?.sandboxMode === 'danger-full-access' ? '以完全权限' : '') + enableLabel)),
-          dest ? React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
+          React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
+            sources?.root ? '本机仓库　' + sources.root : null,
+            weekly ? '　关闭自动沉淀后可更换远端。' : null),
+          !weekly && (sources?.ok && remotes.length ? React.createElement('div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
+            React.createElement('label', { htmlFor: 'weekly-remote' }, '整理远端'),
+            React.createElement('select', { id: 'weekly-remote', 'aria-label': '整理远端', value: pick.remote, disabled: saving,
+              style: { ...field, flex: '1 1 220px' }, onChange: e => {
+                const remote = e.target.value
+                setSelection({ remote, base: remotes.find(r => r.name === remote)?.base || '' })
+              } },
+            React.createElement('option', { value: '' }, '自动选择（提交目标优先，其次知识库同步源）'),
+            pick.remote && !selected && React.createElement('option', { value: pick.remote }, pick.remote + '（本机已移除）'),
+            remotes.map(r => React.createElement('option', { key: r.name, value: r.name },
+              r.name === r.repo ? r.name : r.name + ' · ' + r.repo))),
+            selected && React.createElement('label', { htmlFor: 'weekly-base' }, '分支'),
+            selected && React.createElement('input', { id: 'weekly-base', 'aria-label': '整理分支', list: 'weekly-branches', disabled: saving,
+              value: pick.base, placeholder: '选择或输入分支', style: { ...field, width: 160 },
+              onChange: e => setSelection({ ...pick, base: e.target.value }) }),
+            selected && React.createElement('datalist', { id: 'weekly-branches' },
+              selected.branches.map(branch => React.createElement('option', { key: branch, value: branch }))),
+            React.createElement('button', { type: 'button', style: { ...btnGhost, color: 'var(--acc-blue)' },
+              disabled: saving || !changed || !!pick.remote && (!selected || !pick.base.trim()),
+              onClick: () => saveConfig({ sourceRoot: sources.root,
+                weeklySource: pick.remote ? { remote: pick.remote, base: pick.base.trim() } : null },
+                '已保存整理远端。请核对后开启自动沉淀。') }, '保存远端'))
+            : React.createElement('div', null, !sources ? '正在扫描本机远端…' : sources.message
+              || '当前仓库没有远端。请在本机配置 Git 远端后刷新。')),
+          changed ? React.createElement('div', null, '仅影响自动沉淀。保存后会重新核对目标和账号。')
+            : dest ? React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
             '知识库　' + dest.remote + ' / ' + dest.base + '　' + dest.repo,
             !localOnly && React.createElement('div', null, '账号　' + dest.login + '　专用分支　kb/' + dest.login + '/sediment-*'),
             React.createElement('div', null, '模型服务　' + scope.provider + ' / ' + scope.model),

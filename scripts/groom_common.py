@@ -137,6 +137,12 @@ def shared_inbox(root: Path) -> Path:
     return Path(path)
 
 
+def weekly_source(inbox: Path):
+    """自动沉淀单独选择的远端和分支，不改变知识库同步或手动提单设置。"""
+    path = inbox / ".groom" / "autoclose-config.json"
+    return load_json(path).get("weeklySource") if path.is_file() else None
+
+
 @dataclass
 class Draft:
     key: str

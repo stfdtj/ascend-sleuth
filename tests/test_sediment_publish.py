@@ -161,6 +161,27 @@ class WeeklyTest(unittest.TestCase):
         self.assertEqual(pub.weekly_target(self.root), self.target)
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"sync": sync})
 
+    def test_weekly_source_overrides_saved_target_without_changing_it(self):
+        git(self.root, "remote", "add", "corp", "https://user:secret@codehub.example/team/docs.git?token=secret")
+        git(self.root, "remote", "add", "backup", str(self.root / "test mirror.git"))
+        git(self.root, "config", "remote.corp.promisor", "true")
+        git(self.root, "config", "remote.corp.partialclonefilter", "blob:none")
+        git(self.root, "update-ref", "refs/remotes/corp/release/next", self.base)
+        git(self.root, "symbolic-ref", "refs/remotes/corp/HEAD", "refs/remotes/corp/release/next")
+        sources = {r["name"]: r for r in pub.list_sources(self.root)}
+        self.assertIn("backup", sources)
+        self.assertNotIn("secret", json.dumps(sources))
+        self.assertEqual(sources["corp"]["branches"], ["release/next"])
+        self.assertEqual(sources["corp"]["base"], "release/next")
+        write_json(self.config, {"weeklySource": {"remote": "corp", "base": "main"}})
+        local = pub.weekly_target(self.root)
+        self.assertEqual((local["remote"], local["base"], local["localOnly"]), ("corp", "main", True))
+        git(self.root, "remote", "remove", "corp")
+        with self.assertRaises(pub.Blocked):
+            pub.weekly_target(self.root)
+        write_json(self.config, {})
+        self.assertEqual(pub.weekly_target(self.root), self.target)
+
     def test_dirty_workspace_and_retry_after_creation(self):
         self.draft("ONE")
         self.draft("TWO")

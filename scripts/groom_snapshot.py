@@ -560,6 +560,7 @@ def main():
     ap.add_argument("--remote", default=None,
                     help="同步源远端名；默认取配置 sync.remote，缺省按本机远端（单个自动用，多个须先问）")
     ap.add_argument("--branch", default=None, help="分支名（默认取配置 sync.branch，再缺省 main）")
+    ap.add_argument("--no-save-source", action="store_true", help="仅为本次快照选择远端，不写回知识库同步设置")
     ap.add_argument("--snapshot-dir", default=None,
                     help="快照根目录（默认：共享 inbox 的 .groom/snapshots）")
     ap.add_argument("--offline", action="store_true",
@@ -633,7 +634,7 @@ def main():
             print("groom_snapshot: 有多个远端，先跑 --list-remotes 并让用户确认，"
                   "再用 --remote <name>。", file=sys.stderr)
             return 3
-    if cfg_remote is None and not config_broken:
+    if cfg_remote is None and not config_broken and not args.no_save_source:
         # 配置里没有可用同步源，本次的远端是用户选的（--remote 或唯一远端）：写回一次。
         written, why = persist_sync_source(root, args.remote, args.branch)
         if written:

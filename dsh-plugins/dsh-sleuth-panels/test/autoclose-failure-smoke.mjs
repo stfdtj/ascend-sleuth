@@ -103,6 +103,9 @@ const ctx = {
       resolve: request => request,
       run: async ({ command }) => {
         if (command.includes('--version')) return { exitCode: 0, stdout: { text: 'Python 3.12' } }
+        if (command.includes('--list-sources')) return { exitCode: 0, stdout: {
+          text: JSON.stringify({ ok: true, remotes: [{ name: 'codehub', base: 'main', branches: [] }] }),
+        } }
         if (command.includes('--resolve-attempt')) {
           assert.ok(command.includes('a'.repeat(40)) && command.includes('--grant'))
           return { exitCode: 0, stdout: { text: '{"ok":true,"summary":"已补录"}' } }
@@ -188,6 +191,16 @@ try {
     const { result } = await rpc('ascend-autoclose-config', { sessionId: 'test', ...args })
     return result.value || result
   }
+  const sources = await configure({ action: 'sources' })
+  assert.equal(sources.remotes[0].name, 'codehub')
+  const pick = { action: 'save', sourceRoot: sources.root, weeklySource: { remote: 'codehub', base: 'main' } }
+  for (const change of [{ sourceRoot: 'other' }, { weeklySource: { remote: 'missing', base: 'main' } },
+    { weeklySource: { remote: 'codehub', base: '../bad' } }]) {
+    assert.equal((await configure({ ...pick, ...change })).ok, false)
+  }
+  assert.equal((await configure(pick)).ok, true)
+  assert.deepEqual((await configure({})).weeklySource, pick.weeklySource)
+  assert.equal((await configure({ ...pick, weeklySource: null })).weeklySource, null)
   const old = await configure({ action: 'save', enabled: true, confirmFirstRun: true })
   assert.equal(old.ok, true, old.error)
   assert.equal(old.weekly, null)
@@ -202,6 +215,7 @@ try {
   assert.equal(enabled.weekly.model, 'demo')
   assert.ok(enabled.weekly.id)
   assert.equal(enabled.weekly.sessionId, 'test')
+  assert.equal((await configure(pick)).ok, false, '已授权的目标不能直接替换')
   mode = 'read-only'
   assert.match((await configure({})).blocked, /只读/)
   mode = 'workspace-write'

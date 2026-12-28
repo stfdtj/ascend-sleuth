@@ -28,7 +28,7 @@ from exec_log_path import log_lock
 from groom_common import (
     CANONICAL_CONTENT_FIELDS, assessment_action, assessment_matches_draft, atomic_write_text, canonical_case_content,
     draft_cases, dump_json, dump_yaml, find_drafts, load_assessment, load_json, repo_root,
-    shared_inbox, stable_sha,
+    shared_inbox, stable_sha, weekly_source,
 )
 from verify_pr_body import detect_template, REQUIRED_SECTIONS
 
@@ -61,13 +61,35 @@ def git(root, *args, **kw):
     return run(root, "git", *args, **kw)
 
 
+def remote_label(url, name):
+    parsed = prs.parse_remote_url(re.split(r"[?#]", url, maxsplit=1)[0])
+    return f"{parsed['host']}/{parsed['repo']}" if parsed["host"] else name
+
+
+def list_sources(root):
+    """只读本机远端和跟踪分支。无跟踪记录时仍可手填分支。"""
+    remotes = {name: dict(name=name, repo=remote_label(url, name), base="main", branches=[])
+               for name, url in prs._git_remotes(root)}
+    refs = git(root, "for-each-ref", "--format=%(refname:strip=2) %(symref:strip=2)", "refs/remotes")
+    for row in refs.splitlines():
+        ref, _, head = row.partition(" ")
+        name, _, branch = ref.partition("/")
+        if name in remotes and branch:
+            if branch != "HEAD":
+                remotes[name]["branches"].append(branch)
+            elif head.startswith(name + "/"):
+                remotes[name]["base"] = head[len(name) + 1:]
+    return list(remotes.values())
+
+
 def local_target(root):
     require(deployment_sync_mode(root) != "offline", "离线部署无法获取整理所需的最新知识库快照")
     settings, _, problem = _settings.load_settings(root)
     require(not problem, "无法读取知识库设置，请检查配置文件")
-    t = settings.get("target") or _settings.normalize_target(prs.load_ledger(root).get("target"))
-    # 单独选过提交目标时保留该选择，否则沿用知识库页显示的同步源。
-    remote, base = (t["remote"], t["base"]) if t else (settings["sync"]["remote"], settings["sync"]["branch"])
+    source = weekly_source(shared_inbox(root))
+    t = None if source else settings.get("target") or _settings.normalize_target(prs.load_ledger(root).get("target"))
+    source = source or t or settings["sync"]
+    remote, base = source["remote"], source.get("base") or source.get("branch")
     require(re.fullmatch(r"\w[\w.+-]*", remote) and re.fullmatch(r"\w[\w.+/-]*", base),
             "请检查远端和目标分支名称")
     git(root, "check-ref-format", "refs/heads/" + base)
@@ -93,9 +115,7 @@ def weekly_target(root, local_only=False):
             pass  # 没有推送权限、未登录或无法确认账号时仍可整理。
     # 不把内网远端 URL 中的凭据写进授权。地址改变仍需重新确认。
     url = target.pop("url")
-    parsed = prs.parse_remote_url(re.split(r"[?#]", url, 1)[0])
-    repo = f"{parsed['host']}/{parsed['repo']}" if parsed["host"] else target["remote"]
-    return dict(target, repo=repo, localOnly=True, remoteId=stable_sha(url))
+    return dict(target, repo=remote_label(url, target["remote"]), localOnly=True, remoteId=stable_sha(url))
 
 
 class GitHub:
@@ -514,6 +534,7 @@ def main():
     parser.add_argument("--json", action="store_true")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--target", action="store_true")
+    group.add_argument("--list-sources", action="store_true", help="列出本机远端和已知分支，不连接远端")
     parser.add_argument("--local-only", action="store_true", help="核对本地整理的远端，不查询发布账号")
     group.add_argument("--grant")
     parser.add_argument("--resolve-attempt", metavar="HEAD", help="只核对原 PR，补录链接或结束未建 PR 的尝试")
@@ -522,8 +543,12 @@ def main():
         parser.error("--local-only 只能用于核对目标")
     try:
         root = repo_root(Path(args.repo).resolve())
-        result = ({"target": weekly_target(root, args.local_only)} if args.target
-                  else publish(root, args.grant, args.resolve_attempt))
+        if args.list_sources:
+            result = {"remotes": list_sources(root)}
+        elif args.target:
+            result = {"target": weekly_target(root, args.local_only)}
+        else:
+            result = publish(root, args.grant, args.resolve_attempt)
         print(dump_json(dict(ok=True, **result)))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, (Blocked, groom_recheck.SubmissionConflict)) else f"自动发布未完成（{type(exc).__name__}）"

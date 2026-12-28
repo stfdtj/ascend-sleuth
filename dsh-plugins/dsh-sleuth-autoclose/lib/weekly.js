@@ -62,13 +62,15 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
   }
   let tree
   const delivered = new Set()
+  // 诊断记录与 inbox 位于同一个主检出，即使脚本从关联工作树运行。
+  const shared = resolve(inbox, '..', '..')
   async function read(file) {
-    const path = await realpath(resolve(repo, file))
+    const path = await realpath(resolve(/^traces[/\\]/.test(file) ? shared : repo, file))
     const allowed = ['skills', 'docs', 'knowledge', 'references', 'examples', 'triage-tree.d']
       .some(dir => path.startsWith(join(repo, dir) + sep) || (tree && path.startsWith(join(tree, dir) + sep)))
-    const trace = [...sessions].some(id => path === join(repo, 'traces', id + '.yaml')
-      || path === join(repo, 'traces', id + '.report.md')
-      || path.startsWith(join(repo, 'traces', 'evidence', id) + sep))
+    const trace = [...sessions].some(id => path === join(shared, 'traces', id + '.yaml')
+      || path === join(shared, 'traces', id + '.report.md')
+      || path.startsWith(join(shared, 'traces', 'evidence', id) + sep))
     if (files.has(path)) return checkDraft(path)
     const quarterly = /^postmortems\/\d{4}-Q[1-4]\/[^/.][^/]*\.md$/.test(relative(repo, path).split(sep).join('/'))
     ensure(allowed || quarterly || trace || path.startsWith(work + sep)
@@ -139,7 +141,7 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
       const orders = join(work, path + '.json')
       if (action === 'candidates') {
         if (!tree) {
-          const data = await python('groom_snapshot.py', '--require-fresh', '--json',
+          const data = await python('groom_snapshot.py', '--require-fresh', '--no-save-source', '--json',
             '--remote', grant.target.remote, '--branch', grant.target.base)
           const meta = JSON.parse(data)
           ensure(meta.ok && meta.authoritative, '请检查知识库同步设置和网络')

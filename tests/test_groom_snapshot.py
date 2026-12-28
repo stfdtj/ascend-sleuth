@@ -158,6 +158,10 @@ class SnapshotTest(unittest.TestCase):
         settings = self.repo / ".local" / "settings.json"
         self.assertFalse(settings.exists())
         p = run_py(self.repo, "scripts/groom_snapshot.py", "--json", "--remote", "origin",
+                   "--snapshot-dir", str(self.snaps), "--no-save-source")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(settings.exists())
+        p = run_py(self.repo, "scripts/groom_snapshot.py", "--json", "--remote", "origin",
                    "--snapshot-dir", str(self.snaps))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(settings.is_file())

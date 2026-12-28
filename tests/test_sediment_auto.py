@@ -16,7 +16,7 @@ import sediment_auto as auto  # noqa: E402
 from groom_common import assessment_path, load_yaml  # noqa: E402
 from pr_status import ledger_path  # noqa: E402
 from tests.groom_fixtures import (  # noqa: E402
-    commit_all, init_repo, make_index, run_py, snapshot_meta, write_case, write_draft, write_json,
+    commit_all, git, init_repo, make_index, run_py, snapshot_meta, write_case, write_draft, write_json,
 )
 
 
@@ -338,6 +338,19 @@ class LocalWorkflowTest(unittest.TestCase):
         self.record("hand", code=2)
         self.assertEqual(self.cli()["items"], [])
         self.assertEqual(self.cli("--ready")["items"], [])
+
+    def test_same_commit_on_another_remote_refreshes_ready_drafts(self):
+        for remote in ("origin", "codehub"):
+            git(self.repo, "update-ref", f"refs/remotes/{remote}/main", "HEAD")
+        write_json(self.meta, snapshot_meta(self.repo))
+        self.prepare({"one": "new_pattern", "two": "variant"})
+        self.record("one")
+        write_json(self.inbox / ".groom/autoclose-config.json",
+                   {"weeklySource": {"remote": "codehub", "base": "main"}})
+        scan = self.cli()
+        self.assertEqual(scan["ready_count"], 0)
+        self.assertEqual({i["session_id"]: i["step"] for i in scan["items"]},
+                         {"one": "refresh", "two": "refresh"})
 
     def test_no_work_but_ready_until_registered_or_changed(self):
         self.prepare({"one": "new_pattern", "two": "variant"})

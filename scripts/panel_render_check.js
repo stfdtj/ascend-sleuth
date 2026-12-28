@@ -5144,12 +5144,15 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
   {
     const consoleSrc = fs.readFileSync(path.join(repo, 'dsh-plugins/sleuth-console/console-client.js'), 'utf8')
     const views = {}
-    const pageHost = (method) => {
+    const pageHost = (method, args) => {
       if (method === 'ev-board-load') return { ok: true, data: board }
       if (method === 'ev-health-load') return { ok: true, data: health }
       if (method === 'ascend-metrics-load') return { ok: true, periods: periods }
       if (method === 'ascend-traces-list') return { ok: true, sessions: [] }
       if (method === 'ascend-autoclose-state') return { ok: true, merged: [], last: null, failures: 0, log: [] }
+      if (method === 'ascend-autoclose-config' && args.action === 'sources') return {
+        ok: true, root: '/demo', remotes: [{ name: 'corp', repo: 'codehub.example/team/kb', base: 'main', branches: ['main'] }],
+      }
       if (method === 'ascend-autoclose-config') return { ok: true, scope: {
         target: { remote: 'corp', base: 'next', repo: 'codehub.example/team/kb', localOnly: true },
         provider: 'local', model: 'demo', sandboxMode: 'workspace-write',
@@ -5191,6 +5194,8 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     expect('切到「自演进」子页渲染看板', evo.text.includes('自演进 · 体检'), evo.text.slice(0, 160))
     const ac = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'autoclose' }, pageHost, { views })
     expect('切到「自动沉淀」子页', ac.text.includes('自动沉淀') && ac.text.includes('每周一次'), ac.text.slice(0, 160))
+    expect('自动沉淀能从本机选择整理远端', ac.text.includes('corp · codehub.example/team/kb')
+      && ac.text.includes('保存远端') && ac.text.includes('/demo'), ac.text.slice(0, 400))
     expect('知识库远端不支持提单时可开启本地整理', ac.text.includes('开启本地整理')
       && ac.text.includes('corp / next') && !/授权提 PR|专用分支|undefined/.test(ac.text), ac.text.slice(0, 400))
     expect('自动收尾失败项有状态文案', /FAILURE_LABELS/.test(ascSrc) && /statusText\(item\)/.test(ascSrc))

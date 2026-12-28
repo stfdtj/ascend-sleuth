@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:6d96c7a201f4)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:28cad9a6b71d)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:6d96c7a201f4) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:28cad9a6b71d) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -166,7 +166,7 @@ return {
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
-    const PANEL_VERSION = '0.11.39'
+    const PANEL_VERSION = '0.11.40'
     const PANEL_VERSION_KNOWN = /^\d+\.\d+/.test(PANEL_VERSION)
 
     // fs 缺失时**只降级依赖它的功能**，不再让整个插件静默不注册。
@@ -1064,11 +1064,19 @@ return {
       const positive = n => Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0
       const minutes = doc => positive(doc.intervalMinutes) || positive(doc.intervalHours) * 60
       return {
-        weekly, blocked: weekly && weeklyPermission(weekly),
+        weekly, weeklySource: file.weeklySource || null, blocked: weekly && weeklyPermission(weekly),
         enabled: typeof file.enabled === 'boolean'
           ? file.enabled : status.enabled === true,
         intervalMinutes: Math.max(1, Math.min(10080, minutes(file) || minutes(status) || 1440)),
       }
+    }
+
+    async function weeklySources(repo, sessionId) {
+      const result = await runTraceScript(sessionId,
+        [repo + '/scripts/sediment_publish.py', '--list-sources', '--json', '--repo', repo], false, readPolicy(sessionId, true))
+      return result.ok && Array.isArray(result.remotes)
+        ? { ok: true, root: repo, remotes: result.remotes }
+        : { ok: false, root: repo, message: result.message || '无法读取本机远端，请检查仓库版本' }
     }
 
     async function weeklyTarget(root, sessionId) {
@@ -1088,26 +1096,43 @@ return {
         sessionId, sandboxMode: policy.mode } }
     }
 
-    async function saveAutoCloseConfig(cwd, args, sessionId) {
+    async function saveAutoCloseConfig(repo, args, sessionId) {
       const caps = await writeCaps(sessionId)
       if (!caps.canWrite) {
         return { ok: false, error: caps.reasonCode === 'E_PERM'
           ? '当前会话是只读档，不能保存设置；切到「工作区写」或「完全权限」后重试'
           : '解析不到主检出，无法确定写根' }
       }
-      const root = caps.writeRoot || cwd
+      const root = caps.writeRoot
       const raw = await readRawAutoCloseConfig(root)
+      if (args.weeklySource !== undefined) {
+        if (raw.enabled && raw.weekly || args.weekly !== undefined || args.enabled !== undefined) {
+          return { ok: false, error: '请先关闭自动沉淀，更换远端后重新确认授权' }
+        }
+        if (args.sourceRoot !== repo) return { ok: false, error: '当前仓库已变化，请刷新后重选' }
+        if (args.weeklySource === null) delete raw.weeklySource
+        else {
+          const { remote, base } = args.weeklySource
+          const scan = await weeklySources(repo, sessionId)
+          if (!scan.ok || !scan.remotes.some(r => r.name === remote)) {
+            return { ok: false, error: scan.message || '本机已没有这个远端，请刷新后重选' }
+          }
+          if (typeof base !== 'string' || !/^[\p{L}\p{N}_][\p{L}\p{N}_.+/-]*$/u.test(base)
+            || /\.\.|\/\/|\/\.|[./]$|\.lock(\/|$)/.test(base)) return { ok: false, error: '请检查分支名' }
+          raw.weeklySource = { remote, base }
+        }
+      }
       if (args.resolveHead) {
         if (!raw.enabled || !/^\d+$/.test(raw.weekly?.id) || !/^[0-9a-f]{40}$/.test(args.resolveHead)) {
           return { ok: false, error: '授权或提交已变化，请刷新' }
         }
-        const result = await runTraceScript(sessionId, [root + '/scripts/sediment_publish.py', '--repo', root,
+        const result = await runTraceScript(sessionId, [repo + '/scripts/sediment_publish.py', '--repo', repo,
           '--json', '--grant', raw.weekly.id, '--resolve-attempt', args.resolveHead], true)
         if (!result.ok) return { ok: false, error: result.message || '未能核对原 PR，已保留记录' }
         return { ok: true, ...(await loadAutoCloseConfig(root)), message: result.summary }
       }
       if (args.weekly === true) {
-        const shown = await weeklyTarget(root, sessionId)
+        const shown = await weeklyTarget(repo, sessionId)
         if (!shown.ok || JSON.stringify(args.scope) !== JSON.stringify(shown.scope)) {
           return { ok: false, error: shown.message || '提交目标、账号、模型或执行权限已变化，请刷新后重新开启' }
         }
@@ -3515,16 +3540,18 @@ return {
       if (!fs) return needFs()
       const sessionId = args && args.sessionId ? String(args.sessionId) : null
       const caps = await writeCaps(sessionId)
-      const cwd = caps.writeRoot || await resolveRepoCwd(sessionId)
-      if (args && args.action === 'target') return weeklyTarget(cwd, sessionId)
+      // 脚本和 Git 远端来自当前工作树，只有共享配置落到主检出。
+      const repo = (await resolveRepoCwd(sessionId) || caps.writeRoot || '').replace(/\\/g, '/')
+      if (args && args.action === 'sources') return weeklySources(repo, sessionId)
+      if (args && args.action === 'target') return weeklyTarget(repo, sessionId)
       if (args && args.action === 'save') {
         try {
-          return await saveAutoCloseConfig(cwd, args, sessionId)
+          return await saveAutoCloseConfig(repo, args, sessionId)
         } catch (e) {
           return { ok: false, error: '写配置失败：' + String(e && e.message || e) }
         }
       }
-      return { ok: true, ...(await loadAutoCloseConfig(cwd)) }
+      return { ok: true, ...(await loadAutoCloseConfig(caps.writeRoot || repo)) }
     })
 
     // 报告正文（只读）。面板不给"写入报告"的入口——报告归 diagnose 产，见其 report-template。
