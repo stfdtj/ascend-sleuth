@@ -52,7 +52,7 @@ def run_py(repo: Path, *args):
 
 def write_case(repo: Path, rel: str, cid, title="测试 case", category="interrupt",
                symptoms=("测试症状",), root_cause="测试根因", fix="测试修复",
-               tags=("test",), sig=None):
+               tags=("test",), sig=None, verification=None):
     path = repo / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     symptoms_yaml = "\n".join(f'      - "{s}"' for s in symptoms)
@@ -60,6 +60,8 @@ def write_case(repo: Path, rel: str, cid, title="测试 case", category="interru
         cid=cid, title=title, category=category, tags=", ".join(tags),
         symptoms=symptoms_yaml, root_cause=root_cause, fix=fix, sig=sig or cid,
     )
+    if verification:
+        text += f"    verification: {verification}\n"
     path.write_text(text, encoding="utf-8")
     return path
 

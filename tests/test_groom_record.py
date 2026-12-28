@@ -16,11 +16,35 @@ from groom_record import pr_marker, validate_primary  # noqa: E402
 
 
 class DecisionTest(unittest.TestCase):
+    def test_yaml_dates_and_excerpt_are_bound(self):
+        import yaml
+        from groom_common import candidate_excerpt, case_fingerprint, dump_json, SCHEMA_WORK_ORDER
+        case = yaml.safe_load("id: C\nverification: {last_verified: 2026-12-05}")
+        case.update(root_cause="信号" * 300, diagnosis=[{"check": "核对"}] * 4,
+                    quickly_check={"fallback": "备用检查"})
+        preview = candidate_excerpt(case)
+        self.assertIn("root_cause", preview["truncated"])
+        self.assertEqual(len(preview["diagnosis"]), 4)
+        self.assertIn("fallback", preview["quickly_check"])
+        self.assertEqual(case_fingerprint(case), case_fingerprint(json.loads(dump_json(case))))
+        order = dict(schema=SCHEMA_WORK_ORDER, candidates=[preview])
+        before = work_order_id(order)
+        preview["root_cause"] = "摘要被改过"
+        self.assertNotEqual(work_order_id(order), before)
+        order["schema"] = "groom-work-order/v2"
+        prior = work_order_id(order)
+        preview["root_cause"] = "旧版只核对原文指纹"
+        self.assertEqual(work_order_id(order), prior)
+
+
     def test_rejects_placeholder_and_unresolved_impact(self):
         order = {"candidates": [{"id": "A"}]}
         final = dict(action="variant", reason="现场确认", needs_human=False, candidate_case="A",
                      same_cause="链路中断", increment="新增信号", distinguish="核对端口")
         self.assertFalse(validate_primary(order, {"final_decision": final}))
+        for decision in (dict(action="skip", candidate_case="A", same_cause="同因成立"),
+                         dict(action=None, missing_evidence="无")):
+            self.assertTrue(validate_primary(order, {"final_decision": dict(decision, reason="缺口", needs_human=False)}))
         for change in (dict(increment="无"), dict(ambiguous=True), dict(impact="可能是另一个节点")):
             self.assertTrue(validate_primary(order, {"final_decision": {**final, **change}}))
 

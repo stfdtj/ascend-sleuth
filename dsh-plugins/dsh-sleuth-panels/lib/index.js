@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:5b6e2c8cb59a)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:3269f78ab3a2)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:5b6e2c8cb59a) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:3269f78ab3a2) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -166,7 +166,7 @@ return {
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
-    const PANEL_VERSION = '0.11.36'
+    const PANEL_VERSION = '0.11.37'
     const PANEL_VERSION_KNOWN = /^\d+\.\d+/.test(PANEL_VERSION)
 
     // fs 缺失时**只降级依赖它的功能**，不再让整个插件静默不注册。
@@ -288,14 +288,15 @@ return {
     // 只读脚本的沙箱档位 = 本会话自己选的那一档（完全权限 / 工作区写 / 只读）。
     // 解析不出时返回 `undefined`，调用点把策略整个省掉、交回 shell 的默认解析——
     // 不能在这里兜成 `workspace-write`：那正是受限令牌 runner 起不来时把面板堵死的写法。
-    function readPolicy(sessionId) {
+    function readPolicy(sessionId, strict = false) {
       if (!sandboxPolicySvc || typeof sandboxPolicySvc.resolve !== 'function') return undefined
       let session = null
       try { session = sessions && sessionId ? sessions.get(sessionId) : null } catch (e) { session = null }
       // 无会话（整页面板）时用"第一个带 cwd 的会话"的档位：不传 session 会落到部署默认
       //（workspace-write + launch-root），在受限令牌 runner 上子进程起不来，界面只剩
       //「找不到 Python」——解释器在，是沙箱把进程挡在启动之前（实测：0xC0000142）。
-      if (session === null && sessions && typeof sessions.list === 'function') {
+      if (strict && sessionId && !session) return undefined
+      if (!strict && session === null && sessions && typeof sessions.list === 'function') {
         try {
           for (const s of sessions.list() || []) {
             if (s && s.header && s.header.cwd) { session = s; break }
@@ -1047,27 +1048,24 @@ return {
       }
     }
 
+    function weeklyPermission(id) {
+      const mode = id !== undefined && readPolicy(id, true)?.mode
+      if (mode === 'workspace-write' || mode === 'danger-full-access') return ''
+      return mode === 'read-only' ? '授权会话只读，周任务已停止。恢复写权限后可重试。'
+        : '无法确认原授权会话，请关闭自动沉淀后重新开启。'
+    }
+
     async function loadAutoCloseConfig(cwd) {
       const file = await readRawAutoCloseConfig(cwd)
       const status = await readAutoCloseState(cwd)
-      const fileMinutes = Number(file.intervalMinutes)
-      const fileHours = Number(file.intervalHours)
-      const fileValue = Number.isFinite(fileMinutes) && fileMinutes > 0
-        ? fileMinutes
-        : (Number.isFinite(fileHours) && fileHours > 0 ? fileHours * 60 : NaN)
-      const statusMinutes = Number.isFinite(Number(status.intervalMinutes)) && Number(status.intervalMinutes) > 0
-        ? Number(status.intervalMinutes)
-        : (Number.isFinite(Number(status.intervalHours)) && Number(status.intervalHours) > 0
-          ? Number(status.intervalHours) * 60
-          : NaN)
+      const weekly = file.enabled === true && file.weekly?.id ? file.weekly : null
+      const positive = n => Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0
+      const minutes = doc => positive(doc.intervalMinutes) || positive(doc.intervalHours) * 60
       return {
-        // 状态文件缺失时不能当成「开」：插件没加载时界面看着开、实际没有定时器。
-        weekly: file.enabled === true && file.weekly && file.weekly.id ? file.weekly : null,
+        weekly, blocked: weekly && weeklyPermission(weekly.sessionId),
         enabled: typeof file.enabled === 'boolean'
           ? file.enabled : status.enabled === true,
-        intervalMinutes: Math.max(1, Math.min(10080,
-          Number.isFinite(fileValue) ? fileValue
-            : (Number.isFinite(statusMinutes) ? statusMinutes : 1440))),
+        intervalMinutes: Math.max(1, Math.min(10080, minutes(file) || minutes(status) || 1440)),
       }
     }
 
@@ -1106,7 +1104,9 @@ return {
         if (!shown.ok || JSON.stringify(args.scope) !== JSON.stringify(shown.scope)) {
           return { ok: false, error: shown.message || '提交目标、账号或模型已变化，请刷新后重新开启' }
         }
-        raw.weekly = { ...shown.scope, id: String(Date.now()) }
+        const error = weeklyPermission(sessionId || null)
+        if (error) return { ok: false, error }
+        raw.weekly = { ...shown.scope, sessionId: sessionId || null, id: String(Date.now()) }
         raw.enabled = true
       }
       if (args.weekly === false || typeof args.enabled === 'boolean') {

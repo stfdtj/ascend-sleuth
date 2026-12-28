@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:19ce8c604f57)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:2a6e02f5e5bb)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:2c06815e7c8d)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:19ce8c604f57) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:2a6e02f5e5bb) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -476,7 +476,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 构建时注入的面板包版本（`scripts/build_panel_bundle.js` 把占位符换成 package.json 的 version）。
     // 为什么要有：面板是「装进 profile 的常驻插件 + 浏览器按 rev 缓存」两层，改完看不到新版时
     // 无法区分"装的还是旧包"与"浏览器缓存了旧 bundle"。有这个串，一眼就能判。
-    const PANEL_VERSION = '0.11.36'
+    const PANEL_VERSION = '0.11.37'
 
     function shortUrl(u) {
       const s = String(u).replace(/^https?:\/\//i, '')
@@ -5587,14 +5587,15 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取提交目标…'),
           React.createElement('div', { style: { marginTop: 8 } },
             '开启后，DSH 会把本机已闭环的诊断材料（含历史记录）交给上面的模型整理。'
-            + '通过检查后，允许自动推送本批案例文件并新建 PR。仅复盘留在本地。不会自动合入或修改已有 PR。'),
+            + '允许自动推送案例并新建 PR。脚本核对字段和提交内容，根因和证据来源仍需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
           React.createElement('div', null,
             'DSH 关闭期间不运行，重启后补跑。合入并核对通过后归档草稿，清理评估与快照。'
             + '关闭开关会停止后续发布，手动提 PR 仍需确认。'),
-          latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
+          cfg.blocked ? React.createElement('div', { style: { color: T.error } }, cfg.blocked)
+            : latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
             '上次执行　' + new Date(latest.at).toLocaleString() + '　' + latest.summary,
             latest.url ? '　' + latest.url : '') : null,
-          weekly && (latest?.ok === false || data.attempt) ? React.createElement('button',
+          weekly && !cfg.blocked && (latest?.ok === false || data.attempt || plugin?.paused) ? React.createElement('button',
             { type: 'button', disabled: saving, style: btnGhost, onClick: resumePlugin }, '重试本周整理') : null,
           weekly && data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
             data.attempt.repo + ' · ' + data.attempt.login + ' · ' + data.attempt.head.slice(0, 12)

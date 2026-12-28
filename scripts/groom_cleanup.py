@@ -33,10 +33,12 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from contextlib import ExitStack
 
 from _yaml import load_file
 from exec_log_path import log_lock
 from groom_common import (
+    binding_mismatches,
     TERMINAL_ACTIONS, assessment_guard, assessment_path, dump_json, load_json, normalize_commit, now_iso,
     log_entries, repo_root, sanitize_key, shared_inbox, short_sha,
 )
@@ -50,21 +52,6 @@ RUNS_KEEP_DAYS = 1          # 工作单可重生成；超过一天视作上一�
 LOCK_KEEP_DAYS = 7          # 只清「对应 sidecar 已不存在」的旧锁；持有中的锁 mtime 会变
 TEMP_KEEP_HOURS = 24        # `.groom/**/*.tmp` 与 `.groom/tmp/`：超过一天视为残留
 SNAPSHOT_ORPHAN_HOURS = 24  # 无主快照：没有任何评估或工作单引用，且超过一天
-
-
-def _binding_mismatches(marker, doc):
-    human = doc.get("human_decision") or {}
-    binding = doc.get("content_binding") or {}
-    pairs = (
-        ("assessment_id", doc.get("assessment_id"), marker.get("assessment_id")),
-        ("content_sha256", binding.get("sha256"), marker.get("assessed_content_sha256")),
-        ("human_decision", human.get("decision"), marker.get("human_decision")),
-        ("human_assessment_id", human.get("assessment_id"),
-         marker.get("human_decision_assessment_id")),
-        ("human_content_sha256", human.get("content_sha256"),
-         marker.get("human_decision_content_sha256")),
-    )
-    return [name for name, got, want in pairs if str(got or "") != str(want or "")]
 
 
 def _submission_mismatches(record, doc):
@@ -114,7 +101,12 @@ def _scan_references(inbox: Path, repo: Path, exclude_paths=(), latest=None):
     for path in sorted(paths):
         try:
             if path.suffix == ".yaml":
-                raw = load_file(path)["provenance"]["compared_against_commit"]
+                doc = load_file(path)
+                provenance = doc.get("provenance", {})
+                # 旧评估未引用快照。已写入的空值、坏引用或结构损坏仍要阻止删除。
+                if provenance == {} and isinstance(doc.get("assessment"), dict) and doc["assessment"]:
+                    continue
+                raw = provenance["compared_against_commit"]
             else:
                 doc = load_json(path)
                 raw = doc["commit"] if path.name in ("snapshot.json", "latest.json") else doc["snapshot"]["commit"]
@@ -192,125 +184,78 @@ def _previously_deleted(inbox: Path) -> dict:
     return done
 
 
+def _error(report, code, message):
+    report["ok"] = False
+    report["findings"].append({"severity": "error", "code": code, "message": message})
+
+
+def _locked(stack, path, report):
+    try:
+        if stack.enter_context(log_lock(path)):
+            return True
+    except Exception as exc:
+        _error(report, "lock-error", f"{path.name} 打不开写锁（{exc}），不删")
+    else:
+        _error(report, "lock-unavailable", f"{path.name} 没拿到写锁，不删")
+    return False
+
+
 def _delete_sidecars(inbox: Path, eligible, report: dict, apply: bool,
-                     deleted_before: set = None, record_mode: bool = False):
-    """返回 (removed_paths, decision_details)。删除失败/锁异常都只记录，不抛出。"""
-    deleted_before = deleted_before or {}
+                     deleted_before=None, record_mode: bool = False):
+    """预览和执行用同一份绑定检查。执行时持锁复读，单份失败不影响其他草稿。"""
     removed_paths, details = set(), []
+    compare = _submission_mismatches if record_mode else binding_mismatches
+
+    def keep(key, reason):
+        report["deleted"]["kept"].append(key)
+        report["kept_reasons"][key] = reason
+
     for marker in eligible:
         key = str(marker.get("draft") or "").strip()
         if not key:
             continue
         sidecar = assessment_path(inbox, key)
+        aid = str(marker.get("assessment_id") or "")
+        approved = str(marker.get("human_decision_content_sha256") or "")
         if not sidecar.exists():
-            if record_mode:
-                # 成功收尾的提交不依赖 cleanup-log 来判断 sidecar 的目标状态。
-                report["already_deleted"]["assessments"].append(key)
-                continue
-            # 上一轮已经删过，且身份与内容指纹都对得上：评估文件本来就不该在，
-            # 不能当成本轮失败一直重试。只按 key 匹配会误伤新评估，必须带身份。
-            record = (str(marker.get("assessment_id") or ""),
-                      str(marker.get("human_decision_content_sha256") or ""))
-            if record in (deleted_before.get(key) or set()):
+            # 已核实的提交可以直接续跑。旧记录必须同时匹配评估 ID 与内容指纹。
+            if record_mode or (aid, approved) in (deleted_before or {}).get(key, ()):
                 report["already_deleted"]["assessments"].append(key)
             else:
-                report["deleted"]["kept"].append(key)
-                report["kept_reasons"][key] = "sidecar 不存在"
+                keep(key, "sidecar 不存在")
             continue
-
-        def _decide(doc):
-            if not isinstance(doc, dict):
-                return "读取失败"
-            if record_mode:
-                mismatch = _submission_mismatches(marker, doc)
-                return ("submission 与本地评估不一致（" + ", ".join(mismatch) + "）") if mismatch else None
-            mismatch = _binding_mismatches(marker, doc)
-            return ("marker 与本地评估不一致（" + ", ".join(mismatch) + "）") if mismatch else None
-
-        if not apply:
-            try:
-                reason = _decide(load_file(sidecar))
-            except Exception:
-                reason = "读取失败"
-                report["ok"] = False
-                report["findings"].append({"severity": "error", "code": "unreadable-assessment",
-                                           "message": f"{sidecar.name}: 预览时读不出，执行会被拦下"})
-            if reason:
-                report["deleted"]["kept"].append(key)
-                report["kept_reasons"][key] = reason
-            else:
-                report["deleted"]["assessments"].append(key)
-                report["deleted"]["assessment_records"].append({
-                    "draft": key,
-                    "assessment_id": str(marker.get("assessment_id") or ""),
-                    "content_sha256": str(marker.get("human_decision_content_sha256")
-                                          or marker.get("assessed_content_sha256") or ""),
-                    "submission_id": str(marker.get("submission_id") or ""),
-                })
-                removed_paths.add(sidecar)
-            continue
-
-        try:
-            lock_ctx = log_lock(sidecar)
-            locked = lock_ctx.__enter__()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({"severity": "error", "code": "lock-error",
-                                       "message": f"{sidecar.name}: 打不开写锁（{exc}），不删"})
-            report["deleted"]["kept"].append(key)
-            report["kept_reasons"][key] = "写锁打不开"
-            continue
-        try:
-            if not locked:
-                report["ok"] = False
-                report["findings"].append({
-                    "severity": "error", "code": "lock-unavailable",
-                    "message": f"{sidecar.name}: 没拿到写锁（平台无原语或争用超时），不删"})
-                report["deleted"]["kept"].append(key)
-                report["kept_reasons"][key] = "没拿到写锁"
+        with ExitStack() as stack:
+            if apply and not _locked(stack, sidecar, report):
+                keep(key, "未取得写锁")
                 continue
             try:
                 doc = load_file(sidecar)
-                reason = _decide(doc)
+                mismatch = compare(marker, doc)
             except Exception as exc:
-                report["ok"] = False
-                report["findings"].append({"severity": "error", "code": "unreadable-assessment",
-                                           "message": f"{sidecar.name}: {exc}"})
-                reason = "读取失败"
-                doc = {}
-            if reason:
-                report["deleted"]["kept"].append(key)
-                report["kept_reasons"][key] = reason
+                _error(report, "unreadable-assessment", f"{sidecar.name}: {type(exc).__name__}")
+                keep(key, "读取失败")
                 continue
-            try:
-                sidecar.unlink()
-            except OSError as exc:
-                report["ok"] = False
-                report["findings"].append({"severity": "error", "code": "delete-failed",
-                                           "message": f"{sidecar.name}: {exc}"})
-                report["deleted"]["kept"].append(key)
-                report["kept_reasons"][key] = f"删除失败：{exc.__class__.__name__}"
+            if mismatch:
+                source = "submission" if record_mode else "marker"
+                keep(key, f"{source} 与本地评估不一致（{', '.join(mismatch)}）")
                 continue
-            human = (doc if isinstance(doc, dict) else {}).get("human_decision") or {}
-            details.append({
-                "draft": key,
-                "by": human.get("by"),
-                "decided_at": human.get("decided_at"),
-                "note": human.get("note"),
-                "applies_to_commit": human.get("applies_to_commit"),
-                "history_entries": len((doc or {}).get("human_decision_history") or []),
-            })
+            if apply:
+                try:
+                    sidecar.unlink()
+                except OSError as exc:
+                    _error(report, "delete-failed", f"{sidecar.name}: {exc}")
+                    keep(key, f"删除失败：{type(exc).__name__}")
+                    continue
+                human = doc.get("human_decision") or {}
+                details.append({"draft": key, "history_entries": len(doc.get("human_decision_history") or []),
+                                **{k: human.get(k) for k in ("by", "decided_at", "note", "applies_to_commit")}})
             removed_paths.add(sidecar)
             report["deleted"]["assessments"].append(key)
             report["deleted"]["assessment_records"].append({
-                "draft": key,
-                "assessment_id": str(marker.get("assessment_id") or ""),
-                "content_sha256": str(marker.get("human_decision_content_sha256")
-                                      or marker.get("assessed_content_sha256") or ""),
+                "draft": key, "assessment_id": aid,
+                "content_sha256": approved or str(marker.get("assessed_content_sha256") or ""),
                 "submission_id": str(marker.get("submission_id") or ""),
             })
-        finally:
-            lock_ctx.__exit__(None, None, None)
     return removed_paths, details
 
 
@@ -607,39 +552,13 @@ def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
                                 cleanup_snapshot_fn, snapshot_orphan_hours)
         _clean_temp_files(inbox, apply, report, temp_keep_hours)
 
-    if apply:
-        try:
-            guard = log_lock(assessment_guard(inbox))
-            locked = guard.__enter__()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({"severity": "error", "code": "lock-error",
-                                       "message": f"清理锁打不开（{exc}），未删任何文件"})
-            return report
-        if not locked:
-            guard.__exit__(None, None, None)
-            report["ok"] = False
-            report["findings"].append({"severity": "error", "code": "lock-unavailable",
-                                       "message": "没拿到清理锁（平台无原语或争用超时），未删任何文件"})
+    with ExitStack() as stack:
+        if apply and not _locked(stack, assessment_guard(inbox), report):
             return report
         try:
             _phase()
         except Exception as exc:
-            # 非预期异常（git 超时、权限、stat 失败）：折成 finding，不能让报告和日志一起消失
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "internal-error",
-                "message": f"{exc.__class__.__name__}: {exc}"})
-        finally:
-            guard.__exit__(None, None, None)
-    else:
-        try:
-            _phase()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "internal-error",
-                "message": f"{exc.__class__.__name__}: {exc}"})
+            _error(report, "internal-error", f"{type(exc).__name__}: {exc}")
 
     report["complete"] = bool(report["ok"] and not report["findings"]
                               and not report["deleted"]["kept"]

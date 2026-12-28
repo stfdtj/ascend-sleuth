@@ -1,5 +1,6 @@
 // 临时脚本用 Node 充当 CLI，实现两个 JSON 接口，不启动 DSH 或接触网络。
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -23,7 +24,7 @@ const repo = await mkdtemp(join(tmpdir(), 'weekly-'))
 const inbox = join(repo, 'postmortems', 'inbox')
 const dir = join(inbox, '.groom')
 const config = join(dir, 'autoclose-config.json')
-const weekly = { id: '17', target: { root: repo, repo: 'team/test', login: 'alice', remote: 'origin', base: 'main' },
+const weekly = { id: '17', sessionId: 'owner', target: { root: repo, repo: 'team/test', login: 'alice', remote: 'origin', base: 'main' },
   model: 'test', provider: 'local' }
 const enable = () => writeFile(config, JSON.stringify({ enabled: true, weekly, intervalMinutes: 1 }))
 const calls = []
@@ -36,15 +37,35 @@ let mode = 'workspace-write'
 const ctx = {
   get(name) {
     if (name === 'agentDefaultModel') return { currentSelection: () => model }
-    if (name === 'sessions') return { list: () => [{ cwd: tmpdir() }, { cwd: repo }] }
+    if (name === 'sessions') return {
+      list: () => [{ id: 'other', cwd: repo }, { id: 'owner', cwd: repo }],
+      get: id => id === 'owner' ? { id, cwd: repo } : undefined,
+    }
     if (name === 'sandboxPolicy') return { resolve: arg => ({
-      mode: arg?.session?.cwd === tmpdir() ? 'workspace-write' : mode,
+      mode: arg?.session?.id === 'owner' ? mode : 'danger-full-access',
     }) }
     if (name === 'shell') return { async run(spec) {
       assert.ok(spec.signal)
       assert.equal(spec.sandboxPolicy.mode, 'workspace-write')
+      if (spec.command.includes('search_postmortems.py')) {
+        assert.match(spec.command, /--quarterly-only/)
+        const partial = { quarterly: [{ path: 'example.md', line: 1 }], unreadable: [{ path: 'bad.md' }] }
+        return { exitCode: 2, sandbox: { denied: spec.command.includes('denied') },
+          stdout: { text: JSON.stringify(spec.command.includes('invalid') ? {} : partial) } }
+      }
       if (!spec.command.includes('groom_sweep.py')) {
         const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
+        if (args.includes('"--save-draft"')) {
+          const [sid, fp, tmp, sha] = args.slice(-5).map(a => a.slice(1, -1))
+          const path = join(inbox, record.draft_key + '.case.yaml')
+          assert.equal(sid, record.session_id)
+          assert.equal(fp, record.fingerprint)
+          if (sha !== 'new' && sha !== createHash('sha256').update(await readFile(path)).digest('hex')) {
+            return { exitCode: 2, stdout: { text: '{"message":"草稿已变化"}' } }
+          }
+          await writeFile(path, await readFile(tmp), { flag: sha === 'new' ? 'wx' : 'w' })
+          return { exitCode: 0 }
+        }
         const { stdout } = await promisify(execFile)(process.execPath, [script, ...args.map(s => s.slice(1, -1))],
           { cwd: repo, signal: spec.signal, windowsHide: true })
         return { exitCode: 0, stdout: { text: stdout } }
@@ -76,13 +97,21 @@ const ctx = {
             await assert.rejects(tool.execute({ action: 'auto', args: ['--record', 'foreign', 'abc'] }))
             const path = record.draft_key + '.case.yaml'
             if (agentMode === 'ok') {
-              assert.match(await tool.execute({ action: 'search', text: 'example' }), /quarterly/)
+              assert.match(await tool.execute({ action: 'search', text: 'example' }), /unreadable/)
+              for (const text of ['denied', 'invalid']) await assert.rejects(tool.execute({ action: 'search', text }))
               assert.equal(await tool.execute({ action: 'read', path: 'postmortems/2026-Q1/example.md' }), 'example')
-              const text = '# sediment-auto/v1 abc\ncases: []'
+              const text = '# sediment-auto/v1 abc\ncases: [{source_session: local, title: old}]'
+              await assert.rejects(tool.execute({ action: 'write', path, text: text + ' traces/x.yaml' }), /本机路径/)
               await tool.execute({ action: 'write', path, text })
               assert.equal(await tool.execute({ action: 'read', path: join(inbox, path) }), text)
               assert.equal(await tool.execute({ action: 'candidates', path }), 'orders')
               assert.match(await tool.execute({ action: 'record', path, text: '{}' }), /recorded/)
+            } else if (agentMode === 'resume') {
+              const text = '# sediment-auto/v1 abc\ncases: [{source_session: local}]'
+              await tool.execute({ action: 'write', path, text })
+              assert.equal(await readFile(join(inbox, path), 'utf8'), text)
+              await writeFile(join(inbox, path), text + '\n# 手工修订')
+              await assert.rejects(tool.execute({ action: 'write', path, text }), /已变化/)
             } else {
               // 中断后的自动草稿可以原样重评，不能新建同名手稿或覆盖已有内容。
               assert.equal(await tool.execute({ action: 'candidates', path }), 'orders')
@@ -103,8 +132,6 @@ async function stub(scan, ready) {
   const scripts = join(repo, 'scripts')
   await mkdir(scripts, { recursive: true })
   await writeFile(log, '')
-  await writeFile(join(scripts, 'search_postmortems.py'),
-    "if (!process.argv.includes('--quarterly-only')) process.exit(2);console.log('quarterly')")
   await writeFile(join(scripts, 'groom_snapshot.py'),
     "console.log(JSON.stringify({ok:true,authoritative:true,worktree:process.cwd()}))")
   await writeFile(join(scripts, 'groom_candidates.py'),
@@ -115,10 +142,9 @@ async function stub(scan, ready) {
   const prelude = "const args = process.argv.slice(2);const fs = require('node:fs');"
     + "if(!args.includes('--json')||!args.includes('--repo')) process.exit(2);"
   await writeFile(join(scripts, 'sediment_auto.py'), prelude
-    + "const ready = args.includes('--ready');const again = fs.readFileSync('log','utf8').includes('S');"
-    + "fs.appendFileSync('log',ready?'R':'S');if(!ready&&again){console.log('{\"items\":[]}');process.exit()}"
-    + "console.log(JSON.stringify(ready?" + JSON.stringify({ items: ready }) + ":"
-    + JSON.stringify({ items: scan, prompt: '整理本地' }) + '))')
+    + "const again = fs.readFileSync('log','utf8').includes('S');fs.appendFileSync('log','S');"
+    + "console.log(JSON.stringify({ready_count:" + ready.length + ",items:again?[]:"
+    + JSON.stringify(scan) + ",prompt:'整理本地'}))")
   await writeFile(join(scripts, 'sediment_publish.py'), prelude
     + "if(args.includes('--target')) console.log(JSON.stringify({ok:true,target:"
     + JSON.stringify(weekly.target) + "}));else { if(!args.includes('17'))process.exit(2);"
@@ -137,13 +163,18 @@ try {
   assert.equal(plugin.state.intervalMinutes, 10080)
   assert.match(calls[0], /groom_sweep\.py.*--fetch.*--apply/)
   assert.equal(calls.length, 1)
-  assert.equal(await readFile(log, 'utf8'), 'SR')
+  assert.equal(await readFile(log, 'utf8'), 'S')
   assert.ok(Date.parse(plugin.state.nextRun) - Date.now() > 6 * 86400_000)
   await wait(100)
   cleanup.pop()()
+  const stateFile = join(dir, 'autoclose-state.json')
+  const saved = JSON.parse(await readFile(stateFile, 'utf8'))
+  saved.nextRun = new Date(Date.parse(saved.nextRun) + 7200000).toISOString()
+  await writeFile(stateFile, JSON.stringify(saved))
   const restarted = apply(ctx, { repo, python: 'node', runOnStart: true })
   for (let i = 0; i < 100 && !restarted.isRunning(); i++) await wait(50)
   assert.equal(restarted.isRunning(), true)
+  assert.equal(restarted.state.nextRun, saved.nextRun)
   assert.equal(calls.length, 1, '未到下周，重启不补跑')
   const item = { ...record, draft_key: 'new' }
   await stub([], [item])
@@ -151,17 +182,29 @@ try {
   assert.equal((await restarted.sweep()).ok, false)
   model = weekly
   mode = 'read-only'
+  const before = await readFile(stateFile, 'utf8')
   assert.equal((await restarted.sweep()).ok, false)
-  assert.equal(calls.length, 1, '模型变化和只读模式都应在首次收尾前停止')
+  assert.equal(await readFile(stateFile, 'utf8'), before)
   mode = 'workspace-write'
+  await restarted.configTick()
+  assert.match(JSON.parse(await readFile(stateFile, 'utf8')).lastSummary, /授权会话/)
+  assert.equal(calls.length, 1, '模型变化和只读模式都应在首次收尾前停止')
+  mode = 'danger-full-access'
   assert.equal((await restarted.sweep()).ok, true)
-  assert.equal(await readFile(log, 'utf8'), 'SRP')
+  mode = 'workspace-write'
+  assert.equal(await readFile(log, 'utf8'), 'SP')
   assert.equal(calls.length, 2, '只有待发布清单时不启动模型')
   await stub([record], [item])
   assert.equal((await restarted.sweep()).ok, true)
   assert.match(calls.at(-2), /整理本地/)
   assert.equal(calls.at(-1), 'disposed')
-  assert.equal(await readFile(log, 'utf8'), 'SRPS')
+  assert.equal(await readFile(log, 'utf8'), 'SSP')
+  agentMode = 'resume'
+  const file = record.draft_key + '.case.yaml'
+  const sha = createHash('sha256').update(await readFile(join(inbox, file))).digest('hex')
+  await stub([{ ...record, step: 'resume', file, resume_sha256: sha }], [])
+  assert.equal((await restarted.sweep()).ok, true, restarted.state.lastSummary)
+  agentMode = 'ok'
   // 本人修改过 PR，已合入但不能归档旧稿。周任务仍能发布其他就绪案例。
   sweepResult = { exitCode: 2, stdout: { text: JSON.stringify({
     ok: false, applied: true, checked: { ok: true }, summary: { failed: 1 },
@@ -172,7 +215,7 @@ try {
   assert.equal(partial.resultSummary.failed, 1)
   assert.equal(partial.failures, 0)
   assert.equal(restarted.state.weekly.ok, true)
-  assert.equal(await readFile(log, 'utf8'), 'SRP')
+  assert.equal(await readFile(log, 'utf8'), 'SP')
   sweepResult = { exitCode: 0, stdout: { text: JSON.stringify({
     ok: true, applied: true, checked: { ok: false }, results: [],
   }) } }

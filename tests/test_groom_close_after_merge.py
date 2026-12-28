@@ -151,6 +151,15 @@ class AfterMergeTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual([item["status"] for item in json.loads(p.stdout)["results"]], ["closed", "skipped"])
 
+    def test_identical_markers_do_not_block_default_cleanup(self):
+        path = self.base / "pr-body.md"
+        base = git(self.repo, "rev-parse", "HEAD^").stdout.strip()
+        path.write_text(self.body(assessed=base) * 2, encoding="utf-8")
+        p = run_py(self.repo, "scripts/groom_close_after_merge.py", "--pr-body-file", str(path),
+                   "--merge", self.merge, "--apply", "--json")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(assessment_path(self.inbox, KEY).exists())
+
     def test_missing_draft_is_skipped(self):
         (self.inbox / f"{KEY}.case.yaml").unlink()
         p = self.run_after_merge(self.body(), "--apply")

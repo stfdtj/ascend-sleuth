@@ -28,9 +28,9 @@ from groom_common import (
     VALID_CONFIDENCE, CANONICAL_CONTENT_FIELDS, assessment_path, canonical_content_sha,
     case_fingerprint, compute_assessment_id, dump_json, load_assessment,
     load_json, load_yaml, now_iso, rotate_submission, shared_inbox, update_assessment,
-    SCHEMA_WORK_ORDER, Draft, read_postmortem, source_changed, work_order_id,
+    SCHEMA_WORK_ORDER, Draft, candidate_excerpt, read_postmortem, source_changed, stable_sha, work_order_id,
 )
-from groom_decision import LABELS, LOCAL_POSTMORTEMS, assessment_for, decision_errors, review_status
+from groom_decision import LABELS, LOCAL_POSTMORTEMS, assessment_for, automatic_hold, decision_errors, review_status
 from _cli import main_entry
 
 MERGE_CLASSES = ("duplicate", "covered")
@@ -457,7 +457,7 @@ def validate_binding(order, meta, result, snapshot_root: Path):
     if draft_path.exists():
         try:
             layout = draft.get("layout")
-            if order.get("schema") == SCHEMA_WORK_ORDER:
+            if order.get("schema") in ("groom-work-order/v2", SCHEMA_WORK_ORDER):
                 current = (Draft(key, draft_path, layout) if layout == "markdown"
                            else Draft.from_case_file(draft_path))
                 if not draft.get("source_sha256") or source_changed(current, draft):
@@ -486,7 +486,12 @@ def validate_binding(order, meta, result, snapshot_root: Path):
             errors.append(f"候选 {cand.get('id')} 的内容在快照里读不到：{rel}")
             continue
         csha = canonical_content_sha(ccase)
-        if cand.get("content_sha256") and cand["content_sha256"] != csha:
+        if order.get("schema") == SCHEMA_WORK_ORDER:
+            expected = candidate_excerpt(ccase)
+            shown = {k: v for k, v in cand.items() if k not in ("file", "retrieval", "namespace")}
+            if stable_sha(shown) != stable_sha(expected):
+                errors.append(f"候选 {cand.get('id')} 摘录与快照不一致")
+        elif cand.get("content_sha256") and cand["content_sha256"] != csha:
             errors.append(f"候选 {cand.get('id')} 内容与工作单不一致")
         candidate_bindings.append({"id": str(cand.get("id")), "content_sha256": csha})
 
@@ -535,6 +540,10 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
 
     if binding_ok and not errors:
         assessment = aggregate(order, doc, review_docs, meta)
+        if order.get("run_id") == "sediment-auto/v1" and assessment["disposition"] == "ready":
+            hold = automatic_hold(binding["draft_case"])
+            if hold:
+                assessment = assessment_for(dict(action=None, reason=hold, missing_evidence=hold, needs_human=False))
     else:
         assessment = {
             "proposed_novelty": ("ambiguous" if order.get("schema") == "groom-work-order/v1"

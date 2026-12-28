@@ -22,7 +22,8 @@ import _settings
 import groom_recheck
 import route_check
 from _cli import main_entry
-from _kb_sync import deployment_sync_mode, redact_secrets
+from _kb_sync import deployment_sync_mode
+from groom_decision import automatic_hold, sensitive
 from exec_log_path import log_lock
 from groom_common import (
     CANONICAL_CONTENT_FIELDS, assessment_action, assessment_matches_draft, atomic_write_text, canonical_case_content,
@@ -171,18 +172,8 @@ class GitHub:
             data=body, env=self.env)
 
 
-# 与 to-postmortem 的脱敏要求一致。原始草稿和配套复盘永远不直接复制。
-PRIVATE = re.compile(
-    r"(?i)\bbearer\s+\S+|\b(?:sk-|gh[pousr]_|github_pat_)[\w.-]+|"
-    r"\b(?:password|passwd|token|api[_-]?key|secret|access[_-]?key)\b['\"]?\s*[:=]\s*\S+|"
-    r"\b(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254)\.(?:\d{1,3}\.){1,2}\d{1,3}\b|"
-    r"-----BEGIN [\w ]*PRIVATE KEY|(?:traces|postmortems[/\\]inbox)[/\\]|"
-    r"(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[^/\s]+"
-)
-
-
 def sanitized(text):
-    require(redact_secrets(text) == text and not PRIVATE.search(text), "提交内容可能含敏感信息，请手动脱敏")
+    require(not sensitive(text), "提交内容可能含敏感信息，请手动脱敏")
 
 
 # 只接收案例字段。评分覆盖、原始材料、自定义扩展都须人工检查。
@@ -216,6 +207,8 @@ def prepare(root, base, target, draft, item):
     cases = draft_cases(draft)
     require(len(cases) == 1 and assessment_matches_draft(draft, cases[0], doc)
             and cases[0].get("source_session") == item["session_id"], "草稿已变或来源不符")
+    reason = automatic_hold(cases[0])
+    require(not reason, reason)
     case = {k: v for k, v in cases[0].items()
             if k not in ("created_at", "novelty", "covered_by", "variant_of")}
     require(set(case) <= CASE_FIELDS, "含有需手动核对的案例字段")
@@ -511,7 +504,7 @@ def main():
         result = {"target": GitHub(root).target} if args.target else publish(root, args.grant, args.resolve_attempt)
         print(dump_json(dict(ok=True, **result)))
     except Exception as exc:
-        reason = str(exc) if isinstance(exc, Blocked) else f"自动发布未完成（{type(exc).__name__}）"
+        reason = str(exc) if isinstance(exc, (Blocked, groom_recheck.SubmissionConflict)) else f"自动发布未完成（{type(exc).__name__}）"
         print(dump_json(dict(ok=False, message=reason)))
         return 1
     return 0

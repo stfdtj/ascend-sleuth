@@ -477,22 +477,26 @@ def _local_record(doc: dict, key: str, case=None, target_path="", content_sha=""
     return record
 
 
+class SubmissionConflict(RuntimeError):
+    """提交与当前评估不符，可以直接提示操作者。"""
+
+
 def record_submission(inbox, record, *, replace=True):
     """手动提交和周任务都在写锁内核对评估。自动补录还需保留已有的其他提交。"""
     def bind(doc):
         if doc.get("assessment_id") != record["assessment_id"]:
-            raise RuntimeError("评估已在复核后变化，不能把旧提交绑到新评估")
+            raise SubmissionConflict("评估已在复核后变化，不能把旧提交绑到新评估")
         if (doc.get("content_binding") or {}).get("sha256") != record["assessed_content_sha256"]:
-            raise RuntimeError("评估内容已在复核后变化，提交绑定已停用")
+            raise SubmissionConflict("评估内容已在复核后变化，提交绑定已停用")
         current = doc.get("submission") or {}
         if current.get("submission_id") == record["submission_id"]:
             if (current.get("head_commit") != record["head_commit"]
                     or compute_submission_id(current) != record["submission_id"]):
-                raise RuntimeError("提交记录与内容不一致，请核对原 PR")
+                raise SubmissionConflict("提交记录与内容不一致，请核对原 PR")
             record["submitted_at"] = current.get("submitted_at")
             return None
         if current and not replace:
-            raise RuntimeError("草稿已绑定其他提交，停止自动补录")
+            raise SubmissionConflict("草稿已绑定其他提交，停止自动补录")
         rotate_submission(doc)
         record["submitted_at"] = now_iso()
         doc["submission"] = record
@@ -854,7 +858,8 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
                 f"PR 分支或 base 被改写过，必须对当前 base 重跑 groom。")
             continue
         marker["_assessed_resolved"] = assessed_resolved
-        valid_markers.append(marker)
+        if not post_merge or marker not in valid_markers:
+            valid_markers.append(marker)
 
     if post_merge:
         changed_cases = _changed_cases(repo, base, head)

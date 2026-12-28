@@ -26,9 +26,11 @@ import re
 import sys
 from pathlib import Path
 
+import yaml
+
 from _lexical import tokens_of
 from groom_common import (
-    SCHEMA_WORK_ORDER, Draft, assessment_matches_draft, canonical_content_sha, case_fingerprint, draft_cases,
+    SCHEMA_WORK_ORDER, Draft, assessment_matches_draft, candidate_excerpt, case_fingerprint, draft_cases,
     draft_text_of, dump_json, find_drafts, is_ancestor, knowledge_changes, load_assessment,
     load_json, load_yaml, normalize_commit, now_iso, sanitize_key, shared_inbox, short_sha,
     source_fingerprint, work_order_id,
@@ -154,58 +156,14 @@ def rank(row, draft_units, draft_tokens, draft_tags, draft_sig_text, draft_acron
     }
 
 
-def _trunc(value, n):
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text if len(text) <= n else text[:n].rstrip() + "…"
-
-
 def case_excerpt(path: Path, row, rel_file: str):
-    """候选的**有界**摘录：只取判重需要的字段，不把整库正文送出去。"""
-    case = {}
     try:
-        data = load_yaml(path) or {}
-        cases = data.get("cases") if isinstance(data, dict) else None
-        if isinstance(cases, list) and cases:
-            case = cases[0] if isinstance(cases[0], dict) else {}
-    except Exception:
-        case = {}
-    symptoms = case.get("symptoms") or row.get("symptoms") or []
-    if isinstance(symptoms, str):
-        symptoms = [symptoms]
-    diagnosis = []
-    for step in (case.get("diagnosis") or [])[:3]:
-        if isinstance(step, dict):
-            diagnosis.append({
-                "check": _trunc(step.get("check"), 200),
-                "command_template": _trunc(step.get("command_template"), 200),
-                "expected": _trunc(step.get("expected"), 160),
-                "fix_on_mismatch": _trunc(step.get("fix_on_mismatch"), 200),
-            })
-    qc = case.get("quickly_check") or {}
-    primary = (qc.get("primary") or {}) if isinstance(qc, dict) else {}
-    return {
-        "id": row.get("id"),
-        "title": _trunc(case.get("title") or row.get("title"), 240),
-        "category": row.get("category"),
-        "namespace": row.get("ns"),
-        "tags": (case.get("tags") or row.get("tags") or [])[:12],
-        "symptoms": [_trunc(s, 240) for s in symptoms[:5]],
-        "root_cause": _trunc(case.get("root_cause"), 500),
-        "fix": _trunc(case.get("fix"), 500),
-        "compat": _trunc(case.get("compat") or row.get("compat"), 240),
-        "platforms": case.get("platforms") or [],
-        "verification": case.get("verification") or {},
-        "quickly_check": {
-            "command_template": _trunc(primary.get("command_template"), 240),
-            "expected": _trunc(primary.get("expected"), 200),
-        },
-        "diagnosis_head": diagnosis,
-        "file": rel_file,
-        "content_sha256": canonical_content_sha(case) if case else None,
-        "retrieval": None,  # 由调用方填
-    }
+        case = load_yaml(path)["cases"][0]
+        if case.get("id") == row["id"]:
+            return dict(candidate_excerpt(case), file=rel_file, namespace=row.get("ns"))
+    except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError, yaml.YAMLError):
+        pass
+    return {"id": row.get("id"), "file": rel_file, "unreadable": True}
 
 
 def draft_payload(draft: Draft, case: dict):
@@ -233,7 +191,7 @@ def draft_payload(draft: Draft, case: dict):
         "source_session": case.get("source_session"),
         "case_sha256": case_fingerprint(case),
         "source_sha256": source_fingerprint(draft),
-        **({"postmortem_text": _trunc(postmortem, 6000),
+        **({"postmortem_text": postmortem.strip()[:6000],
             "postmortem_truncated": len(postmortem.strip()) > 6000} if postmortem else {}),
     }
 
@@ -285,12 +243,7 @@ def select_candidates(rows, payload, top, min_candidates):
     out = []
     for score, row in selected:
         rel = str(row.get("file") or "")
-        path = (snapshot_path_root / rel) if rel else None
-        excerpt = case_excerpt(path, row, rel) if path and path.exists() else {
-            "id": row.get("id"), "title": _trunc(row.get("title"), 240),
-            "category": row.get("category"), "namespace": row.get("ns"),
-            "file": rel, "retrieval": None,
-        }
+        excerpt = case_excerpt(snapshot_path_root / rel, row, rel)
         excerpt["retrieval"] = score
         out.append(excerpt)
     return out, len(scored), len(scored) - len(selected)

@@ -5513,14 +5513,15 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取提交目标…'),
           React.createElement('div', { style: { marginTop: 8 } },
             '开启后，DSH 会把本机已闭环的诊断材料（含历史记录）交给上面的模型整理。'
-            + '通过检查后，允许自动推送本批案例文件并新建 PR。仅复盘留在本地。不会自动合入或修改已有 PR。'),
+            + '允许自动推送案例并新建 PR。脚本核对字段和提交内容，根因和证据来源仍需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。'),
           React.createElement('div', null,
             'DSH 关闭期间不运行，重启后补跑。合入并核对通过后归档草稿，清理评估与快照。'
             + '关闭开关会停止后续发布，手动提 PR 仍需确认。'),
-          latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
+          cfg.blocked ? React.createElement('div', { style: { color: T.error } }, cfg.blocked)
+            : latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
             '上次执行　' + new Date(latest.at).toLocaleString() + '　' + latest.summary,
             latest.url ? '　' + latest.url : '') : null,
-          weekly && (latest?.ok === false || data.attempt) ? React.createElement('button',
+          weekly && !cfg.blocked && (latest?.ok === false || data.attempt || plugin?.paused) ? React.createElement('button',
             { type: 'button', disabled: saving, style: btnGhost, onClick: resumePlugin }, '重试本周整理') : null,
           weekly && data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
             data.attempt.repo + ' · ' + data.attempt.login + ' · ' + data.attempt.head.slice(0, 12)

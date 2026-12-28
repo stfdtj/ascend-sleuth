@@ -15,6 +15,8 @@ import sediment_publish as pub  # noqa: E402
 
 
 class WeeklyTest(unittest.TestCase):
+    proof = "{source: engineer-report, detail: 复测链路已恢复}"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -33,7 +35,7 @@ class WeeklyTest(unittest.TestCase):
             encoding="utf-8")
         self.ns = "training/sample/interrupt"
         old = f"knowledge/{self.ns}/OLD.yaml"
-        write_case(root, old, "OLD")
+        write_case(root, old, "OLD", verification=self.proof)
         write_json(root / "knowledge/_index.yaml",
                    {"namespaces": {"sample": {"interrupt": [{"id": "OLD", "file": old}]}}})
         (root / "scripts/sediment_auto.py").write_text(
@@ -105,6 +107,7 @@ class WeeklyTest(unittest.TestCase):
         self.items.append(dict(draft_key=key, session_id=sid, fingerprint="fp-" + cid))
         write_json(self.root / "ready.json", dict(items=self.items))
         write_json(self.root / "traces" / f"{sid}.yaml", dict(session_id=sid, status="resolved"))
+        kwargs.setdefault("verification", self.proof)
         path = write_case(self.inbox, key + ".case.yaml", cid, **kwargs)
         path.write_text("# 建议命名空间：" + self.ns + "/\n" + path.read_text(encoding="utf-8")
                         + "    source_session: " + sid + "\n", encoding="utf-8")
@@ -222,6 +225,12 @@ class WeeklyTest(unittest.TestCase):
             self.assertIn("在审", self.publish()["summary"])
             self.assertFalse(self.calls)
         self.assertEqual(pub.pending_case_ids(self.inbox, {"other": {"state": "closed"}}), set())
+
+    def test_investigation_cannot_publish_from_old_ready(self):
+        self.draft("ONE", verification="{source: investigation, detail: 仅排查}")
+        with self.assertRaisesRegex(pub.Blocked, "现场验证"):
+            self.publish()
+        self.assertFalse(self.calls)
 
     def test_no_increment(self):
         self.draft("OLD", action="variant")

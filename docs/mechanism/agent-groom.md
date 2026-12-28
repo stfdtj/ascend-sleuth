@@ -113,7 +113,7 @@ groom 只在一个**抓取后解析出的提交**上比对；不 pull、不 merg
 
 `ambiguous` 标记疑点，和建议一起显示。只有答案会改变动作、目标或适用范围时，才写明 `impact`。agent 查不到而操作者能补充的事实才进入提问，写 `needs_human: true` 和 `question`。只想记录已验证的排除实验时，根因未明本身不需要问人。
 
-只有旧版工作单（`groom-work-order/v1`）允许按候选汇总旧结果。新版工作单（`groom-work-order/v2`）要求提供 `final_decision`，并同时核对原始草稿与配套复盘。现有 `confidence` 等兼容字段继续供旧面板读取，不要求新结果给出置信度等级。
+只有旧版工作单（`groom-work-order/v1`）允许按候选汇总旧结果。从 `groom-work-order/v2` 起，工作单要求提供 `final_decision`，并同时核对原始草稿与配套复盘。`groom-work-order/v3` 还会核对展示给模型的候选摘录。`truncated` 列出截断的字段，按快照目录和候选文件名补读原文。现有 `confidence` 等兼容字段继续供旧面板读取，不要求新结果给出置信度等级。
 
 `assessment_id` 是以下输入的哈希：快照提交、草稿 key、草稿内容指纹、每个候选的规范化内容指纹、结果文件的字节哈希、复核文件的字节哈希。结果 JSON 必须回显 `work_order_id`、`snapshot_commit`、`draft_sha256`、`candidate_ids`；`groom_record.py` 重新计算并对照当前草稿与快照。任一不符即 `promotion_gate.blocked_reason = binding-mismatch`，不采用结果。
 

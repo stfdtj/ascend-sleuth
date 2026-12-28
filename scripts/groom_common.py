@@ -20,7 +20,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 try:
@@ -35,7 +35,7 @@ import _yaml  # noqa: E402
 
 SCHEMA_ASSESSMENT = "groom-assessment/v1"
 SCHEMA_SNAPSHOT = "groom-snapshot/v1"
-SCHEMA_WORK_ORDER = "groom-work-order/v2"
+SCHEMA_WORK_ORDER = "groom-work-order/v3"
 SCHEMA_RESULT = "groom-result/v1"
 
 VALID_CLASSIFICATIONS = ("duplicate", "covered", "variant", "new_pattern", "ambiguous")
@@ -105,7 +105,7 @@ def log_entries(inbox: Path, name: str):
                     continue
                 if isinstance(entry, dict):
                     yield entry
-    except FileNotFoundError:
+    except OSError:
         return
 
 
@@ -114,8 +114,14 @@ def load_json(path: Path):
         return json.load(fh)
 
 
+def _iso(value):
+    if isinstance(value, date):
+        return value.isoformat()
+    raise TypeError(f"无法序列化 {type(value).__name__}")
+
+
 def dump_json(obj) -> str:
-    return json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(obj, ensure_ascii=False, indent=2, default=_iso) + "\n"
 
 
 def sanitize_key(key: str) -> str:
@@ -210,6 +216,22 @@ def draft_cases(draft: Draft) -> list:
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
         raise ValueError(f"{draft.case_path}: 顶层缺 `cases` 列表")
     return [c for c in data["cases"] if isinstance(c, dict)]
+
+
+def binding_mismatches(marker: dict, doc: dict) -> list:
+    """marker 与本地评估是否同一次评估、同一份内容、同一个决定。"""
+    human = doc.get("human_decision") or {}
+    binding = doc.get("content_binding") or {}
+    pairs = (
+        ("assessment_id", doc.get("assessment_id"), marker.get("assessment_id")),
+        ("content_sha256", binding.get("sha256"), marker.get("assessed_content_sha256")),
+        ("human_decision", human.get("decision"), marker.get("human_decision")),
+        ("human_assessment_id", human.get("assessment_id"),
+         marker.get("human_decision_assessment_id")),
+        ("human_content_sha256", human.get("content_sha256"),
+         marker.get("human_decision_content_sha256")),
+    )
+    return [name for name, got, want in pairs if str(got or "") != str(want or "")]
 
 
 def assessment_matches_draft(draft: Draft, case: dict, doc: dict) -> bool:
@@ -358,7 +380,7 @@ def sha_of_text(text: str) -> str:
 
 def case_fingerprint(case: dict) -> str:
     """草稿 case 的内容指纹（用于判断评估之后草稿是否被改过）。"""
-    return sha_of_text(json.dumps(case, ensure_ascii=False, sort_keys=True))
+    return sha_of_text(json.dumps(case, ensure_ascii=False, sort_keys=True, default=_iso))
 
 
 # 评估授权绑定的是**安全相关的 Case 内容**，不是文件字节：升格时 id / 文件名 / title 可以变，
@@ -373,6 +395,8 @@ SET_LIKE_FIELDS = {"tags", "platforms", "fix_side_effects"}
 
 
 def _canon_value(value, id_token=None, sort_list=False):
+    if isinstance(value, date):
+        return value.isoformat()
     if isinstance(value, str):
         text = value  # 命令、正则与修复中的空白可能有语义，必须逐字绑定。
         if id_token:
@@ -446,11 +470,38 @@ def compute_submission_id(record: dict) -> str:
 
 
 def stable_sha(obj) -> str:
-    return sha256_full(json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    return sha256_full(json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=_iso))
+
+
+def candidate_excerpt(case):
+    """只展示判重字段。容量不足时标明需要回快照核对的字段。"""
+    truncated = []
+    def take(field, value, limit):
+        if len(value) <= limit:
+            return value
+        truncated.append(field)
+        return value[:limit] + "…" if isinstance(value, str) else value[:limit]
+
+    symptoms = case.get("symptoms") or []
+    if isinstance(symptoms, str):
+        symptoms = [symptoms]
+    excerpt = {k: take(k, str(case.get(k) or ""), limit)
+               for k, limit in (("title", 240), ("root_cause", 500), ("fix", 500), ("compat", 240))}
+    excerpt.update(id=case.get("id"), category=case.get("category"),
+                   tags=take("tags", case.get("tags") or [], 12),
+                   symptoms=[take("symptoms", str(s), 240) for s in take("symptoms", symptoms, 5)],
+                   platforms=case.get("platforms") or [], verification=case.get("verification") or {})
+    for field, limit in (("quickly_check", 1200), ("diagnosis", 2400)):
+        value = case.get(field) or ({} if field == "quickly_check" else [])
+        text = json.dumps(value, ensure_ascii=False, default=_iso)
+        excerpt[field] = take(field, text, limit) if len(text) > limit else value
+    return dict(excerpt, truncated=sorted(set(truncated)), content_sha256=canonical_content_sha(case))
 
 
 def work_order_id(order: dict) -> str:
-    """工作单的身份：快照 commit + 草稿指纹 + 候选集。结果必须回显它。"""
+    """新版连实际展示的候选摘录一起核对，保留旧版工作单的计算方法。"""
+    if order.get("schema") == SCHEMA_WORK_ORDER:
+        return stable_sha({key: order.get(key) for key in ("schema", "snapshot", "draft", "candidates")})
     return stable_sha({
         "schema": order.get("schema"),
         "snapshot_commit": (order.get("snapshot") or {}).get("commit"),

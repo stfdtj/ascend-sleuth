@@ -102,9 +102,8 @@ export function apply(ctx, config = {}) {
   let repoSession = null
   let mainRoot = ''
   let pythonInfo = null
-  let resumeRequestFlag = false
-  let runNowFlag = false
-  let firstRunConfirmFlag = false
+  let requested = false
+  let runNow = false
   let inboxPath = ''
   let inboxSource = ''
   let statePath = ''
@@ -184,92 +183,61 @@ export function apply(ctx, config = {}) {
     return false
   }
 
-  // 会话 cwd 最接近用户当前打开的检出；其次才是插件安装目录（link 安装时就是仓库）。
-  async function discoverRepo(configured) {
-    if (configured) return { repo: configured, source: 'config', session: null }
-    const candidates = []
-    const sessions = ctx.get('sessions')
-    if (sessions && typeof sessions.list === 'function') {
-      try {
-        for (const session of sessions.list() || []) {
-          const cwd = session && (session.header && session.header.cwd
-            ? session.header.cwd : session.cwd)
-          if (cwd) candidates.push({ path: String(cwd), source: 'session', session })
-        }
-      } catch {
-        // 会话服务不可用时继续用后面的候选。
-      }
+  function sessionsList() {
+    try { return ctx.get('sessions')?.list?.() || [] } catch { return [] }
+  }
+
+  function sessionCwd(session) {
+    return session?.header?.cwd || session?.cwd
+  }
+
+  async function discoverRepo() {
+    const candidates = sessionsList().map(session => ({ path: sessionCwd(session), source: 'session', session }))
+    candidates.push({ path: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'), source: 'plugin' },
+      { path: process.cwd(), source: 'cwd' })
+    for (const { path, source, session } of candidates) {
+      if (!path) continue
+      const main = await gitCommonRoot(path)
+      if (await looksLikeSleuthRoot(main)) return { repo: main, source, session }
+      if (main !== path && await looksLikeSleuthRoot(path)) return { repo: path, source, session }
     }
-    try {
-      candidates.push({
-        path: resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'),
-        source: 'plugin',
-      })
-    } catch {
-      // import.meta.url 解析失败：跳过。
-    }
-    candidates.push({ path: process.cwd(), source: 'cwd' })
-    for (const item of candidates) {
-      const main = await gitCommonRoot(item.path)
-      if (await looksLikeSleuthRoot(main)) {
-        return { repo: main, source: item.source, session: item.session || null }
-      }
-      if (main !== item.path && await looksLikeSleuthRoot(item.path)) {
-        return { repo: item.path, source: item.source, session: item.session || null }
-      }
-    }
-    return { repo: '', source: '', session: null }
+    return {}
   }
 
   let pythonProbeError = ''
   let pythonProbeAt = 0
   let pythonProbeMisses = 0
 
-  // 插件是 profile 级，但检出是从某个会话的 cwd 发现的；shell 档位取那个会话的档位，
-  // 与面板的 readPolicy(session) 一致。没有会话时才退回部署默认。
-  // 硬编码 workspace-write 会让「会话已是完全权限」的机器仍然被沙箱 ACL/完整性挡住。
   function policyFor(session) {
-    const service = ctx.get('sandboxPolicy')
-    if (!service || typeof service.resolve !== 'function') return null
     try {
-      const policy = session ? service.resolve({ session }) : service.resolve()
-      if (policy && typeof policy.mode === 'string') {
-        if (policy.mode !== 'workspace-write') return policy
-        // 后台跑的是主检出里的 .groom / traces：没有会话时部署默认的 workspaceRoot 是宿主进程的 cwd，
-        // 不覆盖检出，写入会被拒（表现为写锁拿不到）。写边界对齐到主检出，mode 不变。
-        const root = mainRoot || repo
-        if (!root) return policy
-        return { ...policy, workspaceRoot: root }
-      }
-    } catch {
-      // 这个会话解析不了：试下一个。
-    }
-    return null
+      const policy = ctx.get('sandboxPolicy')?.resolve(session ? { session } : undefined)
+      if (typeof policy?.mode !== 'string') return null
+      return policy.mode === 'workspace-write' && (mainRoot || repo)
+        ? { ...policy, workspaceRoot: mainRoot || repo } : policy
+    } catch { return null }
   }
 
   function deploymentPolicy() {
-    if (repoSession) {
-      const policy = policyFor(repoSession)
+    const workspace = { mode: 'workspace-write', workspaceRoot: mainRoot || repo }
+    if (weekly) {
+      // 整页面板明确保存 null，使用部署默认。旧授权缺少来源时不能借用其他会话。
+      const id = weekly.sessionId
+      let session
+      try { if (id) session = ctx.get('sessions')?.get?.(id) } catch {}
+      const policy = id === null || session ? policyFor(session) : null
+      if (policy?.mode === 'workspace-write') return policy
+      return policy?.mode === 'danger-full-access' ? workspace : { mode: 'read-only' }
+    }
+    // 旧的仅收尾配置沿用发现检出的会话。
+    const found = repoSession && policyFor(repoSession)
+    if (found) return found
+    for (const session of sessionsList()) {
+      const cwd = sessionCwd(session)
+      if (!cwd || ![repo, mainRoot].some(root => root && resolve(cwd) === resolve(root))) continue
+      const policy = policyFor(session)
       if (policy) return policy
     }
-    const sessions = ctx.get('sessions')
-    if (sessions && typeof sessions.list === 'function') {
-      try {
-        for (const session of sessions.list() || []) {
-          const cwd = session && (session.header && session.header.cwd
-            ? session.header.cwd : session.cwd)
-          if (!cwd || ![repo, mainRoot].some(root => root && resolve(cwd) === resolve(root))) continue
-          const policy = policyFor(session)
-          if (policy) return policy
-        }
-      } catch {
-        // 会话服务不可用：退回部署默认。
-      }
-    }
-    const policy = policyFor(null)
-    if (policy) return policy
-    if (weekly) return { mode: 'read-only' }
-    return { mode: 'workspace-write', workspaceRoot: mainRoot || repo }
+    return policyFor(null) || workspace
   }
 
   async function probePython() {
@@ -314,7 +282,7 @@ export function apply(ctx, config = {}) {
   async function resolveRuntime() {
     let changed = false
     if (!repo && config.discover !== false) {
-      const found = await discoverRepo(String(config.repo || '').trim())
+      const found = await discoverRepo()
       if (found.repo) {
         repo = found.repo
         repoSource = found.source
@@ -388,31 +356,24 @@ export function apply(ctx, config = {}) {
       state.enabled = enabled
       state.intervalMinutes = intervalMinutes
       state.intervalHours = hoursOf(intervalMinutes)
-      // 面板的「恢复」写 resume: true；「立即运行一次」写 runNow: true；
-      // 首跑确认写 confirmFirstRun: true。都是读过就删的一次性钥匙。
-      const consumed = []
-      // 周任务不从定时器回写配置，以免覆盖刚刚撤销的授权。
+      // 周任务按请求编号去重，定时器不能回写旧授权。
       const request = !weekly || (doc.requestId && doc.requestId !== state.requestId)
+      const keys = weekly ? ['resume', 'runNow'] : ['resume', 'runNow', 'confirmFirstRun']
+      const consumed = request ? keys.filter(key => doc[key] === true) : []
       if (weekly && request) state.requestId = doc.requestId
-      if (request && doc.resume === true) {
-        resumeRequestFlag = true
+      if (consumed.includes('resume')) {
         state.paused = false
         state.failures = 0
         state.needsRun = true
-        consumed.push('resume')
       }
-      if (request && doc.runNow === true) {
-        runNowFlag = true
-        consumed.push('runNow')
-      }
-      if (!weekly && doc.confirmFirstRun === true) {
-        firstRunConfirmFlag = true
+      if (consumed.includes('confirmFirstRun')) {
         state.firstRunConfirmed = true
         state.firstRunPending = false
         state.preview = null
         state.needsRun = true
-        consumed.push('confirmFirstRun')
       }
+      runNow ||= consumed.includes('runNow')
+      requested ||= consumed.length > 0
       if (!weekly && consumed.length) {
         try {
           // 面板可能刚在这中间保存过设置：重读一遍，只删本插件消费掉的钥匙，
@@ -427,7 +388,7 @@ export function apply(ctx, config = {}) {
           // 写不回去就只在内存里生效；下一轮再读到会再执行一次，幂等。
         }
       }
-      return changed || resumeRequestFlag || runNowFlag || firstRunConfirmFlag
+      return changed || requested
     } catch {
       // 没有配置文件：沿用插件配置。
       if (old) {
@@ -480,8 +441,11 @@ export function apply(ctx, config = {}) {
     await rename(tmp, file)
   }
 
+  let unsaved = false
   async function saveState() {
-    if (!statePath || deploymentPolicy().mode === 'read-only') return
+    if (!statePath) return
+    unsaved = true
+    if (deploymentPolicy().mode === 'read-only') return
     // 停用或暂停时不留下次运行时间，否则面板会显示一个永远不会发生的计划。
     // 暂停分支覆盖 sweep 置 paused 后、scheduleNext 清空前退出宿主的竞态窗口。
     state.nextRun = state.enabled && !state.paused
@@ -489,18 +453,15 @@ export function apply(ctx, config = {}) {
     try {
       await mkdir(dirname(statePath), { recursive: true })
       await writeJsonAtomic(statePath, state)
+      unsaved = false
     } catch {
       // 状态写不了不影响本轮收尾。
     }
   }
 
-  function shellService() {
-    return ctx.get('shell')
-  }
-
   async function runShell(command) {
-    const shell = shellService()
-    if (shell === undefined) throw new Error('shell 服务不可用')
+    const shell = ctx.get('shell')
+    if (!shell) throw new Error('shell 服务不可用')
     const signal = controller?.signal
     signal?.throwIfAborted()
     const request = {
@@ -515,6 +476,7 @@ export function apply(ctx, config = {}) {
       // 让 shared_dir.py 解析出的 inbox / traces 与临时 checkout 都落在可写范围内。
       sandboxPolicy: deploymentPolicy(),
     }
+    if (weekly && request.sandboxPolicy.mode === 'read-only') throw new Error('请检查授权会话的写权限并重新开启自动沉淀')
     // 与面板的 shell.run(shell.resolve({...})) 保持同一条通路；直接传裸 spec
     // 在部分 DSH 版本上不会补全请求字段，沙箱与命令都可能没按预期生效。
     const spec = typeof shell.resolve === 'function' ? shell.resolve(request) : request
@@ -647,31 +609,17 @@ export function apply(ctx, config = {}) {
     const keepPausedCount = state.paused && options.force
     try {
       await resolveRuntime()
-      if (!repo) {
-        state.lastRun = new Date().toISOString()
-        state.lastOk = false
-        state.lastSummary = '未找到 ascend-sleuth 检出'
-        state.lastFailure = {
-          draft: '', status: 'no-repo', reason: state.lastSummary, merge: '', at: state.lastRun,
-        }
-        state.needsRun = true
-        await saveState()
-        return { ok: false, skipped: true, reason: 'no-repo' }
-      }
-      if (!pythonInfo) {
-        state.lastRun = new Date().toISOString()
-        state.lastOk = false
-        state.lastSummary = pythonProbeError
-          ? `未找到 Python 3：${pythonProbeError}`
-          : '未找到 Python 3'
-        state.lastFailure = {
-          draft: '', status: 'no-python', reason: state.lastSummary, merge: '', at: state.lastRun,
-        }
-        state.needsRun = true
-        await saveState()
-        return { ok: false, skipped: true, reason: 'no-python' }
-      }
       state.lastRun = new Date().toISOString()
+      if (!repo || !pythonInfo) {
+        const status = repo ? 'no-python' : 'no-repo'
+        state.lastOk = false
+        state.lastSummary = !repo ? '未找到 ascend-sleuth 检出'
+          : '未找到 Python 3' + (pythonProbeError ? '：' + pythonProbeError : '')
+        state.lastFailure = { draft: '', status, reason: state.lastSummary, merge: '', at: state.lastRun }
+        state.needsRun = true
+        await saveState()
+        return { ok: false, skipped: true, reason: status }
+      }
       let payload = {}
       // 首次安装先 dry-run：只出计划，用户确认后下一次才带 --apply。
       const grant = weekly
@@ -821,156 +769,76 @@ export function apply(ctx, config = {}) {
     return { paused: false, failures: 0, nextRun: state.nextRun }
   }
 
-  function intervalMsValue() {
-    return intervalMinutes * 60_000
-  }
-
-  function lastScheduled() {
-    if (!weekly) return Date.parse(state.lastRun || '')
-    return weekly.id === state.weekly?.id && typeof state.weekly.ok === 'boolean'
-      ? Date.parse(state.weekly.at) : NaN
+  function dueAt() {
+    if (!weekly) return Date.parse(state.lastRun) + intervalMinutes * 60_000
+    if (weekly.id !== state.weekly?.id || typeof state.weekly.ok !== 'boolean') return NaN
+    // 旧版按完成时间排期。首次升级沿用较晚的时间，下一轮按开始时间计算。
+    return Math.max(Date.parse(state.weekly.at) + intervalMinutes * 60_000, Date.parse(state.nextRun) || 0)
   }
 
   let timer = null
-  let timerKind = ''
   let disposed = false
 
-  function clearTimer() {
-    if (timer === null) return
-    if (timerKind === 'interval') clearInterval(timer)
-    else clearTimeout(timer)
+  // 同时只保留一次唤醒。旧回调结束时若已改期或卸载，不再续排。
+  function scheduleNext(due = dueAt()) {
+    clearTimeout(timer)
     timer = null
-    timerKind = ''
-  }
-
-  let scheduleToken = 0
-
-  // 首次触发按持久化的上次运行时间算：23 小时前跑过，就在 1 小时后跑，
-  // 不是从本次启动重新等 24 小时（否则两次实际相隔约 47 小时）。
-  function scheduleNext() {
-    clearTimer()
-    if (disposed) return
-    if (!enabled || state.paused) {
+    if (disposed || !enabled || state.paused) {
       state.nextRun = ''
       return
     }
-    const token = ++scheduleToken
-    const last = lastScheduled()
-    const due = Number.isFinite(last) ? last + intervalMsValue() : Date.now()
-    const delay = Math.max(0, due - Date.now())
-    state.nextRun = new Date(Date.now() + delay).toISOString()
-    timerKind = 'timeout'
-    timer = setTimeout(async () => {
+    const next = Math.max(Date.now(), due || 0)
+    state.nextRun = new Date(next).toISOString()
+    const current = timer = setTimeout(async () => {
       await sweep()
-      // 卸载发生在 sweep 进行中时，回调返回后不能再建 interval。
-      if (disposed) return
-      // 排期已被新的 scheduleNext 替换：旧回调不能再建一个周期定时器。
-      if (token !== scheduleToken) return
-      // sweep 期间被面板关掉或暂停：不再重建周期定时器。
-      if (!enabled || state.paused) {
-        state.nextRun = ''
-        await saveState()
-        return
-      }
-      if (weekly && lastScheduled() + intervalMsValue() > Date.now()) {
-        scheduleNext()
-        await saveState()
-        return
-      }
-      timerKind = 'interval'
-      timer = setInterval(sweep, intervalMsValue())
-      state.nextRun = new Date(Date.now() + intervalMsValue()).toISOString()
+      if (timer !== current || disposed) return
+      const weeklyDue = weekly && dueAt()
+      scheduleNext(weeklyDue > Date.now() ? weeklyDue : Date.now() + intervalMinutes * 60_000)
       await saveState()
-    }, delay)
+    }, next - Date.now())
   }
 
-  // 面板改的是配置文件；插件每 30 秒看一次。repo / python 一开始没解析出来时，
-  // 也在这里补发现：用户在启动后打开一个检出，最迟 30 秒就能接上；解释器探测失败后
-  // 按 resolveRuntime 里的退避节奏重试。
-  async function configTick() {
+  // 启动与每 30 秒的配置检查共用同一套请求消费、补跑和排期规则。
+  async function configTick(startup = false) {
     const runtime = await resolveRuntime()
+    if (startup) await loadState()
     const changed = await loadConfig()
-    // 这三个都是一次性标志；先记住，再消费。
-    // 恢复/确认/立即运行都不能等「runtime 刚解析出来」才补跑：暂停通常发生在刚失败之后，
-    // 那时 runtime 已经是 false，等的就是 lastRun + 24 小时。
-    const resume = resumeRequestFlag
-    const runNow = runNowFlag
-    const confirm = firstRunConfirmFlag
-    if (resumeRequestFlag) resumeRequestFlag = false
-    if (runNowFlag) runNowFlag = false
-    if (firstRunConfirmFlag) firstRunConfirmFlag = false
     if (disposed) return
-    if (resume || runNow || confirm || (runtime && state.needsRun)) {
-      const result = await sweep({ force: runNow })
-      if (result && result.skipped === true && result.reason === 'in-flight') {
-        // 这一轮没跑成，下一次 tick 再试，别把用户的一次性请求吞掉。
-        if (resume) resumeRequestFlag = true
-        if (runNow) runNowFlag = true
-        if (confirm) firstRunConfirmFlag = true
+    if (startup && config.resume === true) {
+      state.paused = false
+      state.failures = 0
+      state.needsRun = true
+    }
+    const due = dueAt()
+    const catchUp = startup && !state.paused && (state.needsRun || (!weekly && config.runOnStart)
+      || (config.checkOnStart !== false && !(due > Date.now())))
+    if (requested || catchUp || (runtime && state.needsRun)) {
+      // 等待期间另一次检查可能收到新请求，当前轮结束不能抹掉它。
+      const force = runNow
+      requested = runNow = false
+      const result = await sweep({ force })
+      if (result.reason === 'in-flight') {
+        requested = true
+        runNow ||= force
         return
       }
-      scheduleNext()
-      await saveState()
+    } else if (!startup && !changed && !runtime) {
+      if (unsaved) await saveState()
       return
     }
-    if (changed || runtime) {
-      scheduleNext()
-      await saveState()
-    }
+    scheduleNext()
+    await saveState()
   }
-  const configTimer = setInterval(configTick, 30_000)
 
+  const configTimer = setInterval(configTick, 30_000)
   ctx.effect(() => () => {
     disposed = true
     controller?.abort()
     clearInterval(configTimer)
-    clearTimer()
+    clearTimeout(timer)
+    timer = null
   }, 'dsh-sleuth-autoclose: sweep timer')
-
-  // 启动：先解析检出与解释器，再按上次运行时间安排首次执行。
-  queueMicrotask(async () => {
-    if (disposed) return
-    await resolveRuntime()
-    await loadState()
-    await loadConfig()
-    if (disposed) return
-    state.enabled = enabled
-    state.repo = repo
-    state.repoSource = repoSource
-    // `resume` 才是恢复暂停；`runOnStart` 只决定启动后是否立即跑一次。
-    const startupRunNow = runNowFlag
-    if (runNowFlag) runNowFlag = false
-    if (firstRunConfirmFlag) {
-      firstRunConfirmFlag = false
-      state.firstRunConfirmed = true
-      state.firstRunPending = false
-      state.preview = null
-      state.needsRun = true
-    }
-    if (config.resume === true || resumeRequestFlag) {
-      state.paused = false
-      state.failures = 0
-      state.needsRun = true
-      resumeRequestFlag = false
-    }
-    if (!enabled) {
-      state.nextRun = ''
-      await saveState()
-      return
-    }
-    if (state.paused) {
-      state.nextRun = ''
-      await saveState()
-      return
-    }
-    const last = lastScheduled()
-    const due = !Number.isFinite(last) || Date.now() >= last + intervalMsValue()
-    // runOnStart 是安装/启动补跑；checkOnStart:false 只给测试关掉「到期补跑」。
-    if ((!weekly && config.runOnStart === true) || state.needsRun || startupRunNow
-        || (config.checkOnStart !== false && due)) await sweep({ force: startupRunNow })
-    scheduleNext()
-    await saveState()
-  })
+  queueMicrotask(() => { if (!disposed) return configTick(true) })
 
   return { sweep, state, loadState, loadConfig, saveState, resume, scheduleNext, configTick,
            isRunning: () => timer !== null }

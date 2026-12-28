@@ -33,6 +33,7 @@ from _cli import main_entry
 from exec_log_path import resolve_traces
 import pr_status
 from groom_common import (
+    binding_mismatches,
     legacy_decision_matches, source_changed, postmortem_matches, log_entries,
     Draft, assessment_action, canonical_content_sha, compute_submission_id, dump_json,
     case_fingerprint, draft_cases, quarterly_postmortem,
@@ -45,22 +46,6 @@ from groom_close_draft import (
 from groom_recheck import parse_markers, validate_marker
 
 MARKER_SCHEMA = "groom-pr/v2"
-
-
-def _binding_mismatches(marker: dict, doc: dict) -> list:
-    """marker 与本地评估是否同一次评估、同一份内容、同一个决定。"""
-    human = doc.get("human_decision") or {}
-    binding = doc.get("content_binding") or {}
-    pairs = (
-        ("assessment_id", doc.get("assessment_id"), marker.get("assessment_id")),
-        ("content_sha256", binding.get("sha256"), marker.get("assessed_content_sha256")),
-        ("human_decision", human.get("decision"), marker.get("human_decision")),
-        ("human_assessment_id", human.get("assessment_id"),
-         marker.get("human_decision_assessment_id")),
-        ("human_content_sha256", human.get("content_sha256"),
-         marker.get("human_decision_content_sha256")),
-    )
-    return [name for name, got, want in pairs if str(got or "") != str(want or "")]
 
 
 def _git_show(root: Path, commit: str, rel: str):
@@ -233,7 +218,7 @@ def plan_marker(root: Path, inbox: Path, marker: dict, merge: str) -> dict:
     if not doc:
         result["reason"] = "没有本地评估记录"
         return result
-    mismatch = _binding_mismatches(marker, doc)
+    mismatch = binding_mismatches(marker, doc)
     if mismatch:
         result["reason"] = "marker 与本地评估不一致：" + "、".join(mismatch)
         return result

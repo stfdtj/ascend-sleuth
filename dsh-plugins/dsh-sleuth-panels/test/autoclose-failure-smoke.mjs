@@ -67,6 +67,7 @@ fs.writeFileSync(path.join(groom, 'close-log.jsonl'), JSON.stringify({
   reason: 'manual boom',
 }) + '\n')
 
+let mode = 'workspace-write'
 const SESSION = { id: 'test', header: { cwd: root } }
 const fsSvc = {
   resolve(target, opts) {
@@ -112,6 +113,7 @@ const ctx = {
           target: { repo: 'team/kb', login, base: 'main' } }) } }
       },
     }
+    if (name === 'sandboxPolicy') return { resolve: () => ({ mode }) }
     if (name === 'fs') return fsSvc
     if (name === 'sessions') return { list: () => [SESSION], get: () => SESSION }
     return undefined
@@ -199,6 +201,10 @@ try {
   assert.equal(enabled.weekly.target.login, 'alice')
   assert.equal(enabled.weekly.model, 'demo')
   assert.ok(enabled.weekly.id)
+  assert.equal(enabled.weekly.sessionId, 'test')
+  mode = 'read-only'
+  assert.match((await configure({})).blocked, /只读/)
+  mode = 'workspace-write'
   assert.equal(data.attempt.head, 'a'.repeat(40))
   assert.equal((await configure({ action: 'save', resolveHead: data.attempt.head })).message, '已补录')
   const off = await configure({ action: 'save', weekly: false })

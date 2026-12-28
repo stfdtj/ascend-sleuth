@@ -425,6 +425,25 @@ class CleanupTest(unittest.TestCase):
             self.assertEqual(report["deleted"]["orphan_snapshots"], [])
             path.unlink()
 
+    def test_legacy_assessment_without_snapshot_does_not_block_cleanup(self):
+        self._make_snapshot()
+        _sidecar(self.inbox, "draft-a", self.commit)
+        old = self.inbox / ".groom" / "assessments" / "old.yaml"
+        old.write_text("assessment: {proposed_novelty: covered}\n", encoding="utf-8")
+        report = self._run([_marker("draft-a", self.commit)])
+        self.assertTrue(report["ok"] and report["deleted"]["snapshots"], report)
+        self.assertTrue(old.exists())
+
+    def test_incomplete_snapshot_reference_is_not_legacy(self):
+        wt, _ = self._make_snapshot()
+        _sidecar(self.inbox, "draft-a", self.commit)
+        old = self.inbox / ".groom" / "assessments" / "draft-b.yaml"
+        old.write_text(json.dumps({"assessment": {"proposed_novelty": "variant"},
+                                   "provenance": {"knowledge_worktree": str(wt)}}), encoding="utf-8")
+        report = self._run([_marker("draft-a", self.commit)])
+        self.assertFalse(report["ok"])
+        self.assertTrue(wt.exists())
+
     def test_invalid_live_commit_blocks_orphan_cleanup(self):
         wt, meta = self._make_snapshot()
         meta.write_text(json.dumps({"commit": self.commit}), encoding="utf-8")

@@ -1,6 +1,9 @@
 """草稿的最终处理建议。Agent 判断证据含义，脚本校验依据是否齐全、动作能否执行。"""
 
-from groom_common import LOCAL_POSTMORTEMS, assessment_action
+import re
+
+from _kb_sync import redact_secrets
+from groom_common import LOCAL_POSTMORTEMS, assessment_action, dump_yaml
 
 ACTIONS = ("skip", "variant", "new_pattern", "postmortem_only")
 # 旧 covered/duplicate 也只产复盘。已有 PR 的收尾仍按原提交绑定处理。
@@ -23,6 +26,35 @@ LOCAL_REASONS = {
     "skipped": "no-increment", "local_only": "local-only",
     "question": "pending-human-review", "deferred": "evidence-insufficient",
 }
+
+
+# 与 to-postmortem 的脱敏要求一致。原始草稿和配套复盘永远不直接复制。
+PRIVATE = re.compile(
+    r"(?i)\bbearer\s+\S+|\b(?:sk-|gh[pousr]_|github_pat_)[\w.-]+|"
+    r"\b(?:password|passwd|token|api[_-]?key|secret|access[_-]?key)\b['\"]?\s*[:=]\s*\S+|"
+    r"\b(?:10|127|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254)\.(?:\d{1,3}\.){1,2}\d{1,3}\b|"
+    r"-----BEGIN [\w ]*PRIVATE KEY|(?:traces|postmortems[/\\]inbox)[/\\]|"
+    r"(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[^/\s]+"
+)
+
+
+def sensitive(text):
+    return bool(PRIVATE.search(text)) or redact_secrets(text) != text
+
+
+def automatic_hold(case):
+    """只限制无人值守提交。是否确已证实根因仍需人工审核。"""
+    proof = case.get("verification") or {}
+    if sensitive(dump_yaml(proof)):
+        return "verification 含敏感信息，请移除本机路径或凭据后人工复核"
+    if sensitive(dump_yaml(case)):
+        return "案例含敏感信息，请脱敏后人工复核"
+    if (not isinstance(proof, dict) or proof.get("source") not in (
+            "engineer-report", "upstream-official-doc", "upstream-fix-merged", "upstream-maintainer-confirmed")
+            or not isinstance(proof.get("detail"), str) or not proof["detail"].strip()
+            or case.get("fix_type") == "pending-investigation"):
+        return "缺少现场验证或上游确认，不能仅凭诊断结单自动提交"
+    return ""
 
 
 def review_status(assessment, *, authoritative, binding_ok=True, errors=None):
@@ -92,8 +124,8 @@ def decision_errors(final, candidates):
     for field in sorted(required):
         if not isinstance(final.get(field), str) or not final[field].strip():
             errors.append(f"final_decision 缺少 {field}")
-        elif field in REQUIRED.get(action, ()) and (len(final[field].strip()) < 2
-                or final[field].strip().lower() in ("无增量", "未知", "暂无", "none", "n/a")):
+        elif field not in ("reason", "question", "impact") and (len(final[field].strip()) < 2
+                or final[field].strip().lower() in ("无增量", "同因成立", "未知", "暂无", "none", "n/a")):
             errors.append(f"请补充 {field} 的具体依据")
     for field in ("same_cause", "independent_cause", "increment", "distinguish", "missing_evidence"):
         if field not in required and final.get(field):

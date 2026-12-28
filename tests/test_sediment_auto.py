@@ -118,6 +118,30 @@ class PreflightTest(unittest.TestCase):
             self.assertNotEqual(auto.Batch(self.repo).collect()["items"][0]["draft_key"], first["draft_key"])
         self.assertTrue(draft.is_file())
 
+    def test_resume_checks_identity_hash_and_concurrent_assessment(self):
+        self.trace("one")
+        item = self.cli()["items"][0]
+        key, fp = item["draft_key"], item["fingerprint"]
+        tmp = self.inbox / ".groom" / "runs" / "weekly-test" / "pending-1" / (key + ".case.yaml")
+        tmp.parent.mkdir(parents=True)
+        body = f"# sediment-auto/v1 {fp}\ncases: [{{source_session: one, title: 初稿}}]\n"
+        tmp.write_text(body, encoding="utf-8")
+        cmd = ("--save-draft", "one", fp, str(tmp))
+        self.cli(*cmd, "new", "new")
+        target = self.inbox / tmp.name
+        sha = self.cli()["items"][0]["resume_sha256"]
+        tmp.write_text(body.replace("one", "other"), encoding="utf-8")
+        self.cli(*cmd, sha, "new", code=2)
+        self.assertEqual(target.read_text(encoding="utf-8"), body)
+        tmp.write_text(body.replace("初稿", "修订"), encoding="utf-8")
+        self.cli(*cmd, sha, "new")
+        self.assertEqual(tmp.with_suffix(".original").read_text(encoding="utf-8"), body)
+        self.cli(*cmd, sha, "new", code=2)
+        sha = self.cli()["items"][0]["resume_sha256"]
+        put(assessment_path(self.inbox, key), {"assessment_id": "human"})
+        self.assertIn("评估", self.cli(*cmd, sha, "new", code=2)["message"])
+        self.assertEqual(target.read_text(encoding="utf-8"), body.replace("初稿", "修订"))
+
     def test_old_promotion_requires_evidence_after_it(self):
         old = {"sedimented": {"state": "knowledge"},
                "sediment_history": [{"at": "2026-10-01", "to": "knowledge"}]}
@@ -164,12 +188,14 @@ class PreflightTest(unittest.TestCase):
 
 
 class LocalWorkflowTest(unittest.TestCase):
+    proof = "{source: engineer-report, detail: 恢复链路后复测通过}"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="sed-auto-")
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         self.repo = init_repo(self.base / "repo", {
-            "knowledge/inference/vllm-ascend/interrupt/CASE-A.yaml": {"cid": "CASE-A"}})
+            "knowledge/inference/vllm-ascend/interrupt/CASE-A.yaml": {"cid": "CASE-A", "verification": self.proof}})
         make_index(self.repo)
         self.meta = write_json(self.base / "meta.json", snapshot_meta(self.repo))
         self.traces = self.repo / "traces"
@@ -194,7 +220,9 @@ class LocalWorkflowTest(unittest.TestCase):
             header = f"sediment-auto/v1 {item['fingerprint']}"
             if action in ("variant", "new_pattern"):
                 symptoms = ("测试症状",) if sid == "unchanged" else (f"新增信号 {sid}",)
-                path = write_draft(self.repo, key=key, cid="DRAFT-A", symptoms=symptoms)
+                proof = {"unverified": "{source: investigation, detail: 诊断已结单}",
+                         "private": "{source: engineer-report, detail: traces/private.yaml}"}.get(sid, self.proof)
+                path = write_draft(self.repo, key=key, cid="DRAFT-A", symptoms=symptoms, verification=proof)
                 raw = path.read_text(encoding="utf-8")
                 path.write_text(f"# {header}\n{raw}    source_session: {sid}\n", encoding="utf-8")
             else:
@@ -247,6 +275,7 @@ class LocalWorkflowTest(unittest.TestCase):
         self.assertEqual(sessions(self.cli()), {"invalid", "unchanged"})
         ready = self.cli("--ready")
         self.assertEqual(sessions(ready), {"new", "update"})
+        self.assertEqual(self.cli()["ready_count"], 2)
         self.assertEqual(ready, self.cli("--ready"))
         self.assertEqual(ready["prompt"], "")
         new = load_yaml(self.traces / "new.yaml")
@@ -268,6 +297,13 @@ class LocalWorkflowTest(unittest.TestCase):
         commit_all(self.repo)
         self.assertEqual(self.cli("--ready")["items"], [])
         self.assertEqual(sessions(self.cli()), {"new", "update", "gap", "invalid", "unchanged"})
+
+    def test_unverified_or_private_case_stays_local(self):
+        self.prepare({"unverified": "new_pattern", "private": "new_pattern"})
+        for sid in ("unverified", "private"):
+            self.assertEqual(self.record(sid)["group"], "deferred")
+        self.assertFalse(self.cli("--ready")["items"])
+        self.assertFalse(self.cli()["items"])
 
     def test_foreign_assessment_never_becomes_automatic(self):
         self.prepare({"hand": "new_pattern"}, manual=True)
