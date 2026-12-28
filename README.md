@@ -90,7 +90,7 @@ agent 按症状路由到 `training/mindspeed-llm/`，匹配并验证 case。命�
 
 推荐用官方的 [DeepSeek Harness Desktop](https://www.deepseek.com/harness/)：诊断、知识库与演进状态在同一界面，日常操作都在这里完成。
 
-安装器检测到 DSH Desktop 且能定位当前 profile 时会自动装好七个默认插件。profile 是 DSH 存放插件与设置的目录。七个默认插件是面板包、诊断状态条、诊断画布、实验台、自动收尾、vllm-kb 接入与 Async Trace。首次装完要完全退出并重开 DSH Desktop 才加载。装好后界面多了三处：
+安装器检测到 DSH Desktop 且能定位当前 profile 时会自动装好七个默认插件。profile 是 DSH 存放插件与设置的目录。七个默认插件是面板包、诊断状态条、诊断画布、实验台、自动沉淀、vllm-kb 接入与 Async Trace。首次装完要完全退出并重开 DSH Desktop 才加载。装好后界面多了三处：
 
 - 会话里的「诊断」tab：当前会话的轨迹、证据与沉淀状态。
 - 左侧栏「Ascend Sleuth」整页：知识库、指标、自演进。

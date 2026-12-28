@@ -631,7 +631,6 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
             "candidate_files": {
                 str(c.get("id")): c.get("file") for c in order.get("candidates") or []
             },
-            "candidate_bindings": binding.get("candidate_bindings") or [],
             "result_sha256": result_hashes,
             "reviewer_sha256": reviewer_hashes,
             "pool_size": order.get("pool_size"),

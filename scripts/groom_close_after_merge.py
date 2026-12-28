@@ -45,7 +45,6 @@ from groom_close_draft import (
 )
 from groom_recheck import parse_markers, validate_marker
 
-MARKER_SCHEMA = "groom-pr/v2"
 
 
 def _git_show(root: Path, commit: str, rel: str):
@@ -301,96 +300,6 @@ def _same_commit(root: Path, left: str, right: str) -> bool:
     if a and b:
         return a == b
     return str(left) == str(right)
-
-
-def _markers_from_sidecars(root: Path, inbox: Path, keys: list, merge: str = "") -> tuple:
-    """没有 PR body 时，用本地评估记录构造 marker。
-
-    A 方案：评估本身就在本地 sidecar 里，PR body 只是给评审看的副本；
-    收尾只需要 sidecar 的评估 ID、内容指纹与人决定。
-    """
-    markers = []
-    for key in keys:
-        try:
-            doc = load_assessment(inbox, key)
-        except Exception as exc:
-            return [], f"评估记录读不出：{key}：{exc}"
-        if not doc:
-            # 收尾已成功、评估文件已被首轮清理删除：用收尾日志续跑，
-            # 否则被引用而没有删掉的快照永远清不到。
-            record = _close_record(inbox, key)
-            if not record:
-                return [], f"没有本地评估记录，也没有收尾记录：{key}"
-            recorded_merge = str(record.get("merge") or "")
-            if not recorded_merge or (merge and not _same_commit(root, recorded_merge, merge)):
-                return [], (f"收尾日志的合入提交与本次不一致（记录 "
-                            f"{recorded_merge[:12] or '空'}，本次 {merge[:12] or '空'}）；"
-                            "不跨合入提交复用清理记录")
-            case_id = str(record.get("case_id") or key)
-            markers.append({
-                "schema": MARKER_SCHEMA,
-                "category": str(record.get("category") or ""),
-                "review_required": str(record.get("review_required") or "false"),
-                "candidate_case": str(record.get("candidate_case") or ""),
-                "draft": key,
-                "human_decision": record.get("decision"),
-                "approval_stale": False,
-                "assessed_commit": str(record.get("assessed_commit")
-                                        or record.get("merge") or ""),
-                "assessment_id": str(record.get("assessment_id") or ""),
-                "assessed_content_sha256": str(record.get("assessed_content_sha256") or ""),
-                "human_decision_assessment_id": str(record.get("assessment_id") or ""),
-                "human_decision_content_sha256": str(record.get("assessed_content_sha256") or ""),
-                "submitted_case_id": case_id,
-                "case_id": case_id,
-                "proposed_novelty": "new_pattern",
-            })
-            continue
-        human = doc.get("human_decision") or {}
-        binding = doc.get("content_binding") or {}
-        provenance = doc.get("provenance") or {}
-        decision = str(human.get("decision") or "")
-        candidate = str(human.get("candidate_case")
-                        or doc.get("candidate_case") or "")
-        # variant / duplicate 的落点是候选 case，不是草稿自己的 ID。
-        case_id = (candidate if decision in ("variant", "duplicate") and candidate
-                   else str(doc.get("draft_case_id") or key))
-        markers.append({
-            "schema": MARKER_SCHEMA,
-            "category": str(doc.get("category") or ""),
-            "review_required": "true" if doc.get("review_required") is True else "false",
-            "candidate_case": candidate,
-            "draft": key,
-            "human_decision": human.get("decision"),
-            "approval_stale": False,
-            "assessed_commit": str(provenance.get("compared_against_commit") or ""),
-            "assessment_id": str(doc.get("assessment_id") or ""),
-            "assessed_content_sha256": str(binding.get("sha256") or ""),
-            "human_decision_assessment_id": str(human.get("assessment_id") or ""),
-            "human_decision_content_sha256": str(human.get("content_sha256") or ""),
-            "submitted_case_id": case_id,
-            "case_id": case_id,
-            "proposed_novelty": "new_pattern",
-        })
-    return markers, None
-
-
-def _render_marker_body(markers: list) -> str:
-    """把本地评估构造的 marker 渲染成 cleanup 能重新解析的 body。"""
-    fields = ("schema", "draft", "case_id", "submitted_case_id", "category",
-              "assessed_commit", "assessment_id", "assessed_content_sha256",
-              "proposed_novelty", "candidate_case", "human_decision",
-              "human_decision_assessment_id", "human_decision_content_sha256",
-              "review_required")
-    blocks = []
-    for marker in markers:
-        lines = ["<!-- groom-assessment"]
-        for name in fields:
-            value = marker.get(name)
-            lines.append(f"{name}: {'' if value is None else value}")
-        lines.append("-->")
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
 
 
 def _done_evidence_draft(inbox: Path, key: str):

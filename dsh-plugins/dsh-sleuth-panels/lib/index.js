@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:28cad9a6b71d)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:ee5e1ed6a0ae)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:28cad9a6b71d) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:ee5e1ed6a0ae) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -166,7 +166,7 @@ return {
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
-    const PANEL_VERSION = '0.11.40'
+    const PANEL_VERSION = '0.11.41'
     const PANEL_VERSION_KNOWN = /^\d+\.\d+/.test(PANEL_VERSION)
 
     // fs 缺失时**只降级依赖它的功能**，不再让整个插件静默不注册。
@@ -1027,22 +1027,12 @@ return {
       }
     }
 
-    // 自动收尾：只读共享 inbox 的 PR 记录与 sweep-log，不起 Python。
+    // 查看旧 PR 和收尾结果时只读本地记录。
     async function readRawAutoCloseConfig(cwd) {
       try {
         const target = await fs.resolve('postmortems/inbox/.groom/autoclose-config.json', { cwd })
         const doc = JSON.parse(await fs.readText(target))
         return doc && typeof doc === 'object' ? doc : {}
-      } catch (e) {
-        return {}
-      }
-    }
-
-    async function readAutoCloseState(cwd) {
-      try {
-        const target = await fs.resolve('postmortems/inbox/.groom/autoclose-state.json', { cwd })
-        const st = JSON.parse(await fs.readText(target))
-        return st && typeof st === 'object' ? st : {}
       } catch (e) {
         return {}
       }
@@ -1059,21 +1049,14 @@ return {
 
     async function loadAutoCloseConfig(cwd) {
       const file = await readRawAutoCloseConfig(cwd)
-      const status = await readAutoCloseState(cwd)
-      const weekly = file.enabled === true && file.weekly?.id ? file.weekly : null
-      const positive = n => Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0
-      const minutes = doc => positive(doc.intervalMinutes) || positive(doc.intervalHours) * 60
-      return {
-        weekly, weeklySource: file.weeklySource || null, blocked: weekly && weeklyPermission(weekly),
-        enabled: typeof file.enabled === 'boolean'
-          ? file.enabled : status.enabled === true,
-        intervalMinutes: Math.max(1, Math.min(10080, minutes(file) || minutes(status) || 1440)),
-      }
+      const weekly = file.enabled === true && file.weekly?.id && file.weekly.target?.exportDir ? file.weekly : null
+      return { weekly, weeklySource: file.weeklySource || null, enabled: !!weekly,
+        blocked: weekly && weeklyPermission(weekly), legacy: !!file.enabled && !weekly }
     }
 
     async function weeklySources(repo, sessionId) {
       const result = await runTraceScript(sessionId,
-        [repo + '/scripts/sediment_publish.py', '--list-sources', '--json', '--repo', repo], false, readPolicy(sessionId, true))
+        [repo + '/scripts/sediment_auto.py', '--list-sources', '--json', '--repo', repo], false, readPolicy(sessionId, true))
       return result.ok && Array.isArray(result.remotes)
         ? { ok: true, root: repo, remotes: result.remotes }
         : { ok: false, root: repo, message: result.message || '无法读取本机远端，请检查仓库版本' }
@@ -1090,8 +1073,8 @@ return {
         return { ok: false, message: '请在可写会话中开启自动沉淀。' }
       }
       const result = await runTraceScript(sessionId,
-        [root + '/scripts/sediment_publish.py', '--target', '--json', '--repo', root], false, policy)
-      if (!result.ok || !result.target) return { ok: false, message: result.message || '无法读取提交目标' }
+        [root + '/scripts/sediment_auto.py', '--target', '--json', '--repo', root], false, policy)
+      if (!result.ok || !result.target?.exportDir) return { ok: false, message: result.message || '无法读取整理来源或 ZIP 目录' }
       return { ok: true, scope: { target: result.target, provider: model.provider, model: model.model,
         sessionId, sandboxMode: policy.mode } }
     }
@@ -1106,7 +1089,7 @@ return {
       const root = caps.writeRoot
       const raw = await readRawAutoCloseConfig(root)
       if (args.weeklySource !== undefined) {
-        if (raw.enabled && raw.weekly || args.weekly !== undefined || args.enabled !== undefined) {
+        if (raw.enabled && raw.weekly?.target?.exportDir || args.weekly !== undefined) {
           return { ok: false, error: '请先关闭自动沉淀，更换远端后重新确认授权' }
         }
         if (args.sourceRoot !== repo) return { ok: false, error: '当前仓库已变化，请刷新后重选' }
@@ -1122,26 +1105,20 @@ return {
           raw.weeklySource = { remote, base }
         }
       }
-      if (args.resolveHead) {
-        if (!raw.enabled || !/^\d+$/.test(raw.weekly?.id) || !/^[0-9a-f]{40}$/.test(args.resolveHead)) {
-          return { ok: false, error: '授权或提交已变化，请刷新' }
-        }
-        const result = await runTraceScript(sessionId, [repo + '/scripts/sediment_publish.py', '--repo', repo,
-          '--json', '--grant', raw.weekly.id, '--resolve-attempt', args.resolveHead], true)
-        if (!result.ok) return { ok: false, error: result.message || '未能核对原 PR，已保留记录' }
-        return { ok: true, ...(await loadAutoCloseConfig(root)), message: result.summary }
+      if (args.resolveHead || args.enabled !== undefined || args.confirmFirstRun) {
+        return { ok: false, error: '旧自动发布和收尾设置已停用，请刷新面板后手动核对。' }
       }
       if (args.weekly === true) {
         const shown = await weeklyTarget(repo, sessionId)
         if (!shown.ok || JSON.stringify(args.scope) !== JSON.stringify(shown.scope)) {
-          return { ok: false, error: shown.message || '提交目标、账号、模型或执行权限已变化，请刷新后重新开启' }
+          return { ok: false, error: shown.message || '整理来源、ZIP 目录、模型或执行权限已变化，请刷新后重新开启' }
         }
         const error = weeklyPermission(shown.scope)
         if (error) return { ok: false, error }
         raw.weekly = { ...shown.scope, id: String(Date.now()) }
         raw.enabled = true
       }
-      if (args.weekly === false || typeof args.enabled === 'boolean') {
+      if (args.weekly === false) {
         delete raw.weekly
         raw.enabled = false
       }
@@ -1151,15 +1128,8 @@ return {
         delete raw.confirmFirstRun
         raw.requestId = String(Date.now())
       }
-      // 只改传入的字段：文件里没有的开关保持缺失，插件继续用 profile 配置。
-      if (typeof args.enabled === 'boolean') raw.enabled = args.enabled
       if (args.resume === true) raw.resume = true
       if (args.runNow === true) raw.runNow = true
-      if (args.confirmFirstRun === true) raw.confirmFirstRun = true
-      const rawMinutes = Number(args.intervalMinutes)
-      if (Number.isFinite(rawMinutes)) {
-        raw.intervalMinutes = Math.max(1, Math.min(10080, Math.round(rawMinutes)))
-      }
       const dirTarget = await fs.resolve('postmortems/inbox/.groom', { cwd: root })
       try {
         await fs.listDir(dirTarget)
@@ -3542,6 +3512,18 @@ return {
       const caps = await writeCaps(sessionId)
       // 脚本和 Git 远端来自当前工作树，只有共享配置落到主检出。
       const repo = (await resolveRepoCwd(sessionId) || caps.writeRoot || '').replace(/\\/g, '/')
+      if (args?.action === 'preview' || args?.action === 'apply') {
+        if (!caps.canWrite) return { ok: false, error: '请在可写会话中手动核对旧 PR' }
+        const cmd = [repo + '/scripts/groom_sweep.py', '--repo', repo, '--fetch', '--json']
+        if (args.action === 'apply') {
+          const ids = args.submissions
+          if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id))) {
+            return { ok: false, error: '请先预览并核对旧 PR 的提交记录' }
+          }
+          cmd.push('--apply', ...ids.flatMap(id => ['--submission-id', id]))
+        }
+        return runTraceScript(sessionId, cmd, true)
+      }
       if (args && args.action === 'sources') return weeklySources(repo, sessionId)
       if (args && args.action === 'target') return weeklyTarget(repo, sessionId)
       if (args && args.action === 'save') {

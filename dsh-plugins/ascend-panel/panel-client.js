@@ -5233,13 +5233,14 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     }
 
 
-    // 自动沉淀与旧版自动收尾共用一个调度器，授权范围分开。
+    // 定时任务只整理到本地。旧 PR 由用户手动核对。
     function AutoCloseView(props) {
       const sessionId = props && props.sessionId
       const [state, setState] = React.useState({ loading: true, data: null })
       const [config, setConfig] = React.useState(null)
       const [target, setTarget] = React.useState(null)
       const [sources, setSources] = React.useState(null)
+      const [preview, setPreview] = React.useState(null)
       const [selection, setSelection] = React.useState(null)
       const [configError, setConfigError] = React.useState('')
       const [configNote, setConfigNote] = React.useState('')
@@ -5274,7 +5275,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
                 queried = true
                 host.call('ascend-autoclose-config', { action: 'target', sessionId: sessionId || null })
                   .then(value => { if (alive) setTarget(value || {}) })
-                  .catch(() => { if (alive) setTarget({ message: '无法获取提交目标' }) })
+                  .catch(() => { if (alive) setTarget({ message: '无法获取整理来源' }) })
               }
               setRefreshing(false)
               schedule()
@@ -5316,10 +5317,9 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const changed = !weekly && (pick.remote !== (cfg.weeklySource?.remote || '') || pick.base !== (cfg.weeklySource?.base || ''))
       const scope = cfg.weekly || (!changed && target?.scope)
       const dest = scope && scope.target
-      const localOnly = dest?.localOnly === true
-      const enableLabel = !dest ? '开启自动沉淀' : localOnly ? '开启本地整理' : '开启并授权提 PR'
+      const enableLabel = '开启本地整理'
       const field = { ...btnGhost, background: T.bg, color: T.text, font: 'inherit', maxWidth: '100%', minWidth: 0 }
-      const latest = plugin && plugin.weekly
+      const latest = weekly && plugin?.weekly?.id === cfg.weekly.id ? plugin.weekly : null
       const counts = data.counts && typeof data.counts === 'object' ? data.counts : {}
       const mergedCount = Number.isFinite(Number(counts.merged)) ? Number(counts.merged) : merged.length
       const pendingCount = Number.isFinite(Number(counts.pending)) ? Number(counts.pending) : pending.length
@@ -5330,10 +5330,6 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const cleanupItems = closed.filter(item => item.cleanupComplete === false)
       const lastCleanup = data.lastCleanup && typeof data.lastCleanup === 'object'
         ? data.lastCleanup : null
-      const firstRunPending = !!(plugin && plugin.firstRunPending
-        && plugin.firstRunConfirmed !== true)
-      const preview = plugin && plugin.preview && typeof plugin.preview === 'object'
-        ? plugin.preview : null
       const resultRows = entry => {
         if (!entry || typeof entry !== 'object') return []
         if (Array.isArray(entry.draft_results)) return entry.draft_results.filter(Boolean)
@@ -5388,11 +5384,6 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const SOURCE_LABELS = { plugin: '插件', manual: '手动', session: '会话', plugin_self: '插件', config: '配置', cwd: '进程' }
       const sourceLabel = value => SOURCE_LABELS[String(value || '')] || String(value || '未知')
       const pluginInterval = plugin ? intervalText(plugin.intervalMinutes) : ''
-      const intervalOptions = [[1, '1 分钟'], [720, '12 小时'], [1440, '24 小时'], [4320, '72 小时']]
-      const currentMinutes = Number(cfg.intervalMinutes)
-      const intervalMenu = intervalOptions.some(([value]) => value === currentMinutes)
-        ? intervalOptions
-        : [[currentMinutes, intervalText(currentMinutes) + '（当前）'], ...intervalOptions]
       // 待本地处理项的状态文案：失败原因由 host 从 sweep-log 或插件 lastFailure 带过来。
       const FAILURE_LABELS = {
         closed: '已收尾',
@@ -5463,7 +5454,25 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const runNowPlugin = () => saveConfig({ runNow: true }, plugin?.paused
         ? '已请求立即运行，暂停期间只跑这一轮。恢复调度请用「恢复调度」'
         : '已请求立即运行，最多 30 秒生效')
-      const confirmFirstRun = () => saveConfig({ confirmFirstRun: true }, '已确认，最多 30 秒开始执行')
+      const manualClose = async action => {
+        if (saving) return
+        setSaving(true)
+        setPreview(null)
+        setConfigError('')
+        setConfigNote('')
+        try {
+          const submissions = preview?.ready.map(item => item.submission_id)
+          const r = await host.call('ascend-autoclose-config', { sessionId: sessionId || null, action, submissions })
+          if (action === 'preview' && r?.results) {
+            const ready = resultRows(r).filter(item => item.status === 'ready' && /^[a-f0-9]{64}$/.test(item.submission_id))
+            setPreview({ ...r, ready, total: ready.length })
+          }
+          if (!r?.ok) setConfigError(r?.message || r?.error?.message || r?.error || '有旧 PR 未完成核对，请查看运行记录')
+          else if (action === 'apply') setConfigNote('本次收尾结果　' + summaryText(resultSummary(r)))
+          setRefreshToken(token => token + 1)
+        } catch { setConfigError('手动核对失败，请检查运行记录') }
+        finally { setSaving(false) }
+      }
       const hint = { color: T.text2, fontSize: 'var(--t-tiny)', lineHeight: 1.6 }
       const card = { marginTop: 14, padding: '16px 18px', border: '1px solid ' + T.border,
                      borderRadius: 'var(--r-md)', background: T.bg, boxShadow: 'var(--elev-1)' }
@@ -5500,21 +5509,20 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' } },
           React.createElement('span', { style: { fontSize: 'var(--t-2xl)', fontWeight: 700 } }, '自动沉淀'),
           React.createElement('span', { style: { color: T.text2, fontSize: 'var(--t-sm)' } },
-            '定时检查合入，确认后才出队草稿'),
+            '每周整理已闭环诊断，生成本地 ZIP'),
           React.createElement('button', { type: 'button', onClick: () => { setTarget(null); setRefreshToken(token => token + 1) },
             disabled: refreshing, style: { ...btnGhost, marginLeft: 'auto',
               border: '2px solid var(--acc-blue)', color: 'var(--acc-blue)',
               fontWeight: 600, background: T.bg2 } },
           refreshing ? '刷新中…' : '刷新'),
-          React.createElement('button', { type: 'button', onClick: runNowPlugin, disabled: saving,
+          React.createElement('button', { type: 'button', onClick: runNowPlugin, disabled: saving || !weekly,
             style: { ...btnGhost, border: '1px solid var(--acc-blue)',
-              color: 'var(--acc-blue)', fontWeight: 600 } }, weekly ? '仅运行一次收尾' : '立即运行一次')),
+              color: 'var(--acc-blue)', fontWeight: 600 } }, '立即运行一次')),
         React.createElement('div', { style: { marginTop: 12, padding: '12px 14px', border: '1px solid ' + T.border,
           borderRadius: 'var(--r-sm)', background: T.bg2, fontSize: 'var(--t-sm)', lineHeight: 1.6, color: T.text2 } },
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
             React.createElement('span', { style: { fontSize: 'var(--t-lg)', fontWeight: 700, color: T.text } },
-              weekly ? (localOnly ? '每周一次 · 仅本地整理' : '每周一次 · 已授权提 PR')
-                : cfg.enabled ? '仅自动收尾 · 未授权提 PR' : '每周一次 · 已关闭'),
+              weekly ? '每周一次 · 仅生成本地 ZIP' : '每周一次 · 已关闭'),
             React.createElement('button', {
               type: 'button', role: 'switch', 'aria-checked': weekly, 'aria-label': '自动沉淀',
               disabled: saving || (!weekly && !dest),
@@ -5549,106 +5557,71 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
                 '已保存整理远端。请核对后开启自动沉淀。') }, '保存远端'))
             : React.createElement('div', null, !sources ? '正在扫描本机远端…' : sources.message
               || '当前仓库没有远端。请在本机配置 Git 远端后刷新。')),
-          changed ? React.createElement('div', null, '仅影响自动沉淀。保存后会重新核对目标和账号。')
+          changed ? React.createElement('div', null, '仅影响自动沉淀。保存后会重新核对来源和 ZIP 目录。')
             : dest ? React.createElement('div', { style: { marginTop: 8, overflowWrap: 'anywhere' } },
             '知识库　' + dest.remote + ' / ' + dest.base + '　' + dest.repo,
-            !localOnly && React.createElement('div', null, '账号　' + dest.login + '　专用分支　kb/' + dest.login + '/sediment-*'),
+            React.createElement('div', null, 'ZIP 目录　' + dest.exportDir),
             React.createElement('div', null, '模型服务　' + scope.provider + ' / ' + scope.model),
             React.createElement('div', null, scope.sandboxMode === 'danger-full-access'
               ? '执行权限　完全权限。后台脚本不受工作区沙箱限制。' : '执行权限　工作区写'))
             : React.createElement('div', null, target ? target.message || '请检查插件版本和知识库设置' : '正在读取知识库设置…'),
           dest && React.createElement('div', { style: { marginTop: 8 } },
             '开启后，DSH 会把本机已闭环的诊断材料（含历史记录）交给上面的模型整理。'
-            + (localOnly ? '当前远端或账号无法自动提 PR。草稿保存在本机，请审核后手动提交。'
-              : '允许自动推送案例并新建 PR。自动提 PR 会检查验证来源字段，手动整理不受此限制。根因和来源真实性均需人工审核。仅复盘留在本地，不会自动合入或修改已有 PR。')),
-          React.createElement('div', null,
-            'DSH 关闭期间不运行，重启后补跑。合入并核对通过后归档草稿，清理评估与快照。'
-            + '关闭开关会停止后续自动任务。'),
+            + '仅打包审核条件齐全的案例。复盘和待补证草稿留在本机。不会推送、提 PR 或自动删除草稿。'),
+          React.createElement('div', null, 'DSH 关闭期间不运行，重启后补跑。关闭开关会停止后续任务。'),
+          cfg.legacy ? React.createElement('div', null, '旧授权已停用，请核对模型和 ZIP 目录后重新开启。') : null,
           cfg.blocked ? React.createElement('div', { style: { color: T.error } }, cfg.blocked)
             : latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
-            '上次执行　' + new Date(latest.at).toLocaleString() + '　' + latest.summary,
-            latest.url ? '　' + latest.url : '') : null,
-          weekly && !cfg.blocked && (latest?.ok === false || data.attempt || plugin?.paused) ? React.createElement('button',
+            '上次执行　' + new Date(latest.at).toLocaleString() + '　' + latest.summary) : null,
+          weekly && !cfg.blocked && latest?.ok === false && !plugin?.paused ? React.createElement('button',
             { type: 'button', disabled: saving, style: btnGhost, onClick: resumePlugin }, '重试本周整理') : null,
-          weekly && !localOnly && data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
-            data.attempt.repo + ' · ' + data.attempt.login + ' · ' + data.attempt.head.slice(0, 12)
-            + ' 尚未完成登记。请先重试。仍失败时可只补录原 PR 链接，未查到 PR 就结束这次尝试。分支和草稿都会保留。',
-            React.createElement('button', { type: 'button', disabled: saving, style: btnGhost,
-              onClick: () => saveConfig({ resolveHead: data.attempt.head }) }, '核对原 PR 并结束本次尝试')) : null,
+          data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
+            '旧发布记录待核对。请按 ' + data.attempt.repo + ' 的提交 ' + data.attempt.head
+            + ' 查找已有 PR，核对后手动登记。相关草稿暂不打包。') : null,
           configNote ? React.createElement('div', null, configNote) : null,
           configError ? React.createElement('div', { style: { color: T.error } }, configError) : null),
         React.createElement('details', { style: { marginTop: 8, fontSize: 'var(--t-sm)', color: T.text2 } },
           React.createElement('summary', { style: { cursor: 'pointer' } }, '技术说明'),
           React.createElement('div', { style: { marginTop: 4, lineHeight: 1.6 } },
-            '内部流程：groom_sweep 检查 PR 记录（.groom/pr-state.json）；收尾后草稿进入 postmortems/inbox/.done；',
-            'cleanup 删除评估与快照，运行记录写 .groom/sweep-log.jsonl 与 cleanup-log.jsonl。')),
+            'ZIP 只含 case.yaml 和 manifest.json。草稿、评估和历史 PR 记录仍保存在本地。')),
+        React.createElement('button', { type: 'button', disabled: saving, style: btnGhost,
+          onClick: () => manualClose('preview') }, '手动核对旧 PR 并预览收尾'),
         note ? React.createElement('div', { style: { marginTop: 10, padding: '10px 12px',
           border: '1px solid ' + T.error, borderRadius: 'var(--r-sm)', color: T.error, fontSize: 'var(--t-sm)' } },
           note + '（点右上角「刷新」重试）') : null,
-        !weekly && firstRunPending ? React.createElement('div', { style: { ...card, marginTop: 12,
+        preview ? React.createElement('div', { style: { ...card, marginTop: 12,
           borderColor: 'var(--acc-blue)' } },
-          React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '首次运行尚未执行'),
+          React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '手动收尾预览'),
           React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
-            '插件已经做过预览：将处理 ' + formatCount(preview && preview.total) + ' 项。',
+            '可手动收尾 ' + formatCount(preview && preview.total) + ' 项。',
             '确认后才会把草稿移入已收尾区、删除评估与快照；不确认就只保留预览。'),
           preview && Array.isArray(preview.ready) && preview.ready.length
             ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2 } },
-                '将处理：' + preview.ready.slice(0, 5).map(item => item.draft).filter(Boolean).join('、')
-                + (preview.ready.length > 5 ? ' 等' : ''))
+                '将处理：' + preview.ready.map(item => item.draft).join('、'))
             : React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2 } },
-                '这次预览没有待处理项，确认后只启用自动收尾。'),
+                '这次预览没有待处理项。'),
           preview ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
             '预览统计：' + summaryText(previewSummary)) : null,
+          previewSummary.ready > preview.total ? React.createElement('div', { style: hint },
+            '部分旧记录缺少提交编号，请按旧 PR 原文手动核对。') : null,
           previewPending.length ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
             '暂不能执行：' + previewPending.slice(0, 5).map(item =>
               String(item.draft || '（未知草稿）') + '（' + statusLabel(item.status)
               + (item.reason ? '：' + String(item.reason).slice(0, 120) : '') + '）').join('；')
             + (previewPending.length > 5 ? '；其余 ' + (previewPending.length - 5) + ' 项' : '')) : null,
           React.createElement('div', { style: { marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-            React.createElement('button', { type: 'button', disabled: saving, onClick: confirmFirstRun,
+            React.createElement('button', { type: 'button', disabled: saving || !preview.ok || !preview.total, onClick: () => manualClose('apply'),
               style: { ...btnGhost, border: '1px solid var(--acc-blue)', color: 'var(--acc-blue)', fontWeight: 600 } },
             '确认并执行'),
             React.createElement('span', { style: { fontSize: 'var(--t-sm)', color: T.text2 } },
-              '确认后最多 30 秒开始；不会先删除再给你看。'))) : null,
-        !weekly ? React.createElement('details', { style: card },
-          React.createElement('summary', { style: { cursor: 'pointer', fontWeight: 600 } },
-            '仅自动收尾 · ' + (cfg.enabled ? '已开启，不会自动发布' : '已关闭')),
-          React.createElement('div', { style: { marginTop: 2, fontSize: 'var(--t-sm)', color: T.text2 } },
-            '自动收尾与收尾间隔改的是插件配置；1 分钟用于测试，其余按小时。关闭只停下一轮，不撤销已完成的删除。'),
-          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 14, flexWrap: 'wrap' } },
-            React.createElement('span', { style: { color: T.text2 } }, '自动收尾'),
-            React.createElement('button', {
-              type: 'button',
-              'aria-label': '仅自动收尾',
-              'aria-pressed': cfg.enabled,
-              disabled: saving,
-              onClick: () => saveConfig({ enabled: !cfg.enabled }),
-              style: { position: 'relative', width: 44, height: 24, borderRadius: 999,
-                       border: 0, padding: 0, cursor: saving ? 'default' : 'pointer',
-                       background: cfg.enabled
-                         ? 'var(--acc-blue)' : 'var(--dsw-alias-bg-layer-2)',
-                       transition: 'background .16s ease', opacity: saving ? 0.6 : 1 },
-            }, React.createElement('span', { style: {
-              position: 'absolute', top: 3, left: cfg.enabled ? 23 : 3,
-              width: 18, height: 18, borderRadius: '50%', background: '#fff',
-              boxShadow: '0 1px 2px rgba(0,0,0,.25)', transition: 'left .16s ease',
-            } })),
-            React.createElement('span', { style: { color: T.text2 } }, cfg.enabled ? '开' : '关'),
-            React.createElement('span', { style: { color: T.text2 } }, '收尾间隔'),
-            React.createElement('select', {
-              value: String(currentMinutes),
-              disabled: saving,
-              onChange: event => saveConfig({ intervalMinutes: Number(event.target.value) }),
-              style: { ...btnGhost, padding: '4px 8px' },
-            }, intervalMenu.map(([value, label]) => React.createElement('option', { key: value, value }, label))),
-            saving ? React.createElement('span', { style: { color: T.text2 } }, '保存中…') : null)) : null,
+              '只处理本次预览列出的提交，执行时会再次核对合入状态。'))) : null,
         React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))',
           gap: 12, marginTop: 14 } },
           React.createElement('div', { style: statCard },
             React.createElement('div', { style: accentLabel }, '待本地处理'),
             React.createElement('div', { style: accentValue, title: exactCount(pendingCount) }, formatCount(pendingCount)),
             React.createElement('div', { style: { ...statLabel, marginTop: 4 } },
-              '有本地草稿、未出队；下一次自动检查会尝试收尾')),
+              '有本地草稿、未出队；请手动核对后收尾')),
           React.createElement('div', { style: statCard },
             React.createElement('div', { style: statLabel }, '累计合入'),
             React.createElement('div', { style: statValue, title: exactCount(mergedCount) }, formatCount(mergedCount)),
@@ -5662,18 +5635,18 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
               + (cleanupPending ? ' · 清理未完成 ' + formatCount(cleanupPending) : '')))),
         React.createElement('div', { style: { marginTop: 8, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
           '待本地处理 = 有本地草稿且未出队；累计合入 = PR 记录已合入；累计出队 = 本地已收尾区；',
-          '无本地草稿不计入待处理，也不会自动收尾。'),
+          '没有本地草稿的记录不计入待处理。'),
         React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
           '数据来源：PR 记录 + 本地收件箱 + 自动检查/清理日志。待本地处理是其中「有本地草稿」的子集；',
           'Copilot 的「已合入 · 待收尾」来自同一份 PR 记录，出队以本地已收尾区为准。'),
         noDraftCount ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
           '无本地草稿 ' + formatCount(noDraftCount) + '：'
           + noDraft.slice(0, 5).map(item => item.draft).filter(Boolean).join('、')
-          + (noDraftCount > 5 ? ' 等' : '') + '（这些不会自动收尾）') : null,
+          + (noDraftCount > 5 ? ' 等' : '') + '（这些需人工核对）') : null,
         cleanupPending ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.warn || '#b45309' } },
           '清理未完成 ' + formatCount(cleanupPending) + '：'
           + cleanupItems.slice(0, 5).map(item => item.draft).filter(Boolean).join('、')
-          + (cleanupItems.length > 5 ? ' 等' : '') + '（评估/快照没删干净，下一次自动检查会补清）') : null,
+          + (cleanupItems.length > 5 ? ' 等' : '') + '（评估/快照没删干净，请手动核对清理记录）') : null,
         lastCleanup ? React.createElement('details', { style: { ...card, marginTop: 10, padding: '12px 16px' } },
           React.createElement('summary', { style: { cursor: 'pointer', fontSize: 'var(--t-sm)', color: T.text2 } },
             '最近一次清理（删除清单）'),
@@ -5693,7 +5666,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '待本地处理'),
           pendingCount === 0
             ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
-                '没有待本地处理的已合入 PR。自动任务会重试；手动收尾入口在 Copilot 的「已合入 · 待收尾」。')
+                '没有待本地处理的已合入 PR。手动收尾入口在 Copilot 的「已合入 · 待收尾」。')
             : React.createElement('div', null,
                 pending.map(item => React.createElement('div', { key: item.draft, style: rowStyle },
                   React.createElement('div', { style: { fontWeight: 600 } }, item.draft),
@@ -5705,7 +5678,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
                     React.createElement('button', { type: 'button', style: { ...btnGhost, fontSize: 'var(--t-tiny)' },
                       onClick: () => copyText(closeCommand(item), item.draft) }, '复制收尾指令'),
                     React.createElement('button', { type: 'button', disabled: saving,
-                      style: { ...btnGhost, fontSize: 'var(--t-tiny)' }, onClick: runNowPlugin }, '重试'),
+                      style: { ...btnGhost, fontSize: 'var(--t-tiny)' }, onClick: () => manualClose('preview') }, '重新核对'),
                     copied === item.draft ? React.createElement('span', { style: { fontSize: 'var(--t-tiny)', color: T.text2 } }, '已复制') : null))),
                 pendingCount > pending.length
                   ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
@@ -5723,12 +5696,12 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
                 '当前检出：' + (plugin.repo || '未解析') + '（' + sourceLabel(plugin.repoSource) + '）'
                 + ' · 解释器：' + (plugin.python || '未探测'))
             : React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.warn || '#b45309', lineHeight: 1.6 } },
-                '还没有插件状态（autoclose-state.json 不存在）：自动收尾可能未安装或未加载；下面的数字来自已有记录；首次运行会先预览，确认后才删除。'),
+                '尚未读取到插件状态，请确认本地整理插件已加载。'),
           plugin ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
-            '插件：' + (plugin.enabled ? '开' : '关')
+            '插件：' + (weekly && plugin.enabled ? '开' : '关')
             + (plugin.paused ? ' · 已暂停' : '')
             + (pluginInterval ? ' · 间隔 ' + pluginInterval : '')
-            + ' · 下次运行：' + (plugin.nextRun ? formatTime(plugin.nextRun) : '—')) : null,
+            + ' · 下次运行：' + (weekly && plugin.nextRun ? formatTime(plugin.nextRun) : '—')) : null,
           plugin && plugin.lastSummary ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)',
             color: plugin.lastOk === false ? T.error : T.text2, lineHeight: 1.6 } },
             '最近一次结果：' + plugin.lastSummary) : null,
@@ -5737,7 +5710,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             '本轮统计：' + summaryText(lastSummary)) : null,
           data.failures ? React.createElement('div', { style: { marginTop: 8, fontSize: 'var(--t-sm)', color: T.warn || '#b45309' } },
             '连续失败 ' + data.failures + '/3 次' + (plugin && plugin.paused ? '，自动任务已暂停' : '')) : null,
-          plugin && plugin.paused ? React.createElement('div', { style: { marginTop: 8 } },
+          weekly && plugin && plugin.paused ? React.createElement('div', { style: { marginTop: 8 } },
             React.createElement('button', { type: 'button', disabled: saving, onClick: resumePlugin,
               style: { ...btnGhost, borderColor: 'var(--acc-blue)' } }, '恢复调度'),
             React.createElement('span', { style: { marginLeft: 8, fontSize: 'var(--t-sm)', color: T.text2 } },
@@ -5760,7 +5733,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 动态热加载路径没有整页容器（SLEUTH_VIEWS 不存在），退回原来的 conversation.view tab。
     if (typeof SLEUTH_VIEWS !== 'undefined' && SLEUTH_VIEWS !== null) {
       SLEUTH_VIEWS.metrics = (props) => React.createElement(MetricsView, props)
-      // 整页的第四个 tab：自动收尾（指标 / 自演进 / 知识库之后）。
+      // 整页的第四个 tab：自动沉淀（指标 / 自演进 / 知识库之后）。
       SLEUTH_VIEWS.autoclose = (props) => React.createElement(AutoCloseView, props)
     } else {
       slots.inject('conversation.view', () => slots.register(
@@ -5769,7 +5742,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       ))
     }
 
-    // 自动收尾是整页「Ascend Sleuth」的子页，不挂在会话的 conversation.view 上。
+    // 自动沉淀是整页「Ascend Sleuth」的子页，不挂在会话的 conversation.view 上。
 
     // 侧栏两个座位：行首小点（只在空闲已读的行出现）与悬停卡一行。都只读。
     slots.inject('sidebar.session.row.leading', () => slots.register(

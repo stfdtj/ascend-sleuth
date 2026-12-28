@@ -1,19 +1,4 @@
-// dsh-sleuth-autoclose —— profile 级常驻插件：定时跑 groom_sweep。
-//
-// 边界：
-//   - 原授权只调 groom_sweep。另有面板明确授权时，才按周整理并调用受限发布脚本。
-//   - 不注册 tab、不 import Copilot、不改任何其他面板；面板读的是 sweep-log 与状态文件。
-//   - DSH 关闭时不跑；手动收尾（Copilot 指令、groom 开场）不受本插件影响。
-//   - 连续失败 MAX_FAILURES 次自动暂停，恢复需 `resume` 或显式 `resume: true`（避免每天刷同一错误）。
-//   - 上次运行时间与暂停状态写 `.groom/autoclose-state.json`，启动时据此补跑，避免
-//     「每天关掉 DSH、每次重启再等 24 小时」导致永远不跑。
-//
-// 安装即用：
-//   - `repo` 不填时按「当前会话的检出 → 插件自身所在检出 → 进程 cwd」顺序自动发现；
-//   - `python` 不填时依次探测 python3 / python / py -3；
-//   - 面板「自动沉淀」默认关闭。旧版仅收尾按原间隔运行，周任务只在到期时补跑。
-//   - 卸载由 ctx.effect 的清理函数停掉两个定时器；进程不退出也不影响宿主。
-
+// 保留插件名和共享配置位置。只有明确授权的本地 ZIP 任务能启动定时器。
 import { execFile } from 'node:child_process'
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -23,19 +8,8 @@ import { untilStopped, weeklyAccess, weeklyRun } from './weekly.js'
 
 const MAX_FAILURES = 3
 const STATE_FILE = 'autoclose-state.json'
-const DEFAULT_MINUTES = 1440
+const intervalMinutes = 7 * 24 * 60
 const execFileAsync = promisify(execFile)
-
-function clampMinutes(value) {
-  const minutes = Number(value)
-  if (!Number.isFinite(minutes) || minutes <= 0) return null
-  return Math.max(1, Math.min(10080, Math.round(minutes)))
-}
-
-// 状态文件里的小时数是给人看的，必须能还原成分钟：1 分钟不能写成 0。
-function hoursOf(minutes) {
-  return Math.round((minutes / 60) * 10000) / 10000
-}
 
 async function usableFile(path) {
   try {
@@ -91,7 +65,7 @@ async function gitCommonRoot(dir) {
 
 async function looksLikeSleuthRoot(dir) {
   if (!dir) return false
-  return usableFile(join(dir, 'scripts', 'groom_sweep.py'))
+  return usableFile(join(dir, 'scripts', 'sediment_auto.py'))
 }
 
 export const name = 'dsh-sleuth-autoclose'
@@ -111,13 +85,7 @@ export function apply(ctx, config = {}) {
   let weekly = null
   let controller = null
   const timeoutMs = Math.max(60_000, Number(config.timeoutMs) || 600_000)
-  let enabled = config.enabled !== false
-  const configuredMinutes = clampMinutes(config.intervalMinutes)
-  const configuredHours = Number(config.intervalHours)
-  let intervalMinutes = configuredMinutes
-    || (Number.isFinite(configuredHours) && configuredHours > 0
-      ? Math.max(1, Math.min(10080, Math.round(configuredHours * 60)))
-      : DEFAULT_MINUTES)
+  let enabled = false
 
   const state = {
     enabled,
@@ -125,20 +93,15 @@ export function apply(ctx, config = {}) {
     repoSource,
     python: '',
     intervalMinutes,
-    intervalHours: hoursOf(intervalMinutes),
+    intervalHours: 168,
     lastRun: '',
     lastOk: null,
     lastSummary: '',
     lastFailure: null,
-    lastResults: [],
-    lastResultSummary: { completed: 0, ready: 0, pending: 0, failed: 0 },
     failures: 0,
     paused: false,
     nextRun: '',
     needsRun: false,
-    firstRunConfirmed: false,
-    firstRunPending: false,
-    preview: null,
     weekly: null,
   }
 
@@ -230,7 +193,7 @@ export function apply(ctx, config = {}) {
       return policy?.mode === mode && ['workspace-write', 'danger-full-access'].includes(mode)
         ? policy : { mode: 'read-only' }
     }
-    // 旧的仅收尾配置沿用发现检出的会话。
+    // 授权前只用会话权限探测解释器与共享目录。
     const found = repoSession && policyFor(repoSession)
     if (found) return found
     for (const session of sessionsList()) {
@@ -333,74 +296,30 @@ export function apply(ctx, config = {}) {
   async function loadConfig() {
     if (!configPath) return false
     const old = weekly
-    try {
-      const doc = JSON.parse(await readFile(configPath, 'utf8'))
-      if (!doc || typeof doc !== 'object') throw new Error('配置不可读')
-      weekly = null
-      if (doc.enabled === true && doc.weekly?.id && doc.weekly.target && doc.weekly.provider && doc.weekly.model) {
-        weekly = doc.weekly
-        if (state.weekly?.id !== weekly.id && old?.id !== weekly.id) {
-          state.paused = false
-          state.failures = 0
-        }
-      }
-      // 只覆盖文件里明确写出的字段：面板只改间隔时，不能把开关一并改成默认开。
-      const nextEnabled = typeof doc.enabled === 'boolean' ? doc.enabled : enabled
-      const fileMinutes = clampMinutes(doc.intervalMinutes)
-      const fileHours = Number(doc.intervalHours)
-      const nextMinutes = weekly ? 10080 : fileMinutes
-        || (Number.isFinite(fileHours) && fileHours > 0
-          ? Math.max(1, Math.min(10080, Math.round(fileHours * 60)))
-          : intervalMinutes)
-      const changed = nextEnabled !== enabled || nextMinutes !== intervalMinutes || weekly?.id !== old?.id
-      enabled = nextEnabled
-      intervalMinutes = nextMinutes
-      state.enabled = enabled
-      state.intervalMinutes = intervalMinutes
-      state.intervalHours = hoursOf(intervalMinutes)
-      // 周任务按请求编号去重，定时器不能回写旧授权。
-      const request = !weekly || (doc.requestId && doc.requestId !== state.requestId)
-      const keys = weekly ? ['resume', 'runNow'] : ['resume', 'runNow', 'confirmFirstRun']
-      const consumed = request ? keys.filter(key => doc[key] === true) : []
-      if (weekly && request) state.requestId = doc.requestId
-      if (consumed.includes('resume')) {
+    let doc
+    try { doc = JSON.parse(await readFile(configPath, 'utf8')) } catch {}
+    const grant = doc?.weekly
+    weekly = doc?.enabled === true && grant?.id && grant.target?.exportDir && grant.provider && grant.model
+      ? grant : null
+    enabled = state.enabled = !!weekly
+    if (old?.id !== weekly?.id) {
+      controller?.abort()
+      requested = runNow = false
+      if (weekly && weekly.id !== state.weekly?.id) {
         state.paused = false
         state.failures = 0
-        state.needsRun = true
       }
-      if (consumed.includes('confirmFirstRun')) {
-        state.firstRunConfirmed = true
-        state.firstRunPending = false
-        state.preview = null
-        state.needsRun = true
-      }
-      runNow ||= consumed.includes('runNow')
-      requested ||= consumed.length > 0
-      if (!weekly && consumed.length) {
-        try {
-          // 面板可能刚在这中间保存过设置：重读一遍，只删本插件消费掉的钥匙，
-          // 不把面板写下的字段覆盖回旧值。
-          const fresh = JSON.parse(await readFile(configPath, 'utf8'))
-          if (fresh && typeof fresh === 'object') {
-            for (const key of consumed) delete fresh[key]
-            // 周任务的开关可能在读取后被关闭，不能把旧授权写回。
-            if (!fresh.weekly) await writeJsonAtomic(configPath, fresh)
-          }
-        } catch {
-          // 写不回去就只在内存里生效；下一轮再读到会再执行一次，幂等。
-        }
-      }
-      return changed || requested
-    } catch {
-      // 没有配置文件：沿用插件配置。
-      if (old) {
-        weekly = null
-        state.enabled = enabled = false
-      }
-      return !!old
-    } finally {
-      if (old && old.id !== weekly?.id) controller?.abort()
     }
+    if (weekly && doc.requestId && doc.requestId !== state.requestId) {
+      state.requestId = doc.requestId
+      if (doc.resume) {
+        state.paused = false
+        state.failures = 0
+      }
+      runNow = doc.runNow === true
+      requested = runNow || doc.resume === true
+    }
+    return old?.id !== weekly?.id || requested
   }
 
   async function loadState() {
@@ -415,21 +334,10 @@ export function apply(ctx, config = {}) {
       state.lastSummary = String(doc.lastSummary || '')
       state.lastFailure = doc.lastFailure && typeof doc.lastFailure === 'object'
         ? doc.lastFailure : null
-      state.lastResults = Array.isArray(doc.lastResults)
-        ? doc.lastResults.map(resultView).filter(Boolean) : []
-      state.lastResultSummary = summaryOf({ summary: doc.lastResultSummary }, state.lastResults)
       state.failures = Number(doc.failures) || 0
       state.paused = doc.paused === true
       state.needsRun = doc.needsRun === true
-      // 老版本状态没有首跑字段：已经跑过（有 lastRun）就按已确认处理，避免升级后
-      // 突然把已有部署当成“首次安装”只出预览。新装没有状态文件，才走首跑预览。
-      const legacyConfirmed = doc.firstRunConfirmed === undefined && !!doc.lastRun
-      state.firstRunConfirmed = doc.firstRunConfirmed === true || legacyConfirmed
-      state.firstRunPending = doc.firstRunPending === true
-      state.preview = doc.preview && typeof doc.preview === 'object' ? doc.preview : null
-      // 停用或暂停时文件里留下的 nextRun 不可信（可能是被暂停前写的），一律清掉。
-      state.nextRun = (state.enabled && !state.paused)
-        ? String(doc.nextRun || nextFrom(state.lastRun)) : ''
+      state.nextRun = state.paused ? '' : String(doc.nextRun || '')
     } catch {
       // 首次运行没有状态文件。
     }
@@ -457,7 +365,7 @@ export function apply(ctx, config = {}) {
       await writeJsonAtomic(statePath, state)
       unsaved = false
     } catch {
-      // 状态写不了不影响本轮收尾。
+      // 状态写不了时下次轮询再试。
     }
   }
 
@@ -488,112 +396,6 @@ export function apply(ctx, config = {}) {
     return untilStopped(result, signal, () => execution.cancel?.())
   }
 
-  // 新契约的 results 与 draft_results 都是逐稿列表；旧契约按 PR 分组，drafts 里
-  // 可能有多份草稿。旧组保持为一项，不能把组里的每份草稿都猜成相同结果。
-  function resultItems(payload) {
-    if (Array.isArray(payload.draft_results)) return payload.draft_results.filter(Boolean)
-    const groups = Array.isArray(payload.results) ? payload.results.filter(Boolean) : []
-    const nested = []
-    let hasNested = false
-    for (const group of groups) {
-      if (!Array.isArray(group.draft_results)) continue
-      hasNested = true
-      nested.push(...group.draft_results.filter(Boolean))
-    }
-    return hasNested ? nested : groups
-  }
-
-  function resultView(item) {
-    if (!item || typeof item !== 'object') return null
-    const drafts = Array.isArray(item.drafts) && item.drafts.length
-      ? item.drafts.map(String).filter(Boolean) : [String(item.draft || '')].filter(Boolean)
-    return {
-      draft: String(item.draft || drafts[0] || ''),
-      drafts,
-      status: String(item.status || 'status-unknown'),
-      reason: String(item.reason || ''),
-      merge: String(item.merge || ''),
-      submission_id: String(item.submission_id || ''),
-    }
-  }
-
-  function summaryOf(payload, items) {
-    const computed = { completed: 0, ready: 0, pending: 0, failed: 0 }
-    for (const item of items) {
-      const status = String(item.status || '')
-      if (status === 'closed' || status === 'already-done') computed.completed += 1
-      else if (status === 'ready') computed.ready += 1
-      else if (status === 'failed' || status === 'error' || status === 'cleanup-failed') computed.failed += 1
-      else computed.pending += 1
-    }
-    const supplied = payload.summary && typeof payload.summary === 'object' ? payload.summary : {}
-    const out = {}
-    for (const key of Object.keys(computed)) {
-      const value = Number(supplied[key])
-      out[key] = Number.isFinite(value) && value >= 0 ? value : computed[key]
-    }
-    return out
-  }
-
-  function summaryText(summary) {
-    return `已完成 ${summary.completed} · 待执行 ${summary.ready} · 待核对 ${summary.pending} · 失败 ${summary.failed}`
-  }
-
-  function summarize(payload) {
-    const items = resultItems(payload).map(resultView).filter(Boolean)
-    if (payload.note && !items.length) return payload.note
-    return summaryText(summaryOf(payload, items))
-  }
-
-  // 失败不是只有一句 JSON 尾巴：优先取具体草稿的 status/reason，其次 cleanup，最后才是
-  // shell stdout/stderr。状态里留 lastFailure，面板在 sweep-log 没写成功时也能显示原因。
-  function failureOf(payload, result, text) {
-    const items = resultItems(payload)
-    const failed = items.find((item) => item
-      && ['failed', 'cleanup-failed', 'error'].includes(String(item.status || '')))
-    if (failed) {
-      const drafts = Array.isArray(failed.drafts) && failed.drafts.length
-        ? failed.drafts : [failed.draft]
-      return {
-        draft: String(drafts.find(Boolean) || ''),
-        status: String(failed.status || 'failed'),
-        reason: String(failed.reason || '').trim() || '收尾未完成',
-        merge: String(failed.merge || ''),
-        at: state.lastRun,
-      }
-    }
-    const cleanup = payload.cleanup && typeof payload.cleanup === 'object' ? payload.cleanup : null
-    if (cleanup && cleanup.ok === false) {
-      const findings = Array.isArray(cleanup.findings) ? cleanup.findings : []
-      const finding = findings.find((item) => item && item.severity === 'error') || findings[0] || null
-      return {
-        draft: '',
-        status: 'cleanup-failed',
-        reason: String(cleanup.error || (finding && finding.message) || '').trim() || '清理未完成',
-        merge: '',
-        at: state.lastRun,
-      }
-    }
-    const error = payload.error && typeof payload.error === 'object' ? payload.error : {}
-    const stderr = String(result?.stderr?.text || '').trim()
-      .split(/\r?\n/).filter(Boolean).slice(-1)[0] || ''
-    const denied = result?.sandbox && result.sandbox.denied ? '沙箱拒绝：' : ''
-    const tail = String(text || '').trim().slice(-300)
-    const reason = String(error.message || '').trim() || denied + stderr || tail || '运行未完成'
-    return { draft: '', status: 'failed', reason: reason.slice(0, 300), merge: '', at: state.lastRun }
-  }
-
-  function failureSummary(failure) {
-    const prefix = failure.status === 'cleanup-failed' ? '清理未完成' : '收尾失败'
-    return `${prefix}${failure.draft ? `：${failure.draft}` : ''}：${failure.reason}`.slice(0, 320)
-  }
-
-  function failureResultSummary(payload, failure) {
-    const base = payload.note && !resultItems(payload).length ? '' : summarize(payload)
-    const detail = failureSummary(failure)
-    return base ? `${base}；${detail}` : detail
-  }
-
   let sweeping = false
 
   async function sweep(options = {}) {
@@ -620,150 +422,42 @@ export function apply(ctx, config = {}) {
         await saveState()
         return { ok: false, skipped: true, reason: status }
       }
-      let payload = {}
-      // 首次安装先 dry-run：只出计划，用户确认后下一次才带 --apply。
       const grant = weekly
       let runRoot = mainRoot || repo
-      if (grant && !options.force) state.weekly = { id: grant.id, at: state.lastRun, summary: '正在同步 PR' }
-      const preview = !grant && state.firstRunConfirmed !== true
+      state.weekly = { id: grant.id, at: state.lastRun, summary: '正在整理' }
       try {
-        let access
-        if (grant) {
-          // 只使用同一克隆中由会话或插件指定的工作树，不能直接执行配置文件里的路径。
-          if (grant.target.root && resolve(grant.target.root) !== resolve(runRoot)) {
-            const known = [repo, ...sessionsList().filter(s => !grant.sessionId || s.id === grant.sessionId).map(sessionCwd)]
-            const cwd = known.find(dir => dir && resolve(dir) === resolve(grant.target.root))
-            if (!cwd || resolve(await gitCommonRoot(cwd)) !== resolve(runRoot)) {
-              throw new Error('找不到授权时的知识库工作树，请在原工作树重新打开会话')
-            }
-            runRoot = resolve(cwd)
+        // 只使用同一克隆中由会话或插件指定的工作树，不能直接执行配置文件里的路径。
+        if (grant.target.root && resolve(grant.target.root) !== resolve(runRoot)) {
+          const known = [repo, ...sessionsList().filter(s => !grant.sessionId || s.id === grant.sessionId).map(sessionCwd)]
+          const cwd = known.find(dir => dir && resolve(dir) === resolve(grant.target.root))
+          if (!cwd || resolve(await gitCommonRoot(cwd)) !== resolve(runRoot)) {
+            throw new Error('找不到授权时的知识库工作树，请在原工作树重新打开会话')
           }
-          controller = new AbortController()
-          timeout = setTimeout(() => controller.abort(), timeoutMs)
-          access = weeklyAccess(ctx, runRoot, inboxPath, grant, commandOf(pythonInfo),
-            controller.signal, command => runShell(command, runRoot), deploymentPolicy)
-          await access.authorize()
+          runRoot = resolve(cwd)
         }
-        const script = `${repo.replace(/[\\/]+$/, '')}/scripts/groom_sweep.py`
-        const command = (grant ? `${commandOf(pythonInfo)} scripts/groom_sweep.py --repo .`
-          : `${commandOf(pythonInfo)} "${script}" --repo "${repo}"`) + ' --fetch --source plugin --json'
-          + (preview ? '' : ' --apply')
-        const result = await runShell(command, runRoot)
-        controller?.signal.throwIfAborted()
-        const text = String(result?.stdout?.text || '')
-        try {
-          payload = JSON.parse(text)
-        } catch {
-          payload = {}
-        }
-        const items = resultItems(payload).map(resultView).filter(Boolean)
-        const resultSummary = summaryOf(payload, items)
-        state.lastResults = items
-        state.lastResultSummary = resultSummary
-        if (preview) {
-          const readyItems = items.filter(item => item && item.status === 'ready')
-          const ready = readyItems.map(item => {
-            return {
-              draft: item.draft,
-              merge: item.merge,
-              submission_id: item.submission_id,
-            }
-          }).filter(item => item.draft)
-          state.firstRunPending = true
-          const checked = payload.checked && Array.isArray(payload.checked.checked)
-            ? payload.checked.checked.length : (Number(payload.checked) || 0)
-          state.preview = {
-            at: state.lastRun,
-            apply: false,
-            checked,
-            total: ready.length,
-            ready,
-            results: items,
-            summary: resultSummary,
-            missing: items.filter(item => item && item.status === 'missing-evidence').length,
-            already: items.filter(item => item && item.status === 'already-done').length,
-          }
-          state.lastOk = payload.ok === true
-          if (state.lastOk) {
-            state.lastFailure = null
-            state.lastSummary = ready.length
-              ? `首次预览：将处理 ${ready.length} 项，等待确认`
-              : '首次预览：没有待处理项，等待确认'
-            if (resultSummary.pending || resultSummary.failed) {
-              state.lastSummary += `；${summaryText(resultSummary)}`
-            }
-          } else {
-            const failure = failureOf(payload, result, text)
-            state.lastFailure = failure
-            state.lastSummary = failureResultSummary(payload, failure)
-          }
-          state.failures = state.lastOk
-            ? (keepPausedCount ? state.failures : 0)
-            : state.failures + 1
-          state.needsRun = false
-        } else {
-          state.firstRunPending = false
-          state.preview = null
-          if (!grant) state.firstRunConfirmed = true
-          state.lastOk = payload.ok === true && result.exitCode === 0
-          if (state.lastOk) {
-            state.lastSummary = summarize(payload)
-            state.lastFailure = null
-          } else {
-            const failure = failureOf(payload, result, text)
-            state.lastFailure = failure
-            state.lastSummary = failureResultSummary(payload, failure)
-          }
-          if (grant && !options.force && !disposed) {
-            state.weekly = { id: grant.id, at: state.lastRun, summary: '正在整理' }
-            await saveState()
-            try {
-              // 平台已确认状态时，个别旧稿无法归档只影响该稿。保留失败详情，
-              // 继续扫描其他诊断，避免旧稿每周都让整个任务暂停。
-              const archiveOnly = payload.applied === true && payload.checked?.ok === true
-                && result.exitCode === 2 && payload.ok === false && resultSummary.failed > 0
-                && items.some(item => item.draft)
-              const localPartial = grant.target.localOnly && state.lastOk && payload.applied === true
-                && payload.checked?.code === 'E_CHECK_PARTIAL'
-              if (!localPartial && ((!state.lastOk && !archiveOnly) || payload.checked?.ok === false)) {
-                throw new Error('PR 状态未能同步，本轮暂停发布')
-              }
-              const outcome = await weeklyRun(ctx, runRoot, inboxPath, grant,
-                access, controller.signal)
-              if (localPartial) outcome.summary += '，部分旧 PR 状态未查到'
-              Object.assign(state.weekly, { summary: outcome.summary, url: outcome.url || '', ok: true })
-            } catch (error) {
-              state.lastOk = false
-              state.weekly.ok = false
-              state.weekly.summary = controller.signal.aborted
-                ? '已停止或运行超时' : String(error?.message || error).slice(0, 180)
-              state.lastFailure ||= { status: 'weekly', reason: state.weekly.summary, at: state.lastRun }
-            }
-            state.lastSummary += ' · ' + state.weekly.summary
-          }
-          const organized = grant && !options.force && state.weekly?.ok === true
-          state.failures = state.lastOk || organized
-            ? (keepPausedCount ? state.failures : 0)
-            : state.failures + 1
-          state.needsRun = false
-        }
+        controller = new AbortController()
+        timeout = setTimeout(() => controller.abort(), timeoutMs)
+        const access = weeklyAccess(ctx, runRoot, inboxPath, grant, commandOf(pythonInfo),
+          controller.signal, command => runShell(command, runRoot), deploymentPolicy)
+        const outcome = await weeklyRun(ctx, runRoot, inboxPath, grant, access, controller.signal)
+        state.lastOk = true
+        state.lastSummary = outcome.summary
+        state.lastFailure = null
+        if (!keepPausedCount) state.failures = 0
       } catch (error) {
         state.lastOk = false
-        state.lastFailure = {
-          draft: '', status: 'shell-error',
-          reason: String(error?.message || error).slice(0, 300), merge: '', at: state.lastRun,
-        }
-        state.lastSummary = `运行失败：${state.lastFailure.reason}`
-        if (grant && !options.force) Object.assign(state.weekly, { ok: false, summary: state.lastSummary })
+        state.lastSummary = controller?.signal.aborted
+          ? '已停止或运行超时' : String(error?.message || error).slice(0, 300)
+        state.lastFailure = { status: 'weekly', reason: state.lastSummary, at: state.lastRun }
         state.failures += 1
-        state.needsRun = false
       }
+      Object.assign(state.weekly, { ok: state.lastOk, summary: state.lastSummary })
+      state.needsRun = false
       if (state.failures >= MAX_FAILURES) state.paused = true
       // 周期运行后 nextRun 跟着走，面板不会停在首次计划时间。
-      state.nextRun = weekly ? nextFrom(state.weekly?.at) : nextFrom()
+      state.nextRun = nextFrom(state.lastRun)
       await saveState()
-      return { ok: state.lastOk === true, summary: state.lastSummary, failures: state.failures,
-               results: state.lastResults, resultSummary: state.lastResultSummary }
+      return { ok: state.lastOk, summary: state.lastSummary, failures: state.failures }
     } finally {
       clearTimeout(timeout)
       controller = null
@@ -783,7 +477,7 @@ export function apply(ctx, config = {}) {
   }
 
   function dueAt() {
-    if (!weekly) return Date.parse(state.lastRun) + intervalMinutes * 60_000
+    if (!weekly) return NaN
     if (weekly.id !== state.weekly?.id || typeof state.weekly.ok !== 'boolean') return NaN
     // 旧版按完成时间排期。首次升级沿用较晚的时间，下一轮按开始时间计算。
     return Math.max(Date.parse(state.weekly.at) + intervalMinutes * 60_000, Date.parse(state.nextRun) || 0)
@@ -817,13 +511,17 @@ export function apply(ctx, config = {}) {
     if (startup) await loadState()
     const changed = await loadConfig()
     if (disposed) return
+    if (!enabled) {
+      if (changed) { scheduleNext(); await saveState() }
+      return
+    }
     if (startup && config.resume === true) {
       state.paused = false
       state.failures = 0
       state.needsRun = true
     }
     const due = dueAt()
-    const catchUp = startup && !state.paused && (state.needsRun || (!weekly && config.runOnStart)
+    const catchUp = startup && !state.paused && (state.needsRun
       || (config.checkOnStart !== false && !(due > Date.now())))
     if (requested || catchUp || (runtime && state.needsRun)) {
       // 等待期间另一次检查可能收到新请求，当前轮结束不能抹掉它。

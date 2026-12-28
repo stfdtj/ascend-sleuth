@@ -1,8 +1,8 @@
 {
   "name": "dsh-sleuth-autoclose",
-  "version": "0.2.11",
+  "version": "0.3.0",
   "private": true,
-  "description": "ascend-sleuth 自动沉淀与 PR 收尾",
+  "description": "ascend-sleuth 本地自动沉淀",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
@@ -21,6 +21,6 @@
   },
   "meta": {
     "title": "ascend-sleuth 自动沉淀",
-    "description": "按授权每周整理闭环记录并提 PR，保留原自动收尾功能。默认关闭。"
+    "description": "每周整理已闭环诊断并在本地生成 ZIP。默认关闭。"
   }
 }

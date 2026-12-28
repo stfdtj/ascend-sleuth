@@ -151,6 +151,17 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.trace_state(), "knowledge")
         self.assertFalse((self.inbox / f"{KEY}.case.yaml").exists())
 
+    def test_apply_only_previewed_submission(self):
+        self.write_ledger()
+        preview = json.loads(self.sweep("--json").stdout)["results"][0]
+        self.assertEqual(preview["status"], "ready")
+        skipped = self.sweep("--apply", "--json", "--submission-id", "0" * 64)
+        self.assertEqual(json.loads(skipped.stdout)["results"], [])
+        self.assertTrue((self.inbox / f"{KEY}.case.yaml").exists())
+        applied = self.sweep("--apply", "--submission-id", preview["submission_id"])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(self.trace_state(), "knowledge")
+
     def platform_sweep(self, state, **extra):
         # 在临时仓库里替换平台适配器，沿用真实的查询、登记和收尾子进程。
         adapter = self.repo / "scripts" / "platforms" / "github.py"

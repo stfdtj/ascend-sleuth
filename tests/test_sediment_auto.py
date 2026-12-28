@@ -4,6 +4,9 @@ import json
 import sys
 import tempfile
 import unittest
+import threading
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -181,6 +184,19 @@ class PreflightTest(unittest.TestCase):
             self.trace(kind, **old, revisions=[dict(kind=kind, at="2026-10-02")])
         self.assertEqual(sessions(self.cli()), {"after"} | changes)
 
+    def test_only_merged_legacy_pr_allows_new_evidence(self):
+        ledger = {}
+        for i, status in enumerate(("merged", "open", "unknown")):
+            key = f"auto-{i:024x}"
+            path = f"postmortems/inbox/{key}.case.yaml"
+            ledger[key] = {"state": status}
+            self.trace(status, sedimented={"state": "knowledge", "inbox_path": path},
+                       sediment_history=[{"to": "submitted", "inbox_path": path}, {"to": "knowledge"}])
+        write_json(ledger_path(self.repo), {"prs": ledger})
+        result = self.cli()
+        self.assertFalse(result["errors"])
+        self.assertEqual(sessions(result), {"merged"})
+
     def test_report_arrival_is_material_but_generation_metadata_is_not(self):
         path = self.trace("late", report_file="late.report.md")
         before = self.cli()["items"]
@@ -285,6 +301,130 @@ class LocalWorkflowTest(unittest.TestCase):
 
     def record(self, sid, code=0):
         return self.cli("--record", sid, self.items[sid]["fingerprint"], code=code)
+
+    def test_internal_remote_is_read_without_github_or_credentials(self):
+        url = "https://github.com/org/kb.git"
+        git(self.repo, "remote", "add", "team", url)
+        settings_target = dict(remote="team", base="main", platform="github", url=url, source="user")
+        settings = self.repo / ".local/settings.json"
+        sync = {"remote": "corp", "branch": "release/稳定版+1"}
+        git(self.repo, "remote", "add", "corp", "https://user:secret@codehub.example/team/docs.git?token=secret")
+        write_json(settings, {"sync": sync, "target": settings_target})
+        self.assertEqual(auto.weekly_target(self.repo)["remote"], "team")
+        write_json(settings, {"sync": sync})
+        local = auto.weekly_target(self.repo)
+        self.assertEqual((local["remote"], local["base"], local["repo"]),
+                         ("corp", "release/稳定版+1", "codehub.example/team/docs"))
+        self.assertNotIn("secret", json.dumps(local))
+        self.assertNotIn("login", local)
+        git(self.repo, "remote", "set-url", "corp", "git@codehub.example:team/docs.git")
+        self.assertNotEqual(auto.weekly_target(self.repo), local)
+        write_json(auto.prs.ledger_path(self.repo), {"target": settings_target})
+        self.assertEqual(auto.weekly_target(self.repo)["remote"], "team")
+        self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"sync": sync})
+
+    def test_weekly_source_overrides_saved_target_without_changing_it(self):
+        git(self.repo, "remote", "add", "corp", "https://user:secret@codehub.example/team/docs.git?token=secret")
+        config = self.inbox / ".groom/autoclose-config.json"
+        git(self.repo, "remote", "add", "backup", str(self.repo / "test mirror.git"))
+        git(self.repo, "config", "remote.corp.promisor", "true")
+        git(self.repo, "config", "remote.corp.partialclonefilter", "blob:none")
+        git(self.repo, "update-ref", "refs/remotes/corp/release/next", "HEAD")
+        git(self.repo, "symbolic-ref", "refs/remotes/corp/HEAD", "refs/remotes/corp/release/next")
+        sources = {r["name"]: r for r in auto.list_sources(self.repo)}
+        self.assertIn("backup", sources)
+        self.assertNotIn("secret", json.dumps(sources))
+        self.assertEqual(sources["corp"]["branches"], ["release/next"])
+        self.assertEqual(sources["corp"]["base"], "release/next")
+        write_json(config, {"weeklySource": {"remote": "corp", "base": "main"}})
+        local = auto.weekly_target(self.repo)
+        self.assertEqual((local["remote"], local["base"]), ("corp", "main"))
+        git(self.repo, "remote", "remove", "corp")
+        with self.assertRaises(RuntimeError):
+            auto.weekly_target(self.repo)
+
+    def test_zip_only_ready_cases_once(self):
+        self.prepare({"new": "new_pattern", "update": "variant", "local": "postmortem_only",
+                      "skip": "skip", "gap": None, "private": "new_pattern"})
+        result = self.cli("--export")
+        self.assertFalse(result["errors"], result)
+        dest = self.repo / auto.DEFAULT_EXPORT
+        self.assertEqual(Path(result["directory"]), dest.resolve())
+        for sid, action in (("new", "new_pattern"), ("update", "variant")):
+            key = self.items[sid]["draft_key"]
+            path = dest / (key + ".zip")
+            self.assertIn(path.name, result["exported"])
+            with zipfile.ZipFile(path) as z:
+                self.assertEqual(z.namelist(), ["case.yaml", "manifest.json"])
+                case = yaml.safe_load(z.read("case.yaml"))["cases"][0]
+                self.assertNotIn("source_session", case)
+                self.assertEqual(case["id"], "CASE-A" if sid == "update" else "DRAFT-A")
+                self.assertEqual(json.loads(z.read("manifest.json")),
+                                 dict(action=action, draft=key, assessment_id=load_yaml(assessment_path(self.inbox, key))["assessment_id"]))
+            self.assertTrue((self.inbox / (key + ".case.yaml")).exists())
+        before = {p: p.stat().st_mtime_ns for p in dest.iterdir()}
+        self.assertEqual(len(before), 2)
+        again = self.cli("--export")
+        self.assertEqual((again["items"], again["exported"], again["existing"]), ([], [], 2))
+        self.assertEqual({p: p.stat().st_mtime_ns for p in dest.iterdir()}, before)
+        self.assertFalse(ledger_path(self.repo).exists())
+        self.assertFalse((self.inbox / ".done").exists())
+        self.assertEqual(len(load_yaml(self.traces / "new.yaml")["sediment_history"]), 1)
+
+        path.write_bytes(b"old package")
+        conflict = self.cli("--export")
+        self.assertEqual(conflict["errors"][0]["export"], path.name)
+        self.assertEqual((conflict["exported"], conflict["ready_count"]), ([], 1))
+        self.assertEqual(path.read_bytes(), b"old package")
+
+    def test_old_attempt_and_pr_are_not_exported(self):
+        self.prepare({"old": "new_pattern", "linked": "new_pattern", "fresh": "new_pattern"})
+        old = self.items["old"]["draft_key"]
+        receipt = self.inbox / ".groom/weekly-attempt.json"
+        write_json(receipt, {"head": "a" * 40, "items": {old: self.items["old"]}})
+        write_json(ledger_path(self.repo), {"prs": {self.items["linked"]["draft_key"]: {"state": "open"}}})
+        before = receipt.read_bytes()
+        result = self.cli("--export", ".local/my-zips")
+        self.assertEqual(result["pending"], [old])
+        self.assertEqual(result["exported"], [self.items["fresh"]["draft_key"] + ".zip"])
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertFalse((self.repo / auto.DEFAULT_EXPORT).exists())
+
+    def test_export_destination_must_be_ignored(self):
+        for dest in ("knowledge", ".", "../outside", ".local/../../elsewhere"):
+            self.cli("--export", dest, code=2)
+        self.assertFalse((self.base / "outside").exists())
+        self.assertFalse((self.base / "elsewhere").exists())
+
+    def test_unsupported_trace_layout_keeps_original(self):
+        self.prepare({"flow": "new_pattern"})
+        path = self.traces / "flow.yaml"
+        write_json(path, load_yaml(path))
+        original = path.read_bytes()
+        result = self.cli("--export")
+        self.assertEqual([e["session_id"] for e in result["errors"]], ["flow"])
+        self.assertEqual(result["exported"], [])
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_two_writers_never_overwrite(self):
+        path = self.base / "case.zip"
+        data = (b"cases: []", b'{"version": 1}')
+        gate = threading.Barrier(2)
+
+        def race():
+            gate.wait(timeout=5)
+            return auto.write_zip(path, *data)
+
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(race) for _ in range(2)]
+            self.assertCountEqual([f.result() for f in futures], [True, False])
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual([z.read(n) for n in ("case.yaml", "manifest.json")], list(data))
+        self.assertFalse(auto.write_zip(path, *data))
+        path.write_bytes(b"corrupt")
+        with self.assertRaises(ValueError):
+            auto.write_zip(path, *data)
+        self.assertEqual(path.read_bytes(), b"corrupt")
 
     def test_successful_batch_with_local_and_failed_items(self):
         self.prepare({"new": "new_pattern", "update": "variant", "covered": "skip",

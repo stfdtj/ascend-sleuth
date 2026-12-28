@@ -24,12 +24,7 @@ export async function untilStopped(task, signal, cancel) {
   finally { signal.removeEventListener('abort', stop) }
 }
 
-async function readOptional(path) {
-  try { return JSON.parse(await readFile(path, 'utf8')) }
-  catch (err) { if (err.code !== 'ENOENT') throw err }
-}
-
-async function localTool(repo, inbox, grant, scan, python, check, recorded) {
+async function localTool(repo, inbox, grant, scan, python, check) {
   const sessions = new Set(scan.items.map(item => item.session_id))
   const runs = join(inbox, '.groom', 'runs')
   await mkdir(runs, { recursive: true })
@@ -84,44 +79,26 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
     name: 'sediment_local',
     description: '只处理本批。search 用 text 按字面检索季度复盘，返回路径和行号。read 用 path 读仓库文件。write 用 path（仅文件名）和 text 起草或修正未评估的 inbox 草稿 .case.yaml 或 .md。'
       + 'candidates 用 path（案例草稿文件名）生成工作单。record 用同一 path 和 text（比对结果 JSON）记录评估。'
-      + 'write 还可保存临时 JSON 文件，返回绝对路径。auto 用 args 字符串数组运行 sediment_auto.py（自动带 --repo），可用 --help。禁止推送。',
+      + '评估完成后由插件打包，禁止推送。',
     parameters: {
       type: 'object', additionalProperties: false, required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['read', 'search', 'write', 'candidates', 'record', 'auto'] },
+        action: { type: 'string', enum: ['read', 'search', 'write', 'candidates', 'record'] },
         path: { type: 'string' }, text: { type: 'string' },
-        args: { type: 'array', items: { type: 'string' } },
       },
     },
     output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
-    async execute({ action, path = '', text, args = [] }) {
+    async execute({ action, path = '', text }) {
       await check()
       if (action === 'read') return read(path)
       if (action === 'search') {
         ensure(typeof text === 'string' && text.trim() && text.length <= 200, '请提供复盘关键词')
         return python('search_postmortems.py', '--quarterly-only', '--root', repo, '--', text)
       }
-      if (action === 'auto') {
-        const command = args.filter(arg => arg !== '--json')
-        const [op, sid, fingerprint] = command
-        ensure(command.length === 0 || (command.length === 1 && ['--help', '--ready'].includes(op))
-          || (command.length === 3 && op === '--record' && scan.items.some(
-            item => item.session_id === sid && item.fingerprint === fingerprint)),
-        '只允许本批状态查询和登记')
-        const out = await python('sediment_auto.py', ...args, '--repo', repo)
-        if (op === '--record') recorded.set(sid, JSON.parse(out).group)
-        return out
-      }
-      if (action === 'write' && /^[\w][\w.-]*\.json$/.test(path)) {
-        const file = join(work, 'input-' + path)
-        await writeFile(file, JSON.stringify(JSON.parse(text)), { encoding: 'utf8', flag: 'wx' })
-        return file
-      }
       ensure(/^[\w][\w.-]*\.(?:case\.yaml|md)$/.test(path), '请提供草稿文件名')
       const file = join(inbox, path)
       ensure(files.has(file), '只能操作本批指定的草稿')
       if (action === 'write') {
-        verifyMarker(file, text)
         if (path.endsWith('.case.yaml')) ensure(!/(?:traces|postmortems[/\\]inbox)[/\\]/i.test(text),
           '请移除案例中的本机路径（包括 verification.detail），保留验证事实后重试')
         const item = files.get(file)
@@ -154,7 +131,7 @@ async function localTool(repo, inbox, grant, scan, python, check, recorded) {
         return readFile(orders, 'utf8')
       }
       ensure(action === 'record', '未知操作')
-      // 只有实际返回过本快照的原文，才允许基于截断候选建议发布或跳过。
+      // 只有实际返回过本快照的原文，才允许基于截断候选建议入库或跳过。
       if (['new_pattern', 'variant', 'skip'].includes(JSON.parse(text)?.final_decision?.action)) {
         const batch = JSON.parse(await readFile(orders, 'utf8'))
         for (const candidate of batch.orders.flatMap(order => order.candidates)) {
@@ -239,53 +216,40 @@ export function weeklyAccess(ctx, repo, inbox, grant, py, signal, runShell, poli
     ensure(result.ok !== false, result.message || name + ' 未完成')
     return result
   }
-  const authorize = async () => {
-    const { target } = await call('sediment_publish.py', '--target', ...(grant.target.localOnly ? ['--local-only'] : []))
-    ensure(isDeepStrictEqual(target, grant.target), '提交目标或账号已变化，请重新开启自动沉淀')
-    await check()
-  }
-  return { check, authorize, python, call }
+  return { check, python, call }
 }
 
 export async function weeklyRun(ctx, repo, inbox, grant, access, signal) {
-  const { check, authorize, python, call } = access
-  await check()
-  const recorded = new Map()
-  const scan = await call('sediment_auto.py')
-  ensure(Array.isArray(scan.items), '自动沉淀扫描未返回清单')
+  const { check, python, call } = access
+  async function collect() {
+    const { target } = await call('sediment_auto.py', '--target')
+    ensure(isDeepStrictEqual(target, grant.target), '知识库或 ZIP 目录已改变，请重新开启自动沉淀')
+    const result = await call('sediment_auto.py', '--export', target.exportDir)
+    ensure(Array.isArray(result.items) && Array.isArray(result.exported), '未收到本地整理结果')
+    return result
+  }
+  const scan = await collect()
+  let after = scan
   if (scan.items.length) {
-    ensure(typeof scan.prompt === 'string' && scan.prompt.trim() && scan.items.every(item =>
-      typeof item.session_id === 'string' && /^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(item.session_id) && item.fingerprint
-      && /^auto-[0-9a-f]{24}$/.test(item.draft_key)),
-    '自动沉淀缺少来源或整理说明')
-    await authorize()
-    const tool = await localTool(repo, inbox, grant, scan, python, check, recorded)
+    ensure(scan.prompt?.trim() && scan.items.every(item =>
+      /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(item.session_id) && item.fingerprint
+      && /^auto-[0-9a-f]{24}$/.test(item.draft_key)), '自动沉淀缺少来源或整理说明')
+    const tool = await localTool(repo, inbox, grant, scan, python, check)
     await check()
     await organize(ctx, repo, grant, scan, tool, signal)
-    await check()
+    after = await collect()
   }
-  // 一次扫描同时核对漏项和就绪数量。发布脚本仍会复查每个草稿及提交。
-  const after = scan.items.length ? await call('sediment_auto.py') : scan
-  ensure(Array.isArray(after.items) && Number.isInteger(after.ready_count), '缺少自动草稿清单')
-  let result = { summary: scan.items.length ? '本轮没有可提交的增量' : '没有待整理的记录' }
-  if (grant.target.localOnly) {
-    result.summary = '仅本地整理，' + after.ready_count + ' 份草稿待手动提交'
-  } else {
-    const attempt = await readOptional(join(inbox, '.groom', 'weekly-attempt.json'))
-    if (after.ready_count || (attempt && !attempt.done && !attempt.abandoned)) {
-      await authorize()
-      result = await call('sediment_publish.py', '--grant', grant.id)
-    }
+  const batches = scan === after ? [scan] : [scan, after]
+  const count = batches.reduce((n, batch) => n + batch.exported.length, 0)
+  let summary = '新生成 ' + count + ' 个 ZIP，目录 ' + after.directory
+  for (const [group, label] of Object.entries({ skipped: '跳过', local_only: '仅本地', question: '待答复', deferred: '待补证' })) {
+    const n = batches.reduce((sum, batch) => sum + (batch.groups?.[group] || 0), 0)
+    if (n) summary += '，' + label + ' ' + n + ' 条'
   }
-  const remaining = after.items.filter(item => scan.items.some(old =>
-    old.session_id === item.session_id && old.fingerprint === item.fingerprint))
-  ensure(!remaining.length, result.summary + '，还有 ' + remaining.length + ' 条未完成整理')
-  const groups = [...recorded.values()]
-  for (const [key, label] of Object.entries({ skipped: '跳过', local_only: '仅本地', question: '待答复', deferred: '待补证' })) {
-    const count = groups.filter(group => group === key).length
-    if (count) result.summary += '，' + label + ' ' + count + ' 条'
-  }
-  const skipped = new Set([...(scan.errors || []), ...(after.errors || [])].map(item => item.session_id))
-  if (skipped.size) result.summary += '，' + skipped.size + ' 条读取失败，保留待重试'
-  return result
+  if (after.pending?.length) summary += '，旧发布记录待人工核对 ' + after.pending.length + ' 份'
+  const remaining = after.items.filter(item => scan.items.some(old => old.draft_key === item.draft_key))
+  if (after.errors?.length) summary += '，读取或导出失败 ' + after.errors.length + ' 条，已保留原件'
+  ensure(!remaining.length && !after.errors?.some(item => item.export),
+    summary + (remaining.length ? '，未完成 ' + remaining.length + ' 条' : ''))
+  return { summary }
 }

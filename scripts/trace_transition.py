@@ -1135,25 +1135,25 @@ def _apply_locked(root: Path, traces: Path, sid: str, args) -> dict:
                                "summary", "severity", "fix_emitted") if getattr(args, k, None) is not None]
         return {"ok": True, "dryRun": True, "changed": changed}
 
-    if True:
-        tmp = path.with_suffix(".yaml.tmp")
-        out_text = new_text
-        if not text.endswith("\n") and out_text.endswith("\n"):
-            out_text = out_text[:-1]
-        payload = out_text.replace("\n", newline).encode("utf-8")
-        if bom:
-            payload = b"\xef\xbb\xbf" + payload
-        tmp.write_bytes(payload)
-        if tmp.read_bytes() != payload:
-            tmp.unlink(missing_ok=True)
-            raise Fail("E_IO", "写盘后的内容与内存不一致，已放弃")
-        os.replace(tmp, path)
-    after_raw = path.read_bytes()
-    after_body = after_raw[3:] if after_raw.startswith(b"\xef\xbb\xbf") else after_raw
-    after = load_text(after_body.decode("utf-8")) or {}
-    if not verify_untouched(before, after):
-        path.write_bytes(raw)
-        raise Fail("E_IO", "写入后校验失败，已回滚")
+    # 先解析改写结果。行内映射等旧格式能读入，但追加顶层字段可能让整份 YAML 失效。
+    out_text = new_text
+    if not text.endswith("\n") and out_text.endswith("\n"):
+        out_text = out_text[:-1]
+    payload = out_text.replace("\n", newline).encode("utf-8")
+    try:
+        after = load_text(payload.decode("utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise Fail("E_SCHEMA", "改写后的诊断记录无法解析，原文件已保留") from exc
+    if not isinstance(after, dict) or not verify_untouched(before, after):
+        raise Fail("E_IO", "改写校验失败，原文件已保留")
+    if bom:
+        payload = b"\xef\xbb\xbf" + payload
+    tmp = path.with_suffix(".yaml.tmp")
+    tmp.write_bytes(payload)
+    if tmp.read_bytes() != payload:
+        tmp.unlink(missing_ok=True)
+        raise Fail("E_IO", "写盘后的内容与内存不一致，已放弃")
+    os.replace(tmp, path)
     undo_logged = None
     if retract_audit is not None:
         try:

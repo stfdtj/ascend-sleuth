@@ -269,54 +269,6 @@ class AfterMergeTest(unittest.TestCase):
         self.assertTrue(payload["cleanup"]["ok"], payload["cleanup"])
         self.assertFalse(assessment_path(self.inbox, KEY).exists())
 
-    def test_synthetic_body_is_parseable(self):
-        from groom_close_after_merge import _render_marker_body
-        from groom_recheck import parse_markers
-        markers = [{
-            "schema": "groom-pr/v2", "draft": KEY, "case_id": "DRAFT-A",
-            "submitted_case_id": "DRAFT-A", "category": "interrupt",
-            "assessed_commit": self.merge, "assessment_id": AID,
-            "assessed_content_sha256": self.case_sha,
-            "proposed_novelty": "new_pattern", "candidate_case": "",
-            "human_decision": "new_pattern",
-            "human_decision_assessment_id": AID,
-            "human_decision_content_sha256": self.case_sha,
-            "review_required": "false",
-        }]
-        parsed = parse_markers(_render_marker_body(markers))
-        self.assertEqual(len(parsed), 1)
-        self.assertEqual(parsed[0]["draft"], KEY)
-
-    def test_markers_fall_back_to_close_log(self):
-        from groom_close_after_merge import _markers_from_sidecars, append_log
-        append_log(self.inbox, {
-            "draft": KEY, "decision": "new_pattern", "status": "closed",
-            "case_id": "DRAFT-A", "assessed_commit": self.merge,
-            "assessment_id": AID, "assessed_content_sha256": self.case_sha,
-            "category": "interrupt", "review_required": "false",
-            "candidate_case": "", "merge": self.merge,
-        })
-        assessment_path(self.inbox, KEY).unlink()
-        markers, why = _markers_from_sidecars(self.repo, self.inbox, [KEY], self.merge)
-        self.assertIsNone(why)
-        self.assertEqual(markers[0]["assessed_commit"], self.merge)
-        self.assertEqual(markers[0]["assessment_id"], AID)
-        _, why2 = _markers_from_sidecars(self.repo, self.inbox, [KEY], "b" * 40)
-        self.assertIsNotNone(why2)
-
-    def test_sidecar_only_variant_keeps_candidate(self):
-        doc_path = assessment_path(self.inbox, KEY)
-        doc = yaml.safe_load(doc_path.read_text(encoding="utf-8"))
-        doc["human_decision"]["decision"] = "variant"
-        doc["human_decision"]["candidate_case"] = "CASE-A"
-        doc_path.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False),
-                            encoding="utf-8")
-        from groom_close_after_merge import _markers_from_sidecars
-        markers, why = _markers_from_sidecars(self.repo, self.inbox, [KEY], self.merge)
-        self.assertIsNone(why)
-        self.assertEqual(markers[0]["candidate_case"], "CASE-A")
-        self.assertEqual(markers[0]["case_id"], "CASE-A")
-
     # ── 合入状态核对：提交必须在基准分支上 ────────────────────────────────
     def make_unmerged_commit(self) -> str:
         """在 main 之外的分支上放一份内容与 marker 一致的 case，返回该提交。"""

@@ -456,11 +456,8 @@ def _local_record(doc: dict, key: str, case=None, target_path="", content_sha=""
         "schema": "groom-submission/v1",
         "draft": key,
         "action": action,
-        "decision": action,
         "case_id": case_id,
-        "submitted_case_id": case_id,
         "category": str(doc.get("draft_category") or (case or {}).get("category") or ""),
-        "candidate_case": str(assessment.get("candidate_case") or ""),
         "assessment_id": str(doc.get("assessment_id") or ""),
         "assessed_commit": str((doc.get("provenance") or {}).get("compared_against_commit") or ""),
         "assessed_content_sha256": str(binding.get("sha256") or ""),
@@ -468,8 +465,6 @@ def _local_record(doc: dict, key: str, case=None, target_path="", content_sha=""
         "target_path": target_path,
         "base_commit": base,
         "head_commit": head,
-        "head": head,
-        "review_required": False,
     }
     if validation:
         record["validation"] = validation
@@ -481,8 +476,8 @@ class SubmissionConflict(RuntimeError):
     """提交与当前评估不符，可以直接提示操作者。"""
 
 
-def record_submission(inbox, record, *, replace=True):
-    """手动提交和周任务都在写锁内核对评估。自动补录还需保留已有的其他提交。"""
+def record_submission(inbox, record):
+    """在写锁内核对评估，保留上次提交历史。"""
     def bind(doc):
         if doc.get("assessment_id") != record["assessment_id"]:
             raise SubmissionConflict("评估已在复核后变化，不能把旧提交绑到新评估")
@@ -495,8 +490,6 @@ def record_submission(inbox, record, *, replace=True):
                 raise SubmissionConflict("提交记录与内容不一致，请核对原 PR")
             record["submitted_at"] = current.get("submitted_at")
             return None
-        if current and not replace:
-            raise SubmissionConflict("草稿已绑定其他提交，停止自动补录")
         rotate_submission(doc)
         record["submitted_at"] = now_iso()
         doc["submission"] = record

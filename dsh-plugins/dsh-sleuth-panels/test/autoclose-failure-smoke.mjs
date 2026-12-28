@@ -88,7 +88,7 @@ const fsSvc = {
 }
 
 let route = null
-let login = 'alice'
+let exportDir = 'exports'
 let saves = 0
 const webCtx = {
   effect: (fn) => { fn(); return () => {} },
@@ -106,14 +106,14 @@ const ctx = {
         if (command.includes('--list-sources')) return { exitCode: 0, stdout: {
           text: JSON.stringify({ ok: true, remotes: [{ name: 'codehub', base: 'main', branches: [] }] }),
         } }
-        if (command.includes('--resolve-attempt')) {
-          assert.ok(command.includes('a'.repeat(40)) && command.includes('--grant'))
-          return { exitCode: 0, stdout: { text: '{"ok":true,"summary":"已补录"}' } }
+        if (command.includes('groom_sweep.py')) {
+          if (command.includes('--apply')) assert.match(command, /--submission-id.*a{64}/)
+          return { exitCode: 0, stdout: { text: JSON.stringify({ok: true, applied: command.includes('--apply')}) } }
         }
-        assert.match(command, /sediment_publish\.py.*--target/)
+        assert.match(command, /sediment_auto\.py.*--target/)
         saves++
         return { exitCode: 0, stdout: { text: JSON.stringify({ ok: true,
-          target: { repo: 'team/kb', login, base: 'main' } }) } }
+          target: { repo: 'team/kb', exportDir, base: 'main' } }) } }
       },
     }
     if (name === 'sandboxPolicy') return { resolve: () => ({ mode }) }
@@ -202,25 +202,29 @@ try {
   assert.deepEqual((await configure({})).weeklySource, pick.weeklySource)
   assert.equal((await configure({ ...pick, weeklySource: null })).weeklySource, null)
   const old = await configure({ action: 'save', enabled: true, confirmFirstRun: true })
-  assert.equal(old.ok, true, old.error)
-  assert.equal(old.weekly, null)
+  assert.equal(old.ok, false)
+  assert.equal((await configure({ action: 'preview' })).applied, false)
+  assert.equal((await configure({ action: 'apply' })).ok, false)
+  assert.equal((await configure({ action: 'apply', submissions: ['bad'] })).ok, false)
+  assert.equal((await configure({ action: 'apply', submissions: ['a'.repeat(64)] })).applied, true)
   const { scope } = await configure({ action: 'target' })
-  assert.equal(scope.target.login, 'alice')
-  login = 'bob'
+  assert.equal(scope.target.exportDir, 'exports')
+  exportDir = 'changed'
   assert.equal((await configure({ action: 'save', weekly: true, scope })).ok, false)
-  login = 'alice'
+  exportDir = 'exports'
   const enabled = await configure({ action: 'save', weekly: true, scope })
   assert.equal(enabled.ok, true, enabled.error)
-  assert.equal(enabled.weekly.target.login, 'alice')
+  assert.equal(enabled.weekly.target.exportDir, 'exports')
   assert.equal(enabled.weekly.model, 'demo')
   assert.ok(enabled.weekly.id)
   assert.equal(enabled.weekly.sessionId, 'test')
   assert.equal((await configure(pick)).ok, false, '已授权的目标不能直接替换')
   mode = 'read-only'
   assert.match((await configure({})).blocked, /只读/)
+  assert.equal((await configure({ action: 'apply' })).ok, false)
   mode = 'workspace-write'
   assert.equal(data.attempt.head, 'a'.repeat(40))
-  assert.equal((await configure({ action: 'save', resolveHead: data.attempt.head })).message, '已补录')
+  assert.equal((await configure({ action: 'save', resolveHead: data.attempt.head })).ok, false)
   const off = await configure({ action: 'save', weekly: false })
   assert.equal(off.enabled, false)
   assert.equal(off.weekly, null)

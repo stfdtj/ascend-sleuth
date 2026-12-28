@@ -24,14 +24,13 @@ const repo = await mkdtemp(join(tmpdir(), 'weekly-'))
 const inbox = join(repo, 'postmortems', 'inbox')
 const dir = join(inbox, '.groom')
 const config = join(dir, 'autoclose-config.json')
-const weekly = { id: '17', sessionId: 'owner', target: { root: repo, repo: 'team/test', login: 'alice', remote: 'origin', base: 'main' },
+const weekly = { id: '17', sessionId: 'owner', target: { root: repo, repo: 'team/test', exportDir: join(dir, 'exports'), remote: 'origin', base: 'main' },
   model: 'test', provider: 'local' }
 const enable = () => writeFile(config, JSON.stringify({ enabled: true, weekly, intervalMinutes: 1 }))
 const calls = []
 const cleanup = []
 const record = { session_id: 'local', fingerprint: 'abc', draft_key: 'auto-' + 'b'.repeat(24) }
 let agentMode = 'ok'
-let sweepResult
 let model = weekly
 let mode = 'workspace-write'
 const ctx = {
@@ -69,7 +68,8 @@ const ctx = {
       }
       if (!spec.command.includes('groom_sweep.py')) {
         const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
-        if (args.includes('"--target"')) assert.equal(args.includes('"--local-only"'), !!weekly.target.localOnly)
+        assert.ok(!spec.command.includes('sediment_publish.py'))
+        if (args.includes('"--export"')) assert.ok(spec.command.includes(weekly.target.exportDir))
         if (args.includes('"--save-draft"')) {
           const [sid, fp, tmp, sha, peerSha] = args.slice(-5).map(a => a.slice(1, -1))
           const md = tmp.endsWith('.md')
@@ -90,9 +90,7 @@ const ctx = {
           { cwd: repo, signal: spec.signal, windowsHide: true })
         return { exitCode: 0, stdout: { text: stdout } }
       }
-      calls.push(spec.command)
-      if (sweepResult) return sweepResult
-      return { exitCode: 0, stdout: { text: '{"ok":true,"results":[]}' } }
+      throw new Error('周任务禁止调用 PR 收尾')
     } }
     if (name === 'agents') return { async create(spec) {
       assert.equal(spec.meta.cwd, repo)
@@ -172,13 +170,11 @@ async function stub(scan, ready) {
   const prelude = "const args = process.argv.slice(2);const fs = require('node:fs');"
     + "if(!args.includes('--json')||!args.includes('--repo')) process.exit(2);"
   await writeFile(join(scripts, 'sediment_auto.py'), prelude
+    + "if(args.includes('--target'))console.log(JSON.stringify({ok:true,target:"
+    + JSON.stringify(weekly.target) + "}));else {if(!args.includes('--export'))process.exit(2);"
     + "const again = fs.readFileSync('log','utf8').includes('S');fs.appendFileSync('log','S');"
-    + "console.log(JSON.stringify({ready_count:" + ready.length + ",items:again?[]:"
-    + JSON.stringify(scan) + ",prompt:'整理本地'}))")
-  await writeFile(join(scripts, 'sediment_publish.py'), prelude
-    + "if(args.includes('--target')) console.log(JSON.stringify({ok:true,target:"
-    + JSON.stringify(weekly.target) + "}));else { if(!args.includes('17'))process.exit(2);"
-    + "fs.appendFileSync('log','P');console.log(JSON.stringify({ok:true,summary:'已登记'})) }")
+    + "console.log(JSON.stringify({directory:'local',exported:again||!" + scan.length + "?"
+    + JSON.stringify(ready) + ":[],items:again?[]:" + JSON.stringify(scan) + ",prompt:'整理本地'}))}")
 }
 
 try {
@@ -193,8 +189,7 @@ try {
   for (let i = 0; i < 200 && !plugin.state.weekly?.ok; i++) await wait(50)
   assert.equal(plugin.state.weekly?.ok, true, plugin.state.lastSummary)
   assert.equal(plugin.state.intervalMinutes, 10080)
-  assert.match(calls[0], /groom_sweep\.py.*--fetch.*--apply/)
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 0)
   assert.equal(await readFile(log, 'utf8'), 'S')
   assert.ok(Date.parse(plugin.state.nextRun) - Date.now() > 6 * 86400_000)
   await wait(100)
@@ -207,7 +202,7 @@ try {
   for (let i = 0; i < 100 && !restarted.isRunning(); i++) await wait(50)
   assert.equal(restarted.isRunning(), true)
   assert.equal(restarted.state.nextRun, saved.nextRun)
-  assert.equal(calls.length, 1, '未到下周，重启不补跑')
+  assert.equal(calls.length, 0, '未到下周，重启不补跑')
   const item = { ...record, draft_key: 'new' }
   await stub([], [item])
   model = { ...weekly, model: 'other' }
@@ -220,10 +215,10 @@ try {
   mode = 'workspace-write'
   await restarted.configTick()
   assert.match(JSON.parse(await readFile(stateFile, 'utf8')).lastSummary, /授权会话/)
-  assert.equal(calls.length, 1, '模型变化和只读模式都应在首次收尾前停止')
+  assert.equal(calls.length, 0, '模型变化和只读模式都应在整理前停止')
   mode = 'danger-full-access'
   assert.equal((await restarted.sweep({force:true})).ok, false, '旧授权不能自动获得完全权限')
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 0)
   weekly.sandboxMode = mode
   await enable()
   await restarted.loadConfig()
@@ -233,21 +228,13 @@ try {
   weekly.sandboxMode = mode
   await enable()
   await restarted.loadConfig()
-  assert.equal(await readFile(log, 'utf8'), 'SP')
-  assert.equal(calls.length, 2, '只有待发布清单时不启动模型')
+  assert.equal(await readFile(log, 'utf8'), 'S')
+  assert.equal(calls.length, 0, '只有待打包草稿时不启动模型')
   await stub([record], [item])
   assert.equal((await restarted.sweep()).ok, true)
   assert.match(calls.at(-2), /整理本地/)
   assert.equal(calls.at(-1), 'disposed')
-  assert.equal(await readFile(log, 'utf8'), 'SSP')
-  const originalTarget = weekly.target
-  const missingStatus = { exitCode: 0, stdout: { text: JSON.stringify({
-    ok: true, applied: true, checked: { ok: false, code: 'E_CHECK_PARTIAL' }, results: [],
-  }) } }
-  sweepResult = missingStatus
-  weekly.target = { remote: 'corp', base: 'next', repo: 'codehub.example/team/kb', localOnly: true }
-  await enable()
-  await restarted.loadConfig()
+  assert.equal(await readFile(log, 'utf8'), 'SS')
   agentMode = 'resume'
   const file = record.draft_key + '.case.yaml'
   const sha = createHash('sha256').update(await readFile(join(inbox, file))).digest('hex')
@@ -257,28 +244,7 @@ try {
     companion_sha256: createHash('sha256').update(companion).digest('hex') }], [item])
   assert.equal((await restarted.sweep()).ok, true, restarted.state.lastSummary)
   assert.equal(await readFile(log, 'utf8'), 'SS', '本地整理完成后不调用发布')
-  assert.match(restarted.state.weekly.summary, /1 份草稿待手动提交/)
-  assert.match(restarted.state.weekly.summary, /部分旧 PR 状态未查到/)
-  weekly.target = originalTarget
-  await enable()
-  await restarted.loadConfig()
-  agentMode = 'ok'
-  // 本人修改过 PR，已合入但不能归档旧稿。周任务仍能发布其他就绪案例。
-  sweepResult = { exitCode: 2, stdout: { text: JSON.stringify({
-    ok: false, applied: true, checked: { ok: true }, summary: { failed: 1 },
-    results: [{ draft: 'edited', status: 'head-mismatch', reason: 'PR head 已变化' }],
-  }) } }
-  await stub([], [item])
-  const partial = await restarted.sweep()
-  assert.equal(partial.resultSummary.failed, 1)
-  assert.equal(partial.failures, 0)
-  assert.equal(restarted.state.weekly.ok, true)
-  assert.equal(await readFile(log, 'utf8'), 'SP')
-  sweepResult = missingStatus
-  await stub([], [item])
-  assert.equal((await restarted.sweep()).ok, false)
-  assert.equal(await readFile(log, 'utf8'), '')
-  sweepResult = undefined
+  assert.match(restarted.state.weekly.summary, /新生成 1 个 ZIP/)
   for (agentMode of ['error', 'revoke']) {
     await stub([record], [item])
     assert.equal((await restarted.sweep()).ok, false)

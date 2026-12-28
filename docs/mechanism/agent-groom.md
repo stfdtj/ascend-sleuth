@@ -223,7 +223,9 @@ PR 关闭未合入、查询失败、状态未知、证据缺失或归属不唯�
 
 没有 PR 的本地沉淀部署走 `groom_close_draft.py --no-pr --apply`。明确无复用价值且没有在途 PR 的草稿走 `groom_close_draft.py --archive --reason <原因> --apply`，可恢复材料进入 `.done/`，来源 trace 不改写为正式入库状态。两条旁路都在 close-log 记录模式，正常合入收尾与本地归档不会混为 `covered`。
 
-后台轮次由 `groom_sweep.py` 跑：按 PR 记录查询状态，逐项调用同一收尾入口，结果写 `.groom/sweep-log.jsonl`。输出保留原有顶层字段，并以 `results`、`draft_results` 提供逐稿 `draft/status/reason/merge/submission_id`，`summary` 统计 `completed/ready/pending/failed`。`closed` 只表示草稿已收尾，不表示 PR 被关闭。触发源是 autoclose 插件的定时器（默认 24 小时、开关默认关）或 groom 开场；插件首轮只预览，面板显示逐稿原因和部分失败统计。
+每周任务以 `sediment_auto.py --export` 扫描并打包就绪的本地案例。主检出的 `postmortems/inbox/.groom/exports/` 默认由 Git 忽略。ZIP 名称复用草稿键，包内清单只含草稿键、评估编号和动作。周任务不写 PR 记录，也不执行收尾。
+
+用户手动调用 `groom_sweep.py` 时按 PR 记录查询状态并逐项核对，结果写入 `.groom/sweep-log.jsonl`。默认只预览，加 `--apply` 才会移动匹配草稿并清理。
 
 写状态走 `trace_transition.py`；草稿移进 `.done/` 后可移回恢复。外部来源没有 trace 时只出队、不回写，记录文件不存在时记 `trace-missing`。旧在途 PR 的正文 marker 仍由兼容路径读取；新流程不再从正文或 commit message 重建 marker。`traces/` 与 inbox 不进 git，本地核对与收尾不能伪放进 PR CI 的空运行时目录。
 
@@ -263,7 +265,7 @@ PR 关闭未合入、查询失败、状态未知、证据缺失或归属不唯�
 
 ### 5.1 已落地
 
-Groom 在本地评估草稿、核对变更并保存提交记录。合入后，自动收尾插件按提交记录逐条核对草稿。
+Groom 在本地评估草稿、核对变更并保存提交记录。合入后，用户按提交记录逐条核对草稿。
 
 ### 5.2 蓝图
 
@@ -289,7 +291,7 @@ Groom 在本地评估草稿、核对变更并保存提交记录。合入后，�
 | `scripts/groom_recheck.py` | 本地差异复核与提交绑定 |
 | `scripts/groom_close_after_merge.py` | PR 合入后的统一收尾：核对证据、回写记录、草稿出队，再调清理 |
 | `scripts/groom_close_draft.py` | 单步收尾：记录回写加草稿出队（无 PR 的本地沉淀部署） |
-| `scripts/groom_sweep.py` | 后台轮次：查合入、取证、调收尾入口，写 sweep-log |
+| `scripts/groom_sweep.py` | 手动查合入、取证、调收尾入口，写 sweep-log |
 | `scripts/groom_cleanup.py` | 合入后的快照与评估文件清理 |
 | `scripts/sediment_undo.py` | 撤销一次不成立的沉淀（支持批量） |
 | `scripts/groom_decision.py` | 核对新动作的必填依据，区分提问、暂留和跳过 |

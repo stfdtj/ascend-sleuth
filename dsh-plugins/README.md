@@ -33,7 +33,7 @@
 | 面板包外部契约 | 已安装 DSH 的五条接缝：`webServer.register(route)` 含 prefix、`connection.requestRejection`、client 沙箱的 `styles.insert`、页面产物格式 `__ModuleLoader__.load`、shell 的 `resolve` + `execute` | 同上（末段 DSH 探针；`--selftest-dsh` 自测） |
 | 诊断状态条（独立包） | `dsh-sleuth-copilot` 的浏览器半源码是 `client-src/*.js`（`build.mjs` 拼成 `lib/client.js`），host 半是 `lib/index.js`；席位是 `conversation.input.dock`、`conversation.input.right`、`shell.overlay`；只读 `traces/`、`postmortems/inbox/` 与 `.groom` 评估状态；状态修改仅在用户表单确认后走 `scripts/trace_transition.py`；查合入与提 PR 目标写本地 `.groom/pr-state.json`（走 `scripts/pr_status.py`，带 CAS）；知识库提醒检查只走 `scripts/kb_sync.py --check`（只 fetch、不受「自动检查更新」开关拦；默认以完全权限运行、工作区根指主检出，面板可关掉改跟部署默认档），开关与间隔在知识库页设置，去重记录写主检出 `.local/kb-sync-notify.json`；提 PR / 收尾只生成 prompt | `node dsh-plugins/dsh-sleuth-copilot/test/render-smoke.mjs`（浏览器半逻辑）、`node dsh-plugins/dsh-sleuth-copilot/test/host-smoke.mjs`（真实取数与临时副本写入）；真机渲染仍要人看 |
 | 诊断画布（独立包） | `dsh-sleuth-canvas`：`client-src/*.js` 由 `build.mjs` 拼成生成物 `lib/client.js`，host 半是 `host/index.js`（ESM）；注册 `main` key `sleuth-canvas` + `sidebar.panellist` 同 id（order 40）；只读 `traces/`，不联网、不写仓库 | `node dsh-plugins/dsh-sleuth-canvas/build.mjs --check`、`node dsh-plugins/dsh-sleuth-canvas/test/{host,engine,ui,artifact}.test.mjs`；真机渲染仍要人看 |
-| [自动沉淀与收尾](dsh-sleuth-autoclose/README.md)（独立包） | `dsh-sleuth-autoclose` 默认关闭。在「自动沉淀」页授权后每周整理本机闭环诊断、提交案例 PR 并收尾。旧版授权只运行收尾。配置与运行记录在主检出的 `postmortems/inbox/.groom/` | `node dsh-plugins/dsh-sleuth-autoclose/test/host-smoke.mjs`、`node dsh-plugins/dsh-sleuth-panels/test/autoclose-failure-smoke.mjs` |
+| [自动沉淀](dsh-sleuth-autoclose/README.md)（独立包） | `dsh-sleuth-autoclose` 默认关闭。在「自动沉淀」页授权后每周整理已闭环诊断，将就绪案例写入本地 ZIP。旧授权需重新确认，旧 PR 由用户手动核对。配置与运行记录在主检出的 `postmortems/inbox/.groom/` | `node dsh-plugins/dsh-sleuth-autoclose/test/host-smoke.mjs`、`node dsh-plugins/dsh-sleuth-panels/test/autoclose-failure-smoke.mjs` |
 | 回填指令 | 面板生成并填入输入框的文本：只带界面知道的事实与边界，流程与字段形状指向 skill / reference / 脚本；写入口存在的动作直接写，不生成指令 | `python3 scripts/check_instruction_prompts.py`（dsh-plugins 源码里无 `/skill:`、点名的 skill / 文档路径 / 小节与脚本存在） |
 
 **结果复用窗口**（两个面板同一条约定）：面板取数要起 Python 子进程，而切走 tab 再切回会重新挂载
@@ -116,11 +116,11 @@ B、C、D 三条路用的是同一个插件管理器，差别只在谁去调它�
 或用户在界面上点。三条路装完落在 profile 的状态相同（`dependencies` 与 `dsh.profile.bundles`
 各一条、各一个 generation）；A 路是会话内的动态定义，不落 profile。
 
-**默认装七个包**：面板包、自动收尾插件、vllm-kb 接入插件、诊断状态条、诊断画布、实验台、trace 外置插件。
+**默认装七个包**：面板包、自动沉淀插件、vllm-kb 接入插件、诊断状态条、诊断画布、实验台、trace 外置插件。
 `panel_install.js --all` 与 `skills/preload-panel` 的常驻安装路都按七个包走；七个包分开登记，
 装面板不会带上另外六个。
 
-自动收尾 `dsh-sleuth-autoclose` 单独登记 bundle，面板包不再代插它的行：代插会让这一行按面板包的
+自动沉淀 `dsh-sleuth-autoclose` 单独登记 bundle，面板包不再代插它的行：代插会让这一行按面板包的
 `node_modules` 解析，而面板包以 `link:` 装进 profile 时那里是空的，行会停在「启用但未激活」。
 面板页的开关只启停后台任务。
 

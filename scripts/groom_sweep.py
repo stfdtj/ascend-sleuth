@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-# groom_sweep.py —— 每日自动收尾：查合入 → 取证 → 收尾 → 清理。
+# groom_sweep.py —— 手动批量收尾：查合入 → 取证 → 收尾 → 清理。
 #
-# 为什么需要它：自动任务与 groom 开场都要做同一件事，但不应各自实现一遍判断。
-# 本命令是唯一入口：任务只负责定时，groom 开场与 Copilot 触发也调它。
+# 用户从面板或命令行启动，默认只预览。定时整理不调用本命令。
 #
 # 幂等：已收尾的草稿由 `groom_close_after_merge` 跳过，cleanup 只删匹配记录；
 # 连续跑两次不会重复写 trace 或 close-log。
@@ -378,7 +377,7 @@ def run(args) -> dict:
                        "draft_results": [],
                        "summary": {"completed": 0, "ready": 0, "pending": 0, "failed": 1},
                        "error": {"code": check.get("code"), "message": check.get("message")},
-                       "note": "记录写入失败或冲突，本轮停止自动收尾"}
+                       "note": "记录写入失败或冲突，本轮停止收尾"}
             _append_log(inbox, payload, args.source)
             return payload
     if args.fetch:
@@ -430,6 +429,9 @@ def run(args) -> dict:
                 # 清掉旧 SHA：git 找到的只算疑似，不能当记录里的可信合入。
                 merged[key] = dict(entry, state="merged", merge_commit="")
                 git_suspected.add(key)
+    # 面板只处理用户预览过的提交。保留完整台账供下方同一 PR 的身份与状态核验。
+    if selected := getattr(args, "submission_id", None):
+        merged = {key: entry for key, entry in merged.items() if entry.get("submission_id") in selected}
     groups = _groups(merged)
     cleaned = _cleaned_items(inbox)
     results = []
@@ -542,10 +544,11 @@ def run(args) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="每日自动收尾：查合入、取证、收尾并清理")
+    ap = argparse.ArgumentParser(description="手动批量收尾：查合入、取证、收尾并清理")
     ap.add_argument("--repo", default=None, help="主检出绝对路径（默认当前目录）")
     ap.add_argument("--apply", action="store_true", help="真正收尾；不给只打印计划")
     ap.add_argument("--fetch", action="store_true", help="先 git fetch 再查")
+    ap.add_argument("--submission-id", action="append", help="仅处理指定提交记录，可重复")
     ap.add_argument("--no-check", action="store_true", help="不调用 pr_status 查合入状态")
     ap.add_argument("--no-cleanup", action="store_true", help="收尾后不调用清理")
     ap.add_argument("--allow-git-only", action="store_true",

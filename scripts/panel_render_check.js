@@ -5154,7 +5154,7 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
         ok: true, root: '/demo', remotes: [{ name: 'corp', repo: 'codehub.example/team/kb', base: 'main', branches: ['main'] }],
       }
       if (method === 'ascend-autoclose-config') return { ok: true, scope: {
-        target: { remote: 'corp', base: 'next', repo: 'codehub.example/team/kb', localOnly: true },
+        target: { remote: 'corp', base: 'next', repo: 'codehub.example/team/kb', exportDir: '.local/exports' },
         provider: 'local', model: 'demo', sandboxMode: 'workspace-write',
       } }
       if (method === 'ascend-kb-health') {
@@ -5196,11 +5196,11 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     expect('切到「自动沉淀」子页', ac.text.includes('自动沉淀') && ac.text.includes('每周一次'), ac.text.slice(0, 160))
     expect('自动沉淀能从本机选择整理远端', ac.text.includes('corp · codehub.example/team/kb')
       && ac.text.includes('保存远端') && ac.text.includes('/demo'), ac.text.slice(0, 400))
-    expect('知识库远端不支持提单时可开启本地整理', ac.text.includes('开启本地整理')
-      && ac.text.includes('corp / next') && !/授权提 PR|专用分支|undefined/.test(ac.text), ac.text.slice(0, 400))
-    expect('自动收尾失败项有状态文案', /FAILURE_LABELS/.test(ascSrc) && /statusText\(item\)/.test(ascSrc))
-    expect('自动收尾有首跑确认/立即运行/删除清单/数据来源',
-      /confirmFirstRun/.test(ascSrc) && /runNowPlugin/.test(ascSrc)
+    expect('开启本地整理前展示 ZIP 目录', ac.text.includes('开启本地整理')
+      && ac.text.includes('.local/exports') && ac.text.includes('corp / next') && !/授权提 PR|专用分支|undefined/.test(ac.text), ac.text.slice(0, 400))
+    expect('旧 PR 收尾失败项有状态文案', /FAILURE_LABELS/.test(ascSrc) && /statusText\(item\)/.test(ascSrc))
+    expect('手动收尾有预览、确认和删除清单，周任务可立即执行',
+      ac.text.includes('手动核对旧 PR 并预览收尾') && ascSrc.includes("manualClose('apply')") && /runNowPlugin/.test(ascSrc)
       && /lastCleanup/.test(ascSrc) && /数据来源/.test(ascSrc))
 
     // 缺视图的那一页要显式点名：默认子页由整页自己登记，拿它验不出「没接上」。
