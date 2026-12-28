@@ -5413,7 +5413,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         const repo = (plugin && plugin.repo) || '<主检出>'
         const merge = item.mergeCommit || '<合入提交>'
         return 'python scripts/groom_close_after_merge.py --repo "' + repo + '" --merge '
-          + merge + ' --draft-key ' + item.draft
+          + merge + ' --pr-head <平台返回的最新提交> --draft-key ' + item.draft
           + (item.url ? ' --pr-url "' + String(item.url).replace(/"/g, '\\"') + '"' : '') + ' --apply'
       }
       const copyText = (text, key) => {
@@ -5425,98 +5425,31 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           }
         } catch (e) { /* 剪贴板不可用：不报错 */ }
       }
-      const saveConfig = patch => {
+      const saveConfig = async (patch, note = '已保存，最多 30 秒生效') => {
         if (saving) return
         setSaving(true)
         setConfigError('')
         setConfigNote('')
-        host.call('ascend-autoclose-config', {
-          sessionId: sessionId || null, action: 'save', ...patch,
-        })
-          .then(r => {
-            setSaving(false)
-            if (r && r.ok) {
-              setConfig(r)
-              setTarget(null)
-              setConfigNote('已保存，最多 30 秒生效')
-              setRefreshToken(token => token + 1)
-            } else {
-              setConfigError((r && r.error) || '保存失败')
-            }
+        try {
+          const r = await host.call('ascend-autoclose-config', {
+            sessionId: sessionId || null, action: 'save', ...patch,
           })
-          .catch(() => {
-            setSaving(false)
-            setConfigError('保存失败')
-          })
+          if (!r?.ok) return setConfigError(r?.error || '保存失败')
+          setConfig(r)
+          setTarget(null)
+          setConfigNote(r.message || note)
+          setRefreshToken(token => token + 1)
+        } catch {
+          setConfigError('保存失败')
+        } finally {
+          setSaving(false)
+        }
       }
-      const resumePlugin = () => {
-        if (saving) return
-        setSaving(true)
-        setConfigError('')
-        setConfigNote('')
-        host.call('ascend-autoclose-config', {
-          sessionId: sessionId || null, action: 'save', resume: true,
-        })
-          .then(r => {
-            setSaving(false)
-            if (r && r.ok) {
-              setConfigNote('已请求恢复，最多 30 秒生效')
-              setRefreshToken(token => token + 1)
-            } else {
-              setConfigError((r && r.error) || '恢复失败')
-            }
-          })
-          .catch(() => {
-            setSaving(false)
-            setConfigError('恢复失败')
-          })
-      }
-      const runNowPlugin = () => {
-        if (saving) return
-        setSaving(true)
-        setConfigError('')
-        setConfigNote('')
-        host.call('ascend-autoclose-config', {
-          sessionId: sessionId || null, action: 'save', runNow: true,
-        })
-          .then(r => {
-            setSaving(false)
-            if (r && r.ok) {
-              setConfigNote(plugin && plugin.paused
-                ? '已请求立即运行；暂停状态下只跑这一轮，恢复调度请用「恢复调度」'
-                : '已请求立即运行，最多 30 秒生效')
-              setRefreshToken(token => token + 1)
-            } else {
-              setConfigError((r && r.error) || '运行请求失败')
-            }
-          })
-          .catch(() => {
-            setSaving(false)
-            setConfigError('运行请求失败')
-          })
-      }
-      const confirmFirstRun = () => {
-        if (saving) return
-        setSaving(true)
-        setConfigError('')
-        setConfigNote('')
-        host.call('ascend-autoclose-config', {
-          sessionId: sessionId || null, action: 'save', confirmFirstRun: true,
-        })
-          .then(r => {
-            setSaving(false)
-            if (r && r.ok) {
-              setConfigNote('已确认，最多 30 秒开始执行')
-              setRefreshToken(token => token + 1)
-            } else {
-              setConfigError((r && r.error) || '确认失败')
-            }
-          })
-          .catch(() => {
-            setSaving(false)
-            setConfigError('确认失败')
-          })
-      }
+      const resumePlugin = () => saveConfig({ resume: true }, '已请求恢复，最多 30 秒生效')
+      const runNowPlugin = () => saveConfig({ runNow: true }, plugin?.paused
+        ? '已请求立即运行，暂停期间只跑这一轮。恢复调度请用「恢复调度」'
+        : '已请求立即运行，最多 30 秒生效')
+      const confirmFirstRun = () => saveConfig({ confirmFirstRun: true }, '已确认，最多 30 秒开始执行')
       const hint = { color: T.text2, fontSize: 'var(--t-tiny)', lineHeight: 1.6 }
       const card = { marginTop: 14, padding: '16px 18px', border: '1px solid ' + T.border,
                      borderRadius: 'var(--r-md)', background: T.bg, boxShadow: 'var(--elev-1)' }
@@ -5566,7 +5499,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           borderRadius: 'var(--r-sm)', background: T.bg2, fontSize: 'var(--t-sm)', lineHeight: 1.6, color: T.text2 } },
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
             React.createElement('span', { style: { fontSize: 'var(--t-lg)', fontWeight: 700, color: T.text } },
-              '每周一次 · ' + (weekly ? '已开启' : '已关闭')),
+              weekly ? '每周一次 · 已授权提 PR' : cfg.enabled ? '仅自动收尾 · 未授权提 PR' : '每周一次 · 已关闭'),
             React.createElement('button', {
               type: 'button', role: 'switch', 'aria-checked': weekly, 'aria-label': '自动沉淀',
               disabled: saving || (!weekly && !dest),
@@ -5587,6 +5520,13 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           latest ? React.createElement('div', { style: { marginTop: 8, color: latest.ok === false ? T.error : T.text } },
             '上次执行　' + new Date(latest.at).toLocaleString() + '　' + latest.summary,
             latest.url ? '　' + latest.url : '') : null,
+          weekly && (latest?.ok === false || data.attempt) ? React.createElement('button',
+            { type: 'button', disabled: saving, style: btnGhost, onClick: resumePlugin }, '重试本周整理') : null,
+          weekly && data.attempt ? React.createElement('div', { style: { marginTop: 8 } },
+            data.attempt.repo + ' · ' + data.attempt.login + ' · ' + data.attempt.head.slice(0, 12)
+            + ' 尚未完成登记。请先重试。仍失败时可只补录原 PR 链接，未查到 PR 就结束这次尝试。分支和草稿都会保留。',
+            React.createElement('button', { type: 'button', disabled: saving, style: btnGhost,
+              onClick: () => saveConfig({ resolveHead: data.attempt.head }) }, '核对原 PR 并结束本次尝试')) : null,
           configNote ? React.createElement('div', null, configNote) : null,
           configError ? React.createElement('div', { style: { color: T.error } }, configError) : null),
         React.createElement('details', { style: { marginTop: 8, fontSize: 'var(--t-sm)', color: T.text2 } },

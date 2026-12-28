@@ -975,7 +975,8 @@ def _check_group_key(pr: dict, adapters: list) -> tuple:
 
 
 def _pr_link(pr: dict) -> str:
-    return re.split(r"[?#]", str(pr.get("url") or "").strip(), 1)[0].rstrip("/")
+    url = re.split(r"[?#]", str(pr.get("url") or "").strip(), 1)[0].rstrip("/")
+    return re.sub(r"(/(?:pulls?|merge_requests)/\d+)/(?:files|commits|diffs|checks|changes)(?:/.*)?$", r"\1", url)
 
 
 def _notice_key(pr: dict):

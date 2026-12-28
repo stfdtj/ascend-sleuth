@@ -11,6 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import _trace_state as state
+from _trace_content import REVISION_KINDS, WRITABLE_FIELDS
 from _cli import emit, main_entry
 from _settings import load_settings, normalize_target
 from _yaml import load_text
@@ -20,28 +21,33 @@ from groom_common import (
     assessment_matches_draft, draft_cases, find_drafts, load_assessment,
     normalize_commit, shared_inbox, stable_sha,
 )
-from groom_decision import REQUIRED
+from groom_decision import LOCAL_REASONS, REQUIRED
 from groom_status import status_rows
 from pr_status import load_ledger
 from sediment_batch import _produced_only, mark_submitted
 
 REFERENCE = "skills/knowledge-groom/references/sediment-auto.md"
-LOCAL = {
-    "skipped": "no-increment", "local_only": "local-only",
-    "question": "pending-human-review", "deferred": "evidence-insufficient",
-}
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # 诊断材料与回报有变化才重看。写回、更新时间、报告生成进度、模型账单都不算事实。
-FACTS = (
-    "summary", "ending", "active_case", "feedback", "reports", "reviews",
+FACTS = WRITABLE_FIELDS + (
+    "ending", "active_case", "feedback", "reports", "reviews",
     "sediment_candidates", "evidence", "severity", "fix_emitted", "domain", "layer",
     "detected_framework", "detected_platform", "detected_category", "workload_type",
-    "cases_used", "excluded_cases", "root_cause", "fix",
+    "cases_used", "excluded_cases", "root_cause", "fix", "root_cause_domain",
+    "root_cause_layer", "topology", "nodes",
 )
+
+
+def _revisions(doc):
+    return [e for e in doc.get("revisions") or []
+            if e.get("kind") in REVISION_KINDS and e["kind"] != "sediment_changed"]
 
 
 def fingerprint(doc, path):
     facts = {k: doc[k] for k in FACTS if doc.get(k) not in (None, "", [], {})}
+    revisions = _revisions(doc)
+    if revisions:
+        facts["revisions"] = revisions
     facts["trace"] = [e for e in doc.get("trace") or [] if e.get("action") != "report"]
     # 只读同一诊断的本地报告，不跟随材料中的任意路径。缺报告仍可用诊断事实。
     report = path.with_suffix(".report.md")
@@ -111,6 +117,9 @@ def closed(doc):
             return False
         # 重复命中同一案例时也不能沿用上次成功。没有可比时间的旧记录按事件先后核对。
         since = max(state._event_ms(fb["pendingSince"]) or 0, (_time(events[hit]) or 0) if hit >= 0 else 0)
+        if hit >= 0 and not _time(events[hit]) and last < hit and any(
+                e.get("action") == "hit" for e in events[:hit]):
+            return False
         if since and ((not answered and not event) or (answered and answered < since)):
             return False
     return True
@@ -140,7 +149,7 @@ def _after_promotion(doc, history):
         return False
     events = (doc.get("reports") or []) + (doc.get("reviews") or [])
     events += [e for e in doc.get("trace") or [] if e.get("action") in ("user", "feedback")]
-    events += [e for e in doc.get("revisions") or [] if e.get("kind") == "fact_corrected"]
+    events += _revisions(doc)
     if isinstance(doc.get("feedback"), dict):
         events.append(doc["feedback"])
     return any((_time(e) or 0) > at for e in events)
@@ -191,7 +200,7 @@ def _checked(draft, doc):
                 and all((assessment.get("basis") or {}).get(k) for k in REQUIRED[action])
                 and (action != "variant" or assessment.get("candidate_case") in candidates)
                 and binding["sha256"] not in candidates.values())
-    return group in LOCAL and gate.get("blocked_reason") == LOCAL[group]
+    return group in LOCAL_REASONS and gate.get("blocked_reason") == LOCAL_REASONS[group]
 
 
 class Batch:
@@ -250,7 +259,10 @@ class Batch:
                 return None
             old = self.drafts[other][0]
             # 上轮评估后、登记前现场补了材料。只允许越过可核对来源的自动原稿。
-            if not _owned(old, sid) or not _checked(old, load_assessment(self.inbox, other)):
+            if not _owned(old, sid):
+                return None
+            prior = load_assessment(self.inbox, other)
+            if prior and not _checked(old, prior):
                 return None
 
         item = {"session_id": sid, "fingerprint": fp, "draft_key": key}
@@ -314,9 +326,9 @@ class Batch:
                     continue
                 item, draft, doc, submitted, _ = inspected
                 if not draft or not doc:
-                    work.append(item)
+                    work.append(dict(item, step="resume", file=draft.case_path.name) if draft else item)
                 elif not _checked(draft, doc):
-                    work.append(dict(item, step="refresh"))
+                    work.append(dict(item, step="refresh", file=draft.case_path.name))
                 elif not submitted:
                     work.append(dict(item, step="record"))
                 elif doc["assessment"]["disposition"] == "ready":
@@ -342,7 +354,7 @@ class Batch:
                 if group == "ready":
                     eligible.append(item)
                 elif group == "stale":
-                    work.append(dict(item, step="refresh"))
+                    work.append(dict(item, step="refresh", file=self.drafts[item["draft_key"]][0].case_path.name))
         items = eligible if ready else work
         prompt = ""
         if not ready and items:

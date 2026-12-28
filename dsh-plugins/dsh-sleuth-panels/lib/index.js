@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:7cf0125b8094)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:5b6e2c8cb59a)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,12 +134,20 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:7cf0125b8094) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:5b6e2c8cb59a) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
     const sessions = ctx.get('sessions')
-    const shell = ctx.get('shell')
+    const service = ctx.get('shell')
+    // 热加载时宿主可能只提供 execute，常驻包已提供 run。
+    const shell = service?.execute && !service.run ? {
+      resolve: spec => service.resolve(spec),
+      async run(spec) {
+        const task = await service.execute(spec)
+        return typeof task.result === 'function' ? task.result() : task
+      },
+    } : service
     // 会话的沙箱档位由 sandbox-policy 服务解析（显式授予 > 会话最后一条 sandbox/mode 事件 > 部署默认）。
     // 服务缺席时下面退回写死的 workspace-write，行为与改动前一致。
     const sandboxPolicySvc = ctx.get('sandboxPolicy')
@@ -158,7 +166,7 @@ return {
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
-    const PANEL_VERSION = '0.11.35'
+    const PANEL_VERSION = '0.11.36'
     const PANEL_VERSION_KNOWN = /^\d+\.\d+/.test(PANEL_VERSION)
 
     // fs 缺失时**只降级依赖它的功能**，不再让整个插件静默不注册。
@@ -1084,6 +1092,15 @@ return {
       }
       const root = caps.writeRoot || cwd
       const raw = await readRawAutoCloseConfig(root)
+      if (args.resolveHead) {
+        if (!raw.enabled || !/^\d+$/.test(raw.weekly?.id) || !/^[0-9a-f]{40}$/.test(args.resolveHead)) {
+          return { ok: false, error: '授权或提交已变化，请刷新' }
+        }
+        const result = await runTraceScript(sessionId, [root + '/scripts/sediment_publish.py', '--repo', root,
+          '--json', '--grant', raw.weekly.id, '--resolve-attempt', args.resolveHead], true)
+        if (!result.ok) return { ok: false, error: result.message || '未能核对原 PR，已保留记录' }
+        return { ok: true, ...(await loadAutoCloseConfig(root)), message: result.summary }
+      }
       if (args.weekly === true) {
         const shown = await weeklyTarget(root, sessionId)
         if (!shown.ok || JSON.stringify(args.scope) !== JSON.stringify(shown.scope)) {
@@ -1131,6 +1148,11 @@ return {
       const out = { ok: true, merged: [], pending: [], noDraft: [], closed: [],
                     last: null, failures: 0, log: [], counts: {}, manualErrors: [],
                     lastCleanup: null, cleanupEntries: [] }
+      try {
+        const path = await fs.resolve('postmortems/inbox/.groom/weekly-attempt.json', { cwd })
+        const a = JSON.parse(await fs.readText(path))
+        if (a.head && !a.done) out.attempt = { head: a.head, repo: a.target.repo, login: a.target.login }
+      } catch { /* 尚无发布记录 */ }
       let doneKeys = new Set()
       try {
         const doneTarget = await fs.resolve('postmortems/inbox/.done', { cwd })

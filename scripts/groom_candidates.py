@@ -498,8 +498,6 @@ def main():
             "pool_size": pool_size,
             "omitted_candidates": omitted,
             "instructions": {
-                "compare_each_candidate": True,
-                "must_cover_all_candidates": True,
                 "actions": list(ACTIONS),
                 "conservative_rule": (
                     "综合所有候选输出一个 final_decision。更新须有本次同因证据、增量、操作前可区分的条件。"

@@ -136,6 +136,7 @@
         const repo = String(pr.repo || '').trim().toLowerCase()
         const number = pr.number === null || pr.number === undefined ? '' : String(pr.number).trim()
         const url = String(pr.url || '').trim().split(/[?#]/)[0].replace(/\/+$/, '')
+          .replace(/(\/(?:pulls?|merge_requests)\/\d+)\/(?:files|commits|diffs|checks|changes)(?:\/.*)?$/, '$1')
         if (url) return 'url|' + url + '|' + repo + '|' + number
         const platform = String(pr.platform || '').trim()
         return 'no-url|' + platform + '|' + repo + '|' + number

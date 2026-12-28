@@ -38,7 +38,7 @@ from _yaml import load_file
 from exec_log_path import log_lock
 from groom_common import (
     TERMINAL_ACTIONS, assessment_guard, assessment_path, dump_json, load_json, normalize_commit, now_iso,
-    repo_root, sanitize_key, shared_inbox, short_sha,
+    log_entries, repo_root, sanitize_key, shared_inbox, short_sha,
 )
 from groom_recheck import check as recheck_check
 from groom_snapshot import cleanup_snapshot
@@ -94,29 +94,39 @@ def _eligible(marker):
     return str(marker.get("human_decision") or "") in TERMINAL_DECISIONS
 
 
-def _scan_references(inbox: Path, repo: Path, exclude_paths=()):
-    """返回 (commits, unreadable)。commits 已归一成全长 sha。"""
+def _scan_references(inbox: Path, repo: Path, exclude_paths=(), latest=None):
+    """定向清理和无主快照清理都要保留评估、手动工作单和周任务在用的快照。"""
     commits, unreadable = set(), []
-    assess_dir = inbox / ".groom" / "assessments"
-    if not assess_dir.is_dir():
-        return commits, unreadable
-    for path in sorted(assess_dir.glob("*.yaml")):
-        if path in exclude_paths:
-            continue
+    base = inbox / ".groom"
+    runs = base / "runs"
+    paths = [p for p in (base / "assessments").glob("*.yaml") if p not in exclude_paths]
+    paths.extend(runs.glob("*/work-orders.json"))
+    for run in runs.glob("weekly-*"):
+        # 每批共用一份快照。缺失时逐份读工作单，不把临时输入当工作单。
+        snapshot = run / "snapshot.json"
+        if snapshot.exists():
+            paths.append(snapshot)
+        else:
+            paths.extend(run.glob("auto-*.json"))
+    if latest and latest.exists():
+        paths.append(latest)
+    resolved = {}
+    for path in sorted(paths):
         try:
-            doc = load_file(path)
+            if path.suffix == ".yaml":
+                raw = load_file(path)["provenance"]["compared_against_commit"]
+            else:
+                doc = load_json(path)
+                raw = doc["commit"] if path.name in ("snapshot.json", "latest.json") else doc["snapshot"]["commit"]
+            if not raw:
+                raise ValueError("缺少快照提交")
+            if raw not in resolved:
+                resolved[raw] = normalize_commit(repo, str(raw))
+            if not resolved[raw]:
+                raise ValueError("快照提交无法解析")
+            commits.add(resolved[raw])
         except Exception:
             unreadable.append(path.name)
-            continue
-        if not isinstance(doc, dict):
-            unreadable.append(path.name)
-            continue
-        raw = (doc.get("provenance") or {}).get("compared_against_commit")
-        if not raw:
-            continue
-        normalized = normalize_commit(repo, str(raw))
-        if normalized:
-            commits.add(normalized)
     return commits, unreadable
 
 
@@ -170,19 +180,8 @@ def _previously_deleted(inbox: Path) -> dict:
     只认带身份的记录；旧日志只有 key、没有评估 ID 与内容指纹，不能证明本次该删的
     就是那一份，所以不据此判「已删」。
     """
-    path = inbox / ".groom" / "cleanup-log.jsonl"
     done = {}
-    if not path.is_file():
-        return done
-    try:
-        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
-        return done
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
+    for obj in log_entries(inbox, "cleanup-log.jsonl"):
         deleted = obj.get("deleted") if isinstance(obj.get("deleted"), dict) else {}
         for rec in deleted.get("assessment_records") or []:
             key = str(rec.get("draft") or "")
@@ -325,7 +324,7 @@ def _delete_snapshots(inbox: Path, repo: Path, eligible, report: dict, apply: bo
         report["ok"] = False
         report["findings"].append({
             "severity": "error", "code": "unreadable-assessment",
-            "message": f"有 {len(unreadable)} 份评估读不出来（{', '.join(unreadable)}），"
+            "message": f"有 {len(unreadable)} 份评估或工作单的快照引用无法确认（{', '.join(unreadable)}），"
                        "无法判断快照是否仍被引用——本轮不删快照"})
         return
 
@@ -339,7 +338,7 @@ def _delete_snapshots(inbox: Path, repo: Path, eligible, report: dict, apply: bo
             continue
         if commit in still_used:
             report["skipped_snapshots"].append(
-                {"commit": commit[:12], "reason": "仍被其他评估引用"})
+                {"commit": commit[:12], "reason": "仍被其他评估或工作单引用"})
             continue
         found = _find_snapshots(inbox, snapshot_dir, commit)
         if not found:
@@ -436,38 +435,6 @@ def _clean_temp_files(inbox: Path, apply: bool, report: dict, keep_hours: float)
             str(path.relative_to(inbox)).replace("\\", "/"))
 
 
-def _referenced_snapshot_commits(inbox: Path, repo: Path, base: Path) -> tuple:
-    """所有还在被引用的快照 commit：评估记录、工作单、latest.json。"""
-    commits, unreadable = _scan_references(inbox, repo)
-    runs = inbox / ".groom" / "runs"
-    if runs.is_dir():
-        for path in sorted(runs.glob("*/work-orders.json")):
-            try:
-                doc = load_json(path) or {}
-            except Exception:
-                # 工作单读不出：它可能引用某个快照，视为引用未知，整轮不删无主快照。
-                unreadable.append(path.name)
-                continue
-            raw = (doc.get("snapshot") or {}).get("commit") if isinstance(doc, dict) else None
-            if raw:
-                normalized = normalize_commit(repo, str(raw))
-                if normalized:
-                    commits.add(normalized)
-    latest = base / "latest.json"
-    if latest.exists():
-        try:
-            doc = load_json(latest) or {}
-        except Exception:
-            unreadable.append(latest.name)
-            doc = {}
-        raw = doc.get("commit") if isinstance(doc, dict) else None
-        if raw:
-            normalized = normalize_commit(repo, str(raw))
-            if normalized:
-                commits.add(normalized)
-    return commits, unreadable
-
-
 def _clean_orphan_snapshots(inbox: Path, repo: Path, apply: bool, report: dict,
                             snapshot_dir, branch: str, cleanup_snapshot_fn,
                             keep_hours: float):
@@ -475,7 +442,7 @@ def _clean_orphan_snapshots(inbox: Path, repo: Path, apply: bool, report: dict,
     base = Path(snapshot_dir) if snapshot_dir else (inbox / ".groom" / "snapshots")
     if not base.is_dir():
         return
-    referenced, unreadable = _referenced_snapshot_commits(inbox, repo, base)
+    referenced, unreadable = _scan_references(inbox, repo, latest=base / "latest.json")
     if unreadable:
         report["ok"] = False
         report["findings"].append({

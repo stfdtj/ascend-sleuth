@@ -13,7 +13,7 @@ from groom_common import (
     source_changed, case_fingerprint, compute_assessment_id, draft_cases, dump_json, find_drafts,
     load_json, now_iso, rotate_submission, shared_inbox, stable_sha, update_assessment,
 )
-from groom_decision import ACTIONS, LABELS, assessment_for, decision_errors
+from groom_decision import ACTIONS, LABELS, assessment_for, decision_errors, review_status
 from _cli import main_entry
 
 LEGACY_ACTIONS = ("new_pattern", "variant", "covered")
@@ -82,17 +82,10 @@ def apply_answer(doc, action, candidate, by, note, *, expected_id=None, basis=No
                     "rationale": note or assessment.get("rationale") or "操作者已澄清分类",
                     "review_reasons": [], "question": ""}
 
-    previous = {
-        "assessment_id": previous_id,
-        "proposed_novelty": assessment.get("proposed_novelty"),
-        "candidate_case": assessment.get("candidate_case"),
-        "confidence": assessment.get("confidence"),
-        "review_required": assessment.get("review_required"),
-        "question": assessment.get("question"),
-        "impact": assessment.get("impact"),
-        "rationale": assessment.get("rationale"),
-        "basis": assessment.get("basis"),
-    }
+    previous = {key: assessment.get(key) for key in (
+        "proposed_novelty", "candidate_case", "confidence", "review_required",
+        "question", "impact", "rationale", "basis")}
+    previous["assessment_id"] = previous_id
     answer_id = stable_sha({
         "schema": "groom-answer-id/v1",
         "request": request,
@@ -130,18 +123,7 @@ def apply_answer(doc, action, candidate, by, note, *, expected_id=None, basis=No
     provenance["recorded_at"] = now
     doc["provenance"] = provenance
 
-    if provenance.get("snapshot_authoritative") is False:
-        doc["review_state"] = "deferred"
-        doc["promotion_gate"] = {"allowed": False, "blocked_reason": "stale-snapshot"}
-    elif assessment["disposition"] in ("skipped", "deferred", "local_only"):
-        doc["review_state"] = assessment["disposition"]
-        block = {"skipped": "no-increment", "deferred": "evidence-insufficient",
-                 "local_only": "local-only"}[doc["review_state"]]
-        doc["promotion_gate"] = {"allowed": False, "blocked_reason": block}
-    else:
-        doc["review_state"] = "ready"
-        doc["promotion_gate"] = {"allowed": True, "blocked_reason": None}
-
+    doc.update(review_status(assessment, authoritative=provenance.get("snapshot_authoritative", True)))
     human = doc.get("human_decision") or {}
     doc["human_decision_valid"] = bool(
         human

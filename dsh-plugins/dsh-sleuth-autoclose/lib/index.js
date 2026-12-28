@@ -19,7 +19,7 @@ import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { weeklyRun } from './weekly.js'
+import { untilStopped, weeklyAccess, weeklyRun } from './weekly.js'
 
 const MAX_FAILURES = 3
 const STATE_FILE = 'autoclose-state.json'
@@ -164,7 +164,7 @@ export function apply(ctx, config = {}) {
     if (!root) return false
     // 先放主检出回退值：python 缺失时后续分支仍能读写状态与配置。
     if (!inboxPath) setInbox(join(root, 'postmortems', 'inbox'))
-    if (!repo || !pythonInfo) return false
+    if (!repo || !pythonInfo || deploymentPolicy().mode === 'read-only') return false
     const script = join(repo, 'scripts', 'shared_dir.py')
     if (!(await usableFile(script))) return false
     try {
@@ -258,7 +258,7 @@ export function apply(ctx, config = {}) {
         for (const session of sessions.list() || []) {
           const cwd = session && (session.header && session.header.cwd
             ? session.header.cwd : session.cwd)
-          if (!cwd) continue
+          if (!cwd || ![repo, mainRoot].some(root => root && resolve(cwd) === resolve(root))) continue
           const policy = policyFor(session)
           if (policy) return policy
         }
@@ -268,6 +268,7 @@ export function apply(ctx, config = {}) {
     }
     const policy = policyFor(null)
     if (policy) return policy
+    if (weekly) return { mode: 'read-only' }
     return { mode: 'workspace-write', workspaceRoot: mainRoot || repo }
   }
 
@@ -480,7 +481,7 @@ export function apply(ctx, config = {}) {
   }
 
   async function saveState() {
-    if (!statePath) return
+    if (!statePath || deploymentPolicy().mode === 'read-only') return
     // 停用或暂停时不留下次运行时间，否则面板会显示一个永远不会发生的计划。
     // 暂停分支覆盖 sweep 置 paused 后、scheduleNext 清空前退出宿主的竞态窗口。
     state.nextRun = state.enabled && !state.paused
@@ -500,14 +501,16 @@ export function apply(ctx, config = {}) {
   async function runShell(command) {
     const shell = shellService()
     if (shell === undefined) throw new Error('shell 服务不可用')
+    const signal = controller?.signal
+    signal?.throwIfAborted()
     const request = {
-      command,
+      command, signal,
       // cwd 落在主检出：worktree 检出在沙箱根之外时，cwd 本身可能被拒；
       // `--repo` 仍显式指向要处理的检出，脚本从那里读、写共享 inbox。
       workdir: mainRoot || repo,
       timeoutMs,
-      stdoutMaxBytes: 2 * 1024 * 1024,
-      env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      stdoutMaxBytes: 8 * 1024 * 1024,
+      env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', GIT_TERMINAL_PROMPT: '0' },
       // 插件没有会话上下文，必须显式给沙箱策略；写入根用主检出，
       // 让 shared_dir.py 解析出的 inbox / traces 与临时 checkout 都落在可写范围内。
       sandboxPolicy: deploymentPolicy(),
@@ -515,12 +518,12 @@ export function apply(ctx, config = {}) {
     // 与面板的 shell.run(shell.resolve({...})) 保持同一条通路；直接传裸 spec
     // 在部分 DSH 版本上不会补全请求字段，沙箱与命令都可能没按预期生效。
     const spec = typeof shell.resolve === 'function' ? shell.resolve(request) : request
-    if (typeof shell.run === 'function') return shell.run(spec)
-    if (typeof shell.execute === 'function') {
-      const execution = await shell.execute(spec)
-      return typeof execution.result === 'function' ? await execution.result() : execution
-    }
-    throw new Error('shell 服务既没有 run 也没有 execute')
+    if (typeof shell.run === 'function' && (!signal || !shell.execute)) return untilStopped(shell.run(spec), signal)
+    if (typeof shell.execute !== 'function') throw new Error('shell 服务既没有 run 也没有 execute')
+    const pending = Promise.resolve(shell.execute(spec))
+    const execution = await untilStopped(pending, signal, () => pending.then(task => task.cancel?.()))
+    const result = typeof execution.result === 'function' ? execution.result() : execution
+    return untilStopped(result, signal, () => execution.cancel?.())
   }
 
   // 新契约的 results 与 draft_results 都是逐稿列表；旧契约按 PR 分组，drafts 里
@@ -638,6 +641,7 @@ export function apply(ctx, config = {}) {
     // 改间隔、周期触发、手动调用共用这一道在途保护：同一插件同时只跑一轮 sweep。
     if (sweeping) return { ok: false, skipped: true, reason: 'in-flight' }
     sweeping = true
+    let timeout
     // 暂停中的「立即运行一次」只跑这一轮，成功也不能抹掉暂停时的连续失败计数；
     // 清零留给恢复调度/resume。
     const keepPausedCount = state.paused && options.force
@@ -674,17 +678,20 @@ export function apply(ctx, config = {}) {
       if (grant && !options.force) state.weekly = { id: grant.id, at: state.lastRun, summary: '正在同步 PR' }
       const preview = !grant && state.firstRunConfirmed !== true
       try {
+        let access
         if (grant) {
-          const current = JSON.parse(await readFile(configPath, 'utf8'))
-          if (current.enabled !== true || current.weekly?.id !== grant.id) {
-            return { ok: false, skipped: true, reason: 'disabled' }
-          }
+          controller = new AbortController()
+          timeout = setTimeout(() => controller.abort(), timeoutMs)
+          access = weeklyAccess(ctx, mainRoot || repo, inboxPath, grant, commandOf(pythonInfo),
+            controller.signal, runShell, deploymentPolicy)
+          await access.authorize()
         }
         const script = `${repo.replace(/[\\/]+$/, '')}/scripts/groom_sweep.py`
         const command = (grant ? `${commandOf(pythonInfo)} scripts/groom_sweep.py --repo .`
           : `${commandOf(pythonInfo)} "${script}" --repo "${repo}"`) + ' --fetch --source plugin --json'
           + (preview ? '' : ' --apply')
         const result = await runShell(command)
+        controller?.signal.throwIfAborted()
         const text = String(result?.stdout?.text || '')
         try {
           payload = JSON.parse(text)
@@ -752,8 +759,6 @@ export function apply(ctx, config = {}) {
           if (grant && !options.force && !disposed) {
             state.weekly = { id: grant.id, at: state.lastRun, summary: '正在整理' }
             await saveState()
-            controller = new AbortController()
-            const timeout = setTimeout(() => controller.abort(), timeoutMs)
             try {
               // 平台已确认状态时，个别旧稿无法归档只影响该稿。保留失败详情，
               // 继续扫描其他诊断，避免旧稿每周都让整个任务暂停。
@@ -764,7 +769,7 @@ export function apply(ctx, config = {}) {
                 throw new Error('PR 状态未能同步，本轮暂停发布')
               }
               const outcome = await weeklyRun(ctx, mainRoot || repo, inboxPath, grant,
-                pythonInfo, controller.signal)
+                access, controller.signal)
               Object.assign(state.weekly, { summary: outcome.summary, url: outcome.url || '', ok: true })
             } catch (error) {
               state.lastOk = false
@@ -772,9 +777,6 @@ export function apply(ctx, config = {}) {
               state.weekly.summary = controller.signal.aborted
                 ? '已停止或运行超时' : String(error?.message || error).slice(0, 180)
               state.lastFailure ||= { status: 'weekly', reason: state.weekly.summary, at: state.lastRun }
-            } finally {
-              clearTimeout(timeout)
-              controller = null
             }
             state.lastSummary += ' · ' + state.weekly.summary
           }
@@ -797,11 +799,13 @@ export function apply(ctx, config = {}) {
       }
       if (state.failures >= MAX_FAILURES) state.paused = true
       // 周期运行后 nextRun 跟着走，面板不会停在首次计划时间。
-      state.nextRun = new Date(Date.now() + intervalMinutes * 60_000).toISOString()
+      state.nextRun = weekly ? nextFrom(state.weekly?.at) : nextFrom()
       await saveState()
       return { ok: state.lastOk === true, summary: state.lastSummary, failures: state.failures,
                results: state.lastResults, resultSummary: state.lastResultSummary }
     } finally {
+      clearTimeout(timeout)
+      controller = null
       sweeping = false
     }
   }
@@ -865,6 +869,11 @@ export function apply(ctx, config = {}) {
       // sweep 期间被面板关掉或暂停：不再重建周期定时器。
       if (!enabled || state.paused) {
         state.nextRun = ''
+        await saveState()
+        return
+      }
+      if (weekly && lastScheduled() + intervalMsValue() > Date.now()) {
+        scheduleNext()
         await saveState()
         return
       }

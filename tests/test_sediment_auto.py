@@ -97,13 +97,37 @@ class PreflightTest(unittest.TestCase):
                    trace=[{"action": "hit", "case": "CASE-A", "at": "2026-11-08"}])
         self.assertEqual(sessions(self.cli()), {"accepted", "old-placeholder"})
 
+    def test_repeated_hit_without_time_needs_current_feedback(self):
+        hit = dict(action="hit", case="CASE-A")
+        doc = dict(status="resolved", active_case="CASE-A", summary="故障", trace=[hit, hit],
+                   feedback=dict(case="CASE-A", outcome="resolved"))
+        self.assertFalse(auto.closed(doc))
+        doc["trace"].append(dict(action="feedback", **doc["feedback"]))
+        self.assertTrue(auto.closed(doc))
+
+    def test_new_facts_resume_without_overwriting_interrupted_draft(self):
+        self.trace("one")
+        first = auto.Batch(self.repo).collect()["items"][0]
+        self.inbox.mkdir(parents=True)
+        draft = self.inbox / (first["draft_key"] + ".md")
+        draft.write_text(f"<!-- sediment-auto/v1 {first['fingerprint']} -->\nsource_session: one\n",
+                         encoding="utf-8")
+        self.assertEqual(auto.Batch(self.repo).collect()["items"][0]["step"], "resume")
+        for field in (*auto.WRITABLE_FIELDS, "root_cause_domain", "root_cause_layer", "nodes", "topology"):
+            self.trace("one", **{field: "补充现场"})
+            self.assertNotEqual(auto.Batch(self.repo).collect()["items"][0]["draft_key"], first["draft_key"])
+        self.assertTrue(draft.is_file())
+
     def test_old_promotion_requires_evidence_after_it(self):
         old = {"sedimented": {"state": "knowledge"},
                "sediment_history": [{"at": "2026-10-01", "to": "knowledge"}]}
         self.trace("before", **old, reports=[{"at": "2026-09-30", "source": "field", "result": "from_report"}])
         self.trace("after", **old, trace=[{"at": "2026-10-02", "action": "user", "content": "实测新版"}])
         self.trace("time-only", **old, updated_at="2026-10-03", trace=[{"action": "report", "at": "2026-10-02"}])
-        self.assertEqual(sessions(self.cli()), {"after"})
+        changes = {"scope_changed", "severity_changed", "conclusion_overturned", "fact_corrected"}
+        for kind in changes | {"sediment_changed"}:
+            self.trace(kind, **old, revisions=[dict(kind=kind, at="2026-10-02")])
+        self.assertEqual(sessions(self.cli()), {"after"} | changes)
 
     def test_report_arrival_is_material_but_generation_metadata_is_not(self):
         path = self.trace("late", report_file="late.report.md")

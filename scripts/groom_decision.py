@@ -19,6 +19,30 @@ REQUIRED = {
 }
 
 
+LOCAL_REASONS = {
+    "skipped": "no-increment", "local_only": "local-only",
+    "question": "pending-human-review", "deferred": "evidence-insufficient",
+}
+
+
+def review_status(assessment, *, authoritative, binding_ok=True, errors=None):
+    """初评和答疑用同一条规则生成展示状态和发布条件。"""
+    group = assessment.get("disposition")
+    if not binding_ok:
+        state, reason = "binding-failed", "binding-mismatch"
+    elif not authoritative:
+        state, reason = "deferred", "stale-snapshot"
+    elif errors:
+        state, reason = "deferred", "validation-failed"
+    elif group in ("skipped", "local_only", "deferred"):
+        state, reason = group, LOCAL_REASONS[group]
+    elif assessment.get("review_required") or group == "question":
+        state, reason = "pending-review", LOCAL_REASONS["question"]
+    else:
+        state, reason = "ready", None
+    return {"review_state": state, "promotion_gate": {"allowed": reason is None, "blocked_reason": reason}}
+
+
 def legacy_override_reason(doc):
     """旧工作单把人工改判另存。不能直接复用已被操作者更正的原建议。"""
     assessment = doc.get("assessment") or {}
@@ -59,11 +83,18 @@ def decision_errors(final, candidates):
     elif final.get("question"):
         errors.append("无需回答时不要填写 question")
     # 非交互时也可以说明歧义怎样限制建议，例如只能记录排除实验。
+    if "ambiguous" in final and final["ambiguous"] is not bool(final.get("impact")):
+        errors.append("歧义标记须与 impact 一致")
     if final.get("impact"):
         required.add("impact")
+        if action in ("variant", "new_pattern") and not final.get("needs_human"):
+            errors.append("仍有影响升格的疑点，请先提问或保留证据缺口")
     for field in sorted(required):
         if not isinstance(final.get(field), str) or not final[field].strip():
             errors.append(f"final_decision 缺少 {field}")
+        elif field in REQUIRED.get(action, ()) and (len(final[field].strip()) < 2
+                or final[field].strip().lower() in ("无增量", "未知", "暂无", "none", "n/a")):
+            errors.append(f"请补充 {field} 的具体依据")
     for field in ("same_cause", "independent_cause", "increment", "distinguish", "missing_evidence"):
         if field not in required and final.get(field):
             errors.append(f"{field} 与本次动作不符")

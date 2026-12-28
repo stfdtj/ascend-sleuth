@@ -146,6 +146,11 @@ class AfterMergeTest(unittest.TestCase):
         self.assertEqual(self.trace_state(), "submitted")
         self.assertTrue((self.inbox / f"{KEY}.case.yaml").exists())
 
+    def test_repeated_marker_closes_draft_once(self):
+        p = self.run_after_merge(self.body() + self.body(), "--apply", "--json")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual([item["status"] for item in json.loads(p.stdout)["results"]], ["closed", "skipped"])
+
     def test_missing_draft_is_skipped(self):
         (self.inbox / f"{KEY}.case.yaml").unlink()
         p = self.run_after_merge(self.body(), "--apply")
@@ -196,9 +201,13 @@ class AfterMergeTest(unittest.TestCase):
 
     def test_sidecar_only_close_without_body(self):
         self.bind_submission()
-        p = run_py(self.repo, "scripts/groom_close_after_merge.py",
-                   "--repo", str(self.repo), "--draft-key", KEY,
-                   "--merge", self.merge, "--apply", "--no-cleanup")
+        cmd = ("scripts/groom_close_after_merge.py", "--repo", str(self.repo), "--draft-key", KEY,
+               "--merge", self.merge, "--apply", "--no-cleanup", "--pr-url", "https://github.com/owner/repo/pull/7")
+        for extra in ([], ["--pr-head", "HEAD"], ["--pr-head", "f" * 40]):
+            p = run_py(self.repo, *cmd, *extra)
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertTrue((self.inbox / f"{KEY}.case.yaml").exists())
+        p = run_py(self.repo, *cmd, "--pr-head", self.merge)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.trace_state(), "knowledge")
         self.assertFalse((self.inbox / f"{KEY}.case.yaml").exists())
@@ -211,7 +220,7 @@ class AfterMergeTest(unittest.TestCase):
 
         self.bind_submission()
 
-        args = argparse.Namespace(pr_body_file=None, draft_key=[KEY], merge=self.merge,
+        args = argparse.Namespace(pr_body_file=None, draft_key=[KEY], merge=self.merge, pr_head=self.merge,
                                   base=None, repo=str(self.repo), traces=None,
                                   apply=True, no_cleanup=False, json=True)
         out = io.StringIO()
@@ -221,6 +230,11 @@ class AfterMergeTest(unittest.TestCase):
         self.assertEqual(rc, 0, out.getvalue())
         records, *_ = cleanup.call_args.args
         self.assertEqual([r["draft"] for r in records], [KEY])
+        out = io.StringIO()
+        partial = {"ok": True, "complete": False, "kept_reasons": {KEY: "评估已变"}}
+        with mock.patch("groom_cleanup.cleanup_records", return_value=partial), contextlib.redirect_stdout(out):
+            self.assertEqual(groom_close_after_merge.run(args), 2)
+        self.assertEqual(json.loads(out.getvalue())["summary"]["completed"], 0)
 
     def test_case_only_in_merge_commit(self):
         # 工作树停在合入之后又删掉了 case：收尾仍应从合入提交读出内容。

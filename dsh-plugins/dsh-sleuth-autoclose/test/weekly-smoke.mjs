@@ -1,16 +1,29 @@
 // 临时脚本用 Node 充当 CLI，实现两个 JSON 接口，不启动 DSH 或接触网络。
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../lib/index.js'
+import { untilStopped } from '../lib/weekly.js'
+
+const abort = new AbortController()
+let complete, cancelled = false
+const pending = new Promise(resolve => { complete = resolve })
+const hung = untilStopped(pending, abort.signal, () => pending.then(task => task.cancel()))
+abort.abort()
+await assert.rejects(hung, /已停止/)
+complete({ cancel() { cancelled = true } })
+await pending
+assert.ok(cancelled, '取消后才拿到的任务也要停止')
 
 const repo = await mkdtemp(join(tmpdir(), 'weekly-'))
 const inbox = join(repo, 'postmortems', 'inbox')
 const dir = join(inbox, '.groom')
 const config = join(dir, 'autoclose-config.json')
-const weekly = { id: '17', target: { root: repo, repo: 'team/test', login: 'alice' },
+const weekly = { id: '17', target: { root: repo, repo: 'team/test', login: 'alice', remote: 'origin', base: 'main' },
   model: 'test', provider: 'local' }
 const enable = () => writeFile(config, JSON.stringify({ enabled: true, weekly, intervalMinutes: 1 }))
 const calls = []
@@ -18,10 +31,24 @@ const cleanup = []
 const record = { session_id: 'local', fingerprint: 'abc', draft_key: 'auto-' + 'b'.repeat(24) }
 let agentMode = 'ok'
 let sweepResult
+let model = weekly
+let mode = 'workspace-write'
 const ctx = {
   get(name) {
-    if (name === 'agentDefaultModel') return { currentSelection: () => weekly }
+    if (name === 'agentDefaultModel') return { currentSelection: () => model }
+    if (name === 'sessions') return { list: () => [{ cwd: tmpdir() }, { cwd: repo }] }
+    if (name === 'sandboxPolicy') return { resolve: arg => ({
+      mode: arg?.session?.cwd === tmpdir() ? 'workspace-write' : mode,
+    }) }
     if (name === 'shell') return { async run(spec) {
+      assert.ok(spec.signal)
+      assert.equal(spec.sandboxPolicy.mode, 'workspace-write')
+      if (!spec.command.includes('groom_sweep.py')) {
+        const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
+        const { stdout } = await promisify(execFile)(process.execPath, [script, ...args.map(s => s.slice(1, -1))],
+          { cwd: repo, signal: spec.signal, windowsHide: true })
+        return { exitCode: 0, stdout: { text: stdout } }
+      }
       calls.push(spec.command)
       if (sweepResult) return sweepResult
       return { exitCode: 0, stdout: { text: '{"ok":true,"results":[]}' } }
@@ -49,6 +76,8 @@ const ctx = {
             await assert.rejects(tool.execute({ action: 'auto', args: ['--record', 'foreign', 'abc'] }))
             const path = record.draft_key + '.case.yaml'
             if (agentMode === 'ok') {
+              assert.match(await tool.execute({ action: 'search', text: 'example' }), /quarterly/)
+              assert.equal(await tool.execute({ action: 'read', path: 'postmortems/2026-Q1/example.md' }), 'example')
               const text = '# sediment-auto/v1 abc\ncases: []'
               await tool.execute({ action: 'write', path, text })
               assert.equal(await tool.execute({ action: 'read', path: join(inbox, path) }), text)
@@ -74,6 +103,8 @@ async function stub(scan, ready) {
   const scripts = join(repo, 'scripts')
   await mkdir(scripts, { recursive: true })
   await writeFile(log, '')
+  await writeFile(join(scripts, 'search_postmortems.py'),
+    "if (!process.argv.includes('--quarterly-only')) process.exit(2);console.log('quarterly')")
   await writeFile(join(scripts, 'groom_snapshot.py'),
     "console.log(JSON.stringify({ok:true,authoritative:true,worktree:process.cwd()}))")
   await writeFile(join(scripts, 'groom_candidates.py'),
@@ -96,6 +127,8 @@ async function stub(scan, ready) {
 
 try {
   await mkdir(dir, { recursive: true })
+  await mkdir(join(repo, 'postmortems', '2026-Q1'))
+  await writeFile(join(repo, 'postmortems', '2026-Q1', 'example.md'), 'example')
   await enable()
   await stub([], [])
   const plugin = apply(ctx, { repo, python: 'node', enabled: false, runOnStart: true })
@@ -114,6 +147,13 @@ try {
   assert.equal(calls.length, 1, '未到下周，重启不补跑')
   const item = { ...record, draft_key: 'new' }
   await stub([], [item])
+  model = { ...weekly, model: 'other' }
+  assert.equal((await restarted.sweep()).ok, false)
+  model = weekly
+  mode = 'read-only'
+  assert.equal((await restarted.sweep()).ok, false)
+  assert.equal(calls.length, 1, '模型变化和只读模式都应在首次收尾前停止')
+  mode = 'workspace-write'
   assert.equal((await restarted.sweep()).ok, true)
   assert.equal(await readFile(log, 'utf8'), 'SRP')
   assert.equal(calls.length, 2, '只有待发布清单时不启动模型')

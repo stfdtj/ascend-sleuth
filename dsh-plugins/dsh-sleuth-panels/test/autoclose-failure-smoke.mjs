@@ -102,6 +102,10 @@ const ctx = {
       resolve: request => request,
       run: async ({ command }) => {
         if (command.includes('--version')) return { exitCode: 0, stdout: { text: 'Python 3.12' } }
+        if (command.includes('--resolve-attempt')) {
+          assert.ok(command.includes('a'.repeat(40)) && command.includes('--grant'))
+          return { exitCode: 0, stdout: { text: '{"ok":true,"summary":"已补录"}' } }
+        }
         assert.match(command, /sediment_publish\.py.*--target/)
         saves++
         return { exitCode: 0, stdout: { text: JSON.stringify({ ok: true,
@@ -140,6 +144,9 @@ function rpc(endpoint, payload) {
 }
 
 try {
+  fs.writeFileSync(path.join(groom, 'weekly-attempt.json'), JSON.stringify({
+    head: 'a'.repeat(40), target: { repo: 'team/kb', login: 'alice' },
+  }))
   const response = await rpc('ascend-autoclose-state', { sessionId: 'test' })
   const data = (response.result && response.result.value) || (response.result || {})
   const fail = (data.pending || []).find(item => item.draft === 'E2E-FAIL')
@@ -192,6 +199,8 @@ try {
   assert.equal(enabled.weekly.target.login, 'alice')
   assert.equal(enabled.weekly.model, 'demo')
   assert.ok(enabled.weekly.id)
+  assert.equal(data.attempt.head, 'a'.repeat(40))
+  assert.equal((await configure({ action: 'save', resolveHead: data.attempt.head })).message, '已补录')
   const off = await configure({ action: 'save', weekly: false })
   assert.equal(off.enabled, false)
   assert.equal(off.weekly, null)

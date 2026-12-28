@@ -94,6 +94,21 @@ def load_yaml(path: Path):
         return yaml.load(fh, Loader=_yaml.Loader)
 
 
+def log_entries(inbox: Path, name: str):
+    """逐行读取收尾或清理日志。忽略不完整的行，缺失记录不能当成成功凭据。"""
+    try:
+        with (inbox / ".groom" / name).open(encoding="utf-8-sig", errors="replace") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    yield entry
+    except FileNotFoundError:
+        return
+
+
 def load_json(path: Path):
     with open(path, encoding="utf-8-sig") as fh:
         return json.load(fh)
@@ -284,27 +299,6 @@ def write_assessment(inbox: Path, key: str, doc: dict) -> Path:
 
     update_assessment(inbox, key, replace)
     return assessment_path(inbox, key)
-
-
-def update_assessment(inbox: Path, key: str, update):
-    """在两把写锁内重读并替换评估，返回 (新文档, 是否写入)。
-
-    重评、操作者答疑和提交绑定可能并发发生。调用方传入的 update 在锁内拿到最新
-    文档并返回替换文档；返回 None 表示无需写入。这样版本判断与写入之间没有锁外窗口。
-    """
-    path = assessment_path(inbox, key)
-    with log_lock(assessment_guard(inbox)) as guarded:
-        if not guarded:
-            raise RuntimeError("assessment guard lock unavailable（清理进行中或平台无锁原语）")
-        with log_lock(path) as locked:
-            if not locked:
-                raise RuntimeError(f"assessment write lock unavailable: {path}")
-            current = load_assessment(inbox, key)
-            new_doc = update(current)
-            if new_doc is None:
-                return current, False
-            atomic_write_text(path, dump_yaml(new_doc))
-            return new_doc, True
 
 
 def update_assessment(inbox: Path, key: str, update):

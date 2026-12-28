@@ -4,54 +4,31 @@
 
 ## 核对本次范围
 
-在仓库根先运行第一条命令做只读预检。只处理任务清单中仍与预检的 `session_id`、`fingerprint` 和 `draft_key` 一致的项。它们分别标识一次诊断、这次整理所依据的事实和本地草稿。没有待整理项就结束。跳过单项错误并报告原因，继续其余项。
+只用 `sediment_local`。清单中的 `session_id`、`fingerprint` 和 `draft_key` 分别标识诊断、现场事实和本地草稿。按 `step` 操作。
 
-```bash
-python scripts/sediment_auto.py --json
-python scripts/shared_dir.py traces
-python scripts/shared_dir.py inbox
-```
-
-有待整理项时再运行后两条命令。它们会按需创建共享诊断目录和草稿目录，各自输出的末行是读写用的绝对路径。预检标了 `step: record` 时，先补最后的登记命令。成功后不再重复评估。如果登记提示草稿已过期，按 `step: refresh` 处理。
-
-有待起草或重评的项时，在草稿目录的 `.groom/runs/` 下为本次操作建临时目录，存快照说明、工作单和评估结果。读取已配置的同步源和目标，按 `skills/knowledge-groom/SKILL.md` 的快照步骤取最新知识。不能确认来源、目标或拿不到权威快照时保留未处理项，不更换目标，不用旧知识代判。
-
-```bash
-python scripts/groom_snapshot.py --require-fresh --json
-```
-
-将输出按 UTF-8 保存为本次的 `snapshot.json`。不执行全库维护、伴随评估、指标结算或现场问答。
+- `record` 直接补登记，不重评。
+- `resume` 或 `refresh` 对清单中的 `file` 调用 `candidates`，继续评估或重新比对，保留原稿。
+- 没有 `step` 时才起草。用 `read` 读取 `traces/<session_id>.yaml`，用 `search` 的 `text` 检索季度复盘，再读命中原文。如果材料说已有覆盖但未能核实，记录缺口，不能仅凭未检索到就建议新增。
 
 ## 按诊断起草
 
-逐份读 `<session_id>.yaml`，按 `skills/to-postmortem/SKILL.md` 的提炼、脱敏、结构和语义校验规则整理。没有 Async Trace 或完整报告也可直接用本地记录，不补造报告。只取相关证据片段。若同一诊断已有上次自动整理的草稿，核对新事实能增加或纠正什么，保留原稿。每个现场分别判断，同一案例的其他现场不能替它证明原因。
+按 `skills/to-postmortem/SKILL.md` 的提炼、脱敏、结构和语义校验规则整理。没有 Async Trace 或完整报告也可直接用本地记录，不补造报告。只取相关证据片段。若同一诊断已有上次自动整理的草稿，核对新事实能增加或纠正什么，保留原稿。每个现场分别判断，同一案例的其他现场不能替它证明原因。
 
 核对本轮的命中、回报、复核结论和现场归属。已定位不表示修复已验证。未命中时要有明确定位或已经验证的规避，未知根因和未验证的修复要标清。换办法恢复不能证明原建议有效，推翻旧结论的材料按原复核流程保留。只有设备面签名时不编造软件案例。数据可能丢失时只建议停训练、保留现场、通知负责人。
 
-只在共享草稿目录新建以下文件。把占位符原样替换为预检给出的值，不把草稿键当作正式案例编号。
+用 `write` 新建以下文件，`path` 只填文件名，`text` 填正文。把占位符替换为清单给出的值，不把草稿键当作正式案例编号。
 
-- 有案例依据时写 `<draft_key>.case.yaml`，第一行是 `# sediment-auto/v1 <fingerprint>`。在唯一的 `cases` 项内写 `source_session: <session_id>`。需要配套复盘时写同名的 `<draft_key>.md`。运行 `python scripts/verify_case_draft.py <草稿绝对路径>` 并核对路由，仅记录建议。
+- 有案例依据时写 `<draft_key>.case.yaml`，第一行是 `# sediment-auto/v1 <fingerprint>`。在唯一的 `cases` 项内写 `source_session: <session_id>`。需要配套复盘时写同名的 `<draft_key>.md`。核对路由，仅记录建议。
 - 只有观察、缺口或复盘材料时写 `<draft_key>.md`。首行是 `<!-- sediment-auto/v1 <fingerprint> -->`，第二行是 `<!-- source_session: <session_id> -->`。写清可追溯的观察和限制，保留在本地。
 - 如已有同键文件，只能继续这次未完成的自动整理。先核对首行、来源和事实，禁止覆盖普通手稿或补写自动标识。只对本批草稿使用下面的命令。不自行回写诊断状态或回报。
 
 ## 核对增量并逐项登记
 
-按 `skills/knowledge-groom/references/subagent-prompts.md` 的比较规则和返回格式处理本批。用可重复的 `--draft` 指定每份主文件，配套复盘由脚本读取。保留下面的 `--run-id`，普通评估不具备自动整理来源。
+对主文件名调用 `candidates`。工具会准备最新快照和工作单，读取配套复盘。无法确认来源、目标或快照时，保留未处理项，不更换目标。若已有案例完整覆盖，选 `skip`，不能只换标题、编号或注释。
 
-```bash
-python scripts/groom_candidates.py --snapshot <snapshot.json> --run-id sediment-auto/v1 --draft <草稿绝对路径> --out <work.json>
-```
+按 [比对和返回格式](subagent-prompts.md) 核对本次观测和全部候选，填写 `candidate_ids` 和 `final_decision`。缺证据时在本地写清缺口，不能用相似案例补证。不得把现场材料或评估文件写进 PR。
 
-对 `step: refresh` 的草稿单独加 `--refresh`。先检查快照和上次错误。若草稿与候选实质相同，核实已有案例完整覆盖后选 `skip`，不能只换标题、编号或注释。
-
-只对生成的工作单比对全部候选。核对相关参考资料、已有复盘、在审改动和本批其他草稿，避免重复。工作单漏了关键候选时只补缺项。已复用的有效评估直接进入登记，不重判。按工作单逐份保存 `<draft_key>.result.json`，再记录结果。
-
-```bash
-python scripts/groom_record.py --snapshot <snapshot.json> --work-orders <work.json> --results-dir <结果目录> --json
-python scripts/sediment_auto.py --record <session_id> <fingerprint> --json
-```
-
-第一条按批运行。第二条对每份已完成的评估各运行一次，脚本复查来源、内容和事实，登记本地草稿路径。若中断后只有登记未完成，直接补第二条。
+用 `record` 保存单份评估，`path` 填同一主文件名，`text` 填比对结果 JSON。已复用有效评估时跳过这一步。再用 `auto` 登记本地草稿路径，`args` 填 `["--record", "<session_id>", "<fingerprint>", "--json"]`。脚本会复查来源、内容和事实。
 
 | 评估结果 | 处理 |
 |---|---|
@@ -61,4 +38,4 @@ python scripts/sediment_auto.py --record <session_id> <fingerprint> --json
 | `postmortem_only` | 只在本地保留排查线索和限制，复盘永久不外发 |
 | `action: null` 或需要人答复 | 记下缺少的证据及影响，等待新事实，不代答 |
 
-取数失败、漏项或格式错误应修正后重试，不能判为跳过或缺证。某项失败时继续登记其他项。最后运行 `python scripts/sediment_auto.py --ready --json`，报告就绪的草稿键、本地保留项和失败原因。不提交任何文件。
+取数失败、漏项或格式错误应修正后重试，不能判为跳过或缺证。某项失败时继续登记其他项。最后用 `auto` 和 `["--ready", "--json"]` 查看清单，报告就绪的草稿键、本地保留项和失败原因。不提交任何文件。

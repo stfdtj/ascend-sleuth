@@ -77,7 +77,7 @@ def _visible_file(path, directory):
             and not any(p.startswith(".") for p in resolved.relative_to(directory).parts))
 
 
-def search(root: Path, keyword: str):
+def search(root: Path, keyword: str, *, quarterly_only=False):
     inbox = shared_inbox(root)
     needle = keyword.casefold()
     result = {"quarterly": [], "local_unreviewed": [], "unreadable": []}
@@ -110,7 +110,7 @@ def search(root: Path, keyword: str):
                 result["quarterly"].append(hit)
 
     # 沿用 groom 的草稿配对规则，同一次故障只占一个候选。没有复盘正文也能查 YAML。
-    if inbox.is_dir():
+    if not quarterly_only and inbox.is_dir():
         for draft in find_drafts(inbox, include_hardware_postmortems=True):
             sources = [p for p in (draft.postmortem_path, draft.case_path) if p is not None]
             hit = None
@@ -133,6 +133,7 @@ def search(root: Path, keyword: str):
 
 def main():
     parser = base_parser("按症状或报错原文检索复盘，不区分大小写")
+    parser.add_argument("--quarterly-only", action="store_true", help="只查季度复盘，跳过本机草稿")
     parser.add_argument("keyword", help="要查的文字，按字面匹配")
     args = parser.parse_args()
     if not args.keyword.strip():
@@ -140,7 +141,7 @@ def main():
     root = Path(args.root).resolve()
     if not (root / "postmortems").is_dir() and not shared_inbox(root).is_dir():
         parser.error("找不到复盘或本地草稿目录，请核对仓库根目录")
-    result = search(root, args.keyword)
+    result = search(root, args.keyword, quarterly_only=args.quarterly_only)
     emit(result)
     return 2 if result["unreadable"] else 0
 

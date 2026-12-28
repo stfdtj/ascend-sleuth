@@ -121,18 +121,23 @@ class GitHub:
                 "目标分支有更新，请重试")
         return commit
 
-    def find(self, branch, head):
-        query = urlencode(dict(state="all", head=self.target["repo"].split("/")[0] + ":" + branch))
-        rows = self.api(self.path + "/pulls?" + query)
+    def find(self, branch, head, original=None):
+        target = original or self.target
+        repo = target["repo"]
+        require(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo), "原仓库名称无效")
+        if original:
+            require(self.api("repos/" + repo)["id"] == target["repoId"], "原仓库身份已变化，保留提交记录")
+        query = urlencode(dict(state="all", head=repo.split("/")[0] + ":" + branch))
+        rows = self.api("repos/" + repo + "/pulls?" + query)
         require(isinstance(rows, list) and len(rows) <= 1, "无法唯一确认原 PR")
         if not rows:
             return None
         pr = rows[0]
-        url = f"https://github.com/{self.target['repo']}/pull/{int(pr['number'])}"
-        require(pr["head"]["ref"] == branch and pr["head"]["sha"] == head
-                and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == self.target["repoId"]
-                and pr["base"]["ref"] == self.target["base"]
-                and pr["user"]["id"] == self.target["userId"] and pr["html_url"].lower() == url.lower(),
+        url = f"https://github.com/{repo}/pull/{int(pr['number'])}"
+        require(pr["head"]["ref"] == branch and (original or pr["head"]["sha"] == head)
+                and pr["head"]["repo"]["id"] == pr["base"]["repo"]["id"] == target["repoId"]
+                and pr["base"]["ref"] == target["base"]
+                and pr["user"]["id"] == target["userId"] and pr["html_url"].lower() == url.lower(),
                 "已有 PR 与本次提交不一致，请手动核对原 PR")
         return url
 
@@ -329,35 +334,52 @@ def pending_case_ids(inbox, ledger):
 
 def register(root, target, attempt, url):
     keys = list(attempt["items"])
-    # 补录不能用旧 PR 覆盖已经重评或改为手动提交的草稿。
+    findings, result = groom_recheck.check_local(keys, root, attempt["base"], attempt["head"])
+    records = result["submissions"]
     ledger = prs.load_ledger(root)["prs"]
-    inbox = shared_inbox(root)
-    for key in keys:
-        doc = load_assessment(inbox, key)
-        current = doc.get("submission") or {}
-        require(doc.get("assessment_id") == attempt["assessments"][key]
-                and (not current or current.get("head_commit") == attempt["head"])
-                and (key not in ledger or ledger[key].get("url") == url),
-                "评估或提交记录已改变，请手动补录")
-    result = script(root, "groom_recheck.py", "--base", attempt["base"], "--head", attempt["head"],
-                    "--record-submission", *(f"--draft-key={key}" for key in keys))
-    require(result["ok"] and set(result["recorded"]) == set(keys), "绑定提交失败，等待补录")
-    for record in result["submissions"]:
-        key = record["draft"]
-        before = prs.ledger_sha256(root)
-        previous = prs.load_ledger(root)["prs"].get(key)
-        if previous is not None:
-            require(previous.get("url") == url and previous.get("submission_id") == record["submission_id"],
-                    "已有其他登记，请核对原 PR")
-            continue
-        saved = script(root, "pr_status.py", "--root", str(root), "--set", "--draft", key,
-                       "--url", url, "--remote", target["remote"], "--head", attempt["head"],
-                       "--submission-id", record["submission_id"], "--expect-sha256", before or "",
-                       "--base", f"{target['remote']}/{target['base']}")
-        require(saved["ok"], "PR 登记失败，等待补录")
+    require({r["draft"]: r["assessment_id"] for r in records} == attempt["assessments"]
+            and all(k not in ledger or ledger[k].get("url") == url for k in keys),
+            "评估或提交记录已改变，请手动补录")
+    require(not any(f["severity"] == "error" for f in findings) and len(records) == len(keys),
+            "绑定提交失败，等待补录")
+    for record in records:
+        groom_recheck.record_submission(shared_inbox(root), record, replace=False)
+        save_link(root, record["draft"], url, target, record)
 
 
-def publish(root, grant_id):
+def save_link(root, key, url, target=None, record=None):
+    """新登记和中断补录都只写空位。只有通过提交复核的记录才绑定评估。"""
+    before = prs.ledger_sha256(root)
+    previous = prs.load_ledger(root)["prs"].get(key)
+    if previous is not None:
+        require(previous.get("url") == url and (not record or previous.get("submission_id") == record["submission_id"]),
+                "已有其他登记，请核对原 PR")
+        return
+    args = []
+    if record:
+        args = ["--remote", target["remote"], "--head", record["head_commit"],
+                "--submission-id", record["submission_id"], "--base", f"{target['remote']}/{target['base']}"]
+    saved = script(root, "pr_status.py", "--root", str(root), "--set", "--draft", key,
+                   "--url", url, "--expect-sha256", before or "", *args)
+    require(saved["ok"], "PR 登记失败，等待补录")
+
+
+def resolve_attempt(root, receipt, attempt, head, week):
+    """用户明确结束指定尝试。只补录 PR 地址，不把新评估绑定到旧提交。"""
+    require(not attempt.get("done") and re.fullmatch("[0-9a-f]{40}", head)
+            and attempt.get("head") == head, "待处理的提交已变化，请刷新")
+    target = attempt["target"]
+    url = GitHub(root).find(f"kb/{target['login']}/sediment-{head[:16]}", head, target)
+    if not url:
+        atomic_write_text(receipt, dump_json({"abandoned": head}))
+        return {"summary": "未查到 PR，已结束本次尝试。远端分支和本地草稿均保留，可按最新目标重试"}
+    for key in attempt["items"]:
+        save_link(root, key, url)
+    atomic_write_text(receipt, dump_json({"done": week, "url": url}))
+    return {"summary": "已补录原 PR 链接，草稿保留待人工核对", "url": url}
+
+
+def publish(root, grant_id, resolve_head=None):
     inbox = shared_inbox(root)
     receipt = inbox / ".groom" / "weekly-attempt.json"
     with log_lock(receipt) as locked:
@@ -369,6 +391,10 @@ def publish(root, grant_id):
         # 只保留上次提交凭据，不另存草稿队列。上次登记不完整时先查原 PR。
         attempt = load_json(receipt) if receipt.exists() else {}
         week = list(date.today().isocalendar()[:2])
+        if resolve_head is not None:
+            return resolve_attempt(root, receipt, attempt, resolve_head, week)
+        if attempt.get("abandoned"):
+            attempt = {}
         if attempt.get("done"):
             if attempt["done"] == week:
                 return {"summary": "本周已提交", "url": attempt["url"]}
@@ -434,6 +460,9 @@ def publish(root, grant_id):
             keys = list(batch)
 
             def checked():
+                if base != parent:
+                    for path, content in files.items():
+                        check_route(root, base, path, yaml.safe_load(content)["cases"][0])
                 body, risks, assessments = review(root, base, head, keys)
                 require(assessments == attempt.get("assessments", assessments), "评估已改变，停止发布")
                 current = ready(root)
@@ -475,10 +504,11 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--target", action="store_true")
     group.add_argument("--grant")
+    parser.add_argument("--resolve-attempt", metavar="HEAD", help="只核对原 PR，补录链接或结束未建 PR 的尝试")
     args = parser.parse_args()
     try:
         root = repo_root(Path(args.repo).resolve())
-        result = {"target": GitHub(root).target} if args.target else publish(root, args.grant)
+        result = {"target": GitHub(root).target} if args.target else publish(root, args.grant, args.resolve_attempt)
         print(dump_json(dict(ok=True, **result)))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, Blocked) else f"自动发布未完成（{type(exc).__name__}）"

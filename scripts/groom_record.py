@@ -30,7 +30,7 @@ from groom_common import (
     load_json, load_yaml, now_iso, rotate_submission, shared_inbox, update_assessment,
     SCHEMA_WORK_ORDER, Draft, read_postmortem, source_changed, work_order_id,
 )
-from groom_decision import LABELS, LOCAL_POSTMORTEMS, assessment_for, decision_errors
+from groom_decision import LABELS, LOCAL_POSTMORTEMS, assessment_for, decision_errors, review_status
 from _cli import main_entry
 
 MERGE_CLASSES = ("duplicate", "covered")
@@ -566,21 +566,6 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
         and human.get("assessment_id") == assessment_id
         and human.get("content_sha256") == (binding.get("content_sha256") or "")
     )
-    gate_reason = None
-    if not binding_ok:
-        gate_reason = "binding-mismatch"
-    elif not meta.get("authoritative"):
-        gate_reason = "stale-snapshot"
-    elif errors:
-        gate_reason = "validation-failed"
-    elif assessment.get("disposition") == "skipped":
-        gate_reason = "no-increment"
-    elif assessment.get("disposition") == "local_only":
-        gate_reason = "local-only"
-    elif assessment.get("disposition") == "deferred":
-        gate_reason = "evidence-insufficient"
-    elif assessment["review_required"]:
-        gate_reason = "pending-human-review"
 
     now = now_iso()
     history = _history(existing)
@@ -616,10 +601,7 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
         "human_decision": human,
         "human_decision_history": list(existing.get("human_decision_history") or []),
         "human_decision_valid": human_ok,
-        "review_state": ("binding-failed" if not binding_ok
-                         else (assessment["disposition"] if assessment.get("disposition") in ("skipped", "deferred", "local_only")
-                               else ("pending-review" if assessment["review_required"] else "ready"))),
-        "promotion_gate": {"allowed": gate_reason is None, "blocked_reason": gate_reason},
+        **review_status(assessment, authoritative=meta.get("authoritative"), binding_ok=binding_ok, errors=errors),
         "provenance": {
             "compared_against_commit": meta.get("commit"),
             "compared_against_short": meta.get("short"),

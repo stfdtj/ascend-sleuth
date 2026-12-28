@@ -1358,6 +1358,13 @@ class AttentionTest(RepoCase):
                                           "attention": {"conflicts": True}}})
         self.assertEqual(pr.pr_notices(pr.load_ledger(self.repo))[0]["url"], url)
 
+    def test_review_subpages_share_one_notice(self):
+        for url in (self.URL, "https://gitlab.com/o/r/-/merge_requests/1"):
+            records = {s: {"url": url + "/" + s, "attention": {"conflicts": True}}
+                       for s in ("files", "commits", "diffs")}
+            seed_pr_records(self.repo, records)
+            self.assertEqual([n["url"] for n in pr.pr_notices(pr.load_ledger(self.repo))], [url])
+
     def test_gitlab_basic_state_and_explicit_conflict(self):
         gitlab = pr.find_adapter(self._adapters, "gitlab")["module"]
         gitlab.subprocess = self.gh

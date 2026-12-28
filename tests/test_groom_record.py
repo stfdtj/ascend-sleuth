@@ -12,7 +12,17 @@ from tests.groom_fixtures import (  # noqa: E402
     init_repo, legacy_decision, legacy_order, make_index, run_py, snapshot_meta, write_case, write_draft, write_json,
 )
 from groom_common import assessment_path, work_order_id  # noqa: E402
-from groom_record import pr_marker  # noqa: E402
+from groom_record import pr_marker, validate_primary  # noqa: E402
+
+
+class DecisionTest(unittest.TestCase):
+    def test_rejects_placeholder_and_unresolved_impact(self):
+        order = {"candidates": [{"id": "A"}]}
+        final = dict(action="variant", reason="现场确认", needs_human=False, candidate_case="A",
+                     same_cause="链路中断", increment="新增信号", distinguish="核对端口")
+        self.assertFalse(validate_primary(order, {"final_decision": final}))
+        for change in (dict(increment="无"), dict(ambiguous=True), dict(impact="可能是另一个节点")):
+            self.assertTrue(validate_primary(order, {"final_decision": {**final, **change}}))
 
 
 class RecordTest(unittest.TestCase):

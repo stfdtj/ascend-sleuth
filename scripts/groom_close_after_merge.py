@@ -2,7 +2,7 @@
 # groom_close_after_merge.py —— 确认 PR 合入后的统一收尾入口。
 #
 # 新 PR 按草稿键核对本地提交记录和实际合入内容，每份草稿独立收尾。
-#   python3 scripts/groom_close_after_merge.py --draft-key <key> --pr-url <url> --merge <sha> --apply
+#   python3 scripts/groom_close_after_merge.py --draft-key <key> --pr-url <url> --merge <sha> --pr-head <sha> --apply
 # 旧 PR 只有正文标记时，通过已合入的 PR 正文核对，不传 --draft-key。
 #   python3 scripts/groom_close_after_merge.py --pr-body-file <body> --merge <sha> --apply
 # 没有 PR 的本地部署走 groom_close_draft.py --no-pr。
@@ -15,8 +15,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import io
-import json
 import os
 import shutil
 import subprocess
@@ -33,7 +33,7 @@ from _cli import main_entry
 from exec_log_path import resolve_traces
 import pr_status
 from groom_common import (
-    legacy_decision_matches, source_changed, postmortem_matches,
+    legacy_decision_matches, source_changed, postmortem_matches, log_entries,
     Draft, assessment_action, canonical_content_sha, compute_submission_id, dump_json,
     case_fingerprint, draft_cases, quarterly_postmortem,
     find_drafts, load_assessment, now_iso, repo_root, run_git, sha256_full, shared_inbox,
@@ -151,19 +151,6 @@ def _case_path(root: Path, case_id: str):
     return None
 
 
-def _case_sha_from_text(text: str, case_id: str):
-    try:
-        data = yaml.safe_load(io.StringIO(text))
-    except Exception as exc:
-        return None, f"提交内容不是合法 YAML：{exc}"
-    if not isinstance(data, dict):
-        return None, "提交内容顶层不是对象"
-    for case in data.get("cases") or []:
-        if isinstance(case, dict) and str(case.get("id") or "") == case_id:
-            return canonical_content_sha(case), None
-    return None, f"提交内容里找不到 case {case_id}"
-
-
 def _text_sha(text: str) -> str:
     return sha256_full(text.replace("\r\n", "\n").replace("\r", "\n"))
 
@@ -274,14 +261,11 @@ def plan_marker(root: Path, inbox: Path, marker: dict, merge: str) -> dict:
             result["reason"] = f"knowledge/ 里找不到 {case_id}"
             return result
         rel = path.resolve().relative_to(root.resolve()).as_posix()
-        text, why = _git_show(root, merge, rel)
+        case, why = _case_at_path(root, merge, rel, case_id)
         if why:
             result["reason"] = why
             return result
-        sha, why = _case_sha_from_text(text, case_id)
-        if why:
-            result["reason"] = why
-            return result
+        sha = canonical_content_sha(case)
         if sha != marker.get("assessed_content_sha256"):
             result["reason"] = ("合入提交里的内容与 marker 记录的指纹不一致（评审可能改过内容），"
                                 "保留待收尾，人工核对后再推")
@@ -304,29 +288,22 @@ def plan_marker(root: Path, inbox: Path, marker: dict, merge: str) -> dict:
                             f"{plan['case_id']}）")
         return result
     result.update({"status": "ready", "case_id": plan["case_id"], "state": plan["state"],
-                   "session": plan["session"], "decision": decision, "plan": plan})
+                   "session": plan["session"], "decision": decision, "_move_draft": draft})
     return result
 
 
-def _closelog_last(inbox: Path, key: str):
-    """收尾日志里该草稿的最后一条 closed 记录；评估文件已删时用来续跑清理。"""
-    path = inbox / ".groom" / "close-log.jsonl"
-    if not path.is_file():
-        return None
-    try:
-        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
-        return None
-    last = None
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
+def _close_record(inbox: Path, key: str, submission_id=None, merge=None):
+    """旧 PR 按草稿键查最后一次收尾。新 PR 还要核对本次提交和合入记录。"""
+    found = None
+    for record in log_entries(inbox, "close-log.jsonl"):
+        if record.get("draft") != key or record.get("status") != "closed":
             continue
-        if (isinstance(record, dict) and record.get("draft") == key
-                and record.get("status") == "closed"):
-            last = record
-    return last
+        if submission_id and record.get("submission_id") != submission_id:
+            continue
+        if merge and record.get("merge") and not _same_commit(inbox.parent.parent, record["merge"], merge):
+            continue
+        found = record
+    return found
 
 
 def _same_commit(root: Path, left: str, right: str) -> bool:
@@ -356,7 +333,7 @@ def _markers_from_sidecars(root: Path, inbox: Path, keys: list, merge: str = "")
         if not doc:
             # 收尾已成功、评估文件已被首轮清理删除：用收尾日志续跑，
             # 否则被引用而没有删掉的快照永远清不到。
-            record = _closelog_last(inbox, key)
+            record = _close_record(inbox, key)
             if not record:
                 return [], f"没有本地评估记录，也没有收尾记录：{key}"
             recorded_merge = str(record.get("merge") or "")
@@ -429,156 +406,6 @@ def _render_marker_body(markers: list) -> str:
         lines.append("-->")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
-
-
-def _run_body_legacy(args) -> int:
-    root = repo_root(Path(args.repo).resolve() if args.repo else Path.cwd())
-    inbox = shared_inbox(root)
-    if not inbox.is_dir():
-        print(f"找不到 inbox：{inbox}", file=sys.stderr)
-        return 2
-    merge = args.merge or ""
-    if not merge:
-        print("需要 --merge（合入提交 SHA）", file=sys.stderr)
-        return 2
-    if not getattr(args, "allow_unmerged", False):
-        ok, why = verify_merged(root, merge,
-                                getattr(args, "base_ref", None) or default_base_ref(root))
-        if not ok:
-            print(why, file=sys.stderr)
-            return 2
-    body = ""
-    markers = []
-    if args.pr_body_file:
-        body_path = Path(args.pr_body_file)
-        if not body_path.is_file():
-            print(f"读不到 PR body：{body_path}", file=sys.stderr)
-            return 2
-        body = body_path.read_text(encoding="utf-8-sig", errors="replace")
-        markers = parse_markers(body)
-        if args.draft_key:
-            wanted = set(args.draft_key)
-            markers = [m for m in markers if str(m.get("draft") or "") in wanted]
-    else:
-        if not args.draft_key:
-            print("需要 --pr-body-file，或用 --draft-key 从本地评估记录收尾", file=sys.stderr)
-            return 2
-        markers, why = _markers_from_sidecars(root, inbox, args.draft_key, merge)
-        if why:
-            print(why, file=sys.stderr)
-            return 2
-    if not markers:
-        if args.json:
-            print(dump_json({"applied": bool(args.apply), "results": []}))
-        else:
-            print("PR body 里没有可处理的评估标记。")
-        return 0
-
-    content, why = _isolated_root(root, merge)
-    if content is None:
-        print(f"无法在合入提交 {merge[:12]} 上建立隔离检出：{why}", file=sys.stderr)
-        return 2
-
-    traces = Path(args.traces) if args.traces else resolve_traces(root)
-    results = []
-    failed = False
-    cleanup_report = None
-    try:
-        if not args.no_cleanup:
-            # cleanup 的 post-merge 索引检查读的是这份隔离检出；先按固定内容重建生成物。
-            rebuilt, rebuild_why = _rebuild_index(content)
-            if not rebuilt:
-                print(f"警告：隔离检出的索引重建失败：{rebuild_why}", file=sys.stderr)
-        for marker in markers:
-            plan = plan_marker(content, inbox, marker, merge)
-            if plan["status"] == "ready" and args.apply:
-                draft = {d.key: d for d in find_drafts(inbox)}[plan["draft"]]
-                try:
-                    if plan.get("session"):
-                        plan["trace"] = writeback_trace(content, traces, plan["session"],
-                                                        plan["state"], plan["case_id"])
-                    plan["moved"] = move_draft(draft, inbox / ".done", apply=True)
-                    append_log(inbox, {
-                        "at": now_iso(), "draft": plan["draft"], "decision": plan["decision"],
-                        "case_id": plan["case_id"], "state": plan["state"],
-                        "session": plan.get("session"), "trace": plan.get("trace", "skipped"),
-                        "moved": plan["moved"], "status": "closed",
-                        "mode": "after-merge", "merge": merge,
-                        "assessed_commit": marker.get("assessed_commit"),
-                        "assessment_id": marker.get("assessment_id"),
-                        "assessed_content_sha256": marker.get("assessed_content_sha256"),
-                        # 合入提交里这份产物的全文哈希：new_pattern/variant 与标记的评估指纹
-                        # 相同；covered 没有可比的评估指纹，靠这一列留底供事后对账。
-                        "content_sha256": plan.get("content_sha256"),
-                        "target_path": plan.get("target_path"),
-                        "category": marker.get("category"),
-                        "review_required": marker.get("review_required"),
-                        "candidate_case": marker.get("candidate_case"),
-                    })
-                except Exception as exc:
-                    plan["status"] = "error"
-                    plan["reason"] = f"收尾失败：{exc}"
-            if plan["status"] == "error":
-                failed = True
-            results.append({k: v for k, v in plan.items() if k != "plan"})
-
-        if args.apply and not args.no_cleanup and not failed:
-            try:
-                from groom_cleanup import cleanup as cleanup_fn
-                cleanup_report = cleanup_fn(body or _render_marker_body(markers), content,
-                                            args.base or f"{merge}^1", merge,
-                                            apply=True, post_merge=True)
-            except Exception as exc:
-                cleanup_report = {"ok": False, "error": str(exc)}
-            if isinstance(cleanup_report, dict) and cleanup_report.get("ok") is False:
-                failed = True
-
-        if args.json:
-            print(dump_json({"ok": not failed, "applied": bool(args.apply), "merge": merge,
-                             "results": results, "cleanup": cleanup_report}))
-        else:
-            for r in results:
-                print(f"{r['status']:<8} {r['draft']}"
-                      + (f" → {r['state']}" if r.get("state") else "")
-                      + (f" · {r['reason']}" if r.get("reason") else ""))
-            if cleanup_report is not None:
-                kept = cleanup_report.get("deleted", {}).get("kept", []) if isinstance(cleanup_report, dict) else []
-                print(f"\n清理：{'完成' if cleanup_report.get('ok') else '未完成'}"
-                      + (f"（保留 {len(kept)} 项）" if kept else ""))
-                if not cleanup_report.get("ok"):
-                    for finding in cleanup_report.get("findings") or []:
-                        print(f"清理失败：{finding.get('code')} {finding.get('message')}")
-                    if cleanup_report.get("error"):
-                        print(f"清理失败：{cleanup_report['error']}")
-        return 2 if failed else 0
-    finally:
-        _remove_isolated(root, content)
-
-
-def _close_record(inbox: Path, key: str, submission_id: str, merge: str):
-    """找同一份提交的成功收尾记录；旧 key 的其他提交不能冒充完成。"""
-    path = inbox / ".groom" / "close-log.jsonl"
-    if not path.is_file():
-        return None
-    try:
-        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
-        return None
-    found = None
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict) or record.get("status") != "closed":
-            continue
-        if record.get("draft") != key or record.get("submission_id") != submission_id:
-            continue
-        recorded_merge = str(record.get("merge") or "")
-        if recorded_merge and merge and not _same_commit(inbox.parent.parent, recorded_merge, merge):
-            continue
-        found = record
-    return found
 
 
 def _done_evidence_draft(inbox: Path, key: str):
@@ -713,11 +540,17 @@ def _plan_submission(content: Path, root: Path, inbox: Path, key: str,
     result = {"draft": key, "status": "error", "decision": None, "case_id": None,
               "state": None, "session": None, "trace": "skipped", "moved": [],
               "reason": None, "merge": merge, "submission_id": None}
+
+    def failed(reason, code=None):
+        result["reason"] = reason
+        if code:
+            result["code"] = code
+        return result
+
     try:
         doc = load_assessment(inbox, key)
     except Exception as exc:
-        result["reason"] = f"评估记录读不出：{exc}"
-        return result
+        return failed(f"评估记录读不出：{exc}")
     submission = doc.get("submission") if isinstance(doc, dict) else None
     submission = dict(submission) if isinstance(submission, dict) else {}
     entry_sid = str((entry or {}).get("submission_id") or "")
@@ -728,9 +561,7 @@ def _plan_submission(content: Path, root: Path, inbox: Path, key: str,
         if closed and isinstance(closed.get("submission"), dict):
             return _already_done_plan(closed, closed["submission"])
     if not submission:
-        result["code"] = "missing-submission-binding"
-        result["reason"] = "missing-submission-binding：本地评估没有本次提交绑定"
-        return result
+        return failed("missing-submission-binding：本地评估没有本次提交绑定", "missing-submission-binding")
 
     required = ("schema", "draft", "action", "assessment_id",
                 "assessed_commit", "assessed_content_sha256",
@@ -742,139 +573,101 @@ def _plan_submission(content: Path, root: Path, inbox: Path, key: str,
     if not head_value:
         missing.append("head_commit")
     if missing:
-        result["code"] = "missing-submission-binding"
-        result["reason"] = "missing-submission-binding：提交绑定缺 " + ", ".join(missing)
-        return result
+        return failed("missing-submission-binding：提交绑定缺 " + ", ".join(missing), "missing-submission-binding")
     if submission.get("schema") != "groom-submission/v1" or submission.get("draft") != key:
-        result["reason"] = "submission schema 或草稿键不匹配"
-        return result
+        return failed("submission schema 或草稿键不匹配")
     if compute_submission_id(submission) != submission.get("submission_id"):
-        result["reason"] = "submission_id 与提交绑定内容不一致"
-        return result
+        return failed("submission_id 与提交绑定内容不一致")
 
     from groom_sweep import _identity_error, _pr_ident
     identity = _identity_error(entry or {})
     ident = _pr_ident(entry or {})
     if identity or not all(ident):
-        result["code"] = "identity-mismatch"
-        result["reason"] = identity or "PR 身份缺 host、完整 repo 或 number"
-        return result
+        return failed(identity or "PR 身份缺 host、完整 repo 或 number", "identity-mismatch")
     expected_url = str(getattr(args, "pr_url", None) or "")
     if expected_url and _pr_ident(dict(entry, url=expected_url)) != ident:
-        result["code"] = "identity-mismatch"
-        result["reason"] = "命令指定的 PR 与草稿台账不属于同一 PR"
-        return result
+        return failed("命令指定的 PR 与草稿台账不属于同一 PR", "identity-mismatch")
     state = str(entry.get("state") or "").lower()
     # 显式 Git 模式仍核验目标分支祖先、PR 身份、提交头和内容，绝不覆盖已关闭记录。
     git_only = getattr(args, "allow_git_only", False) and state in ("open", "unknown")
     if state != "merged" and not git_only and not getattr(args, "allow_unmerged", False):
-        result["reason"] = f"PR 当前不是 merged（{entry.get('state') or 'unknown'}）"
-        return result
+        return failed(f"PR 当前不是 merged（{entry.get('state') or 'unknown'}）")
     if str(entry.get("submission_id") or "") != str(submission.get("submission_id") or ""):
-        result["code"] = "submission-mismatch"
-        result["reason"] = "PR 台账已经关联另一份 submission，不用旧结果清理新版本"
-        return result
+        return failed("PR 台账已经关联另一份 submission，不用旧结果清理新版本", "submission-mismatch")
 
     action = str(submission.get("action") or submission.get("decision") or "")
     binding = doc.get("content_binding") or {}
     if (doc.get("assessment_id") != submission.get("assessment_id")
             or str(binding.get("sha256") or "") != str(submission.get("assessed_content_sha256") or "")
             or not legacy_decision_matches(doc) or assessment_action(doc) != action):
-        result["code"] = "submission-mismatch"
-        result["reason"] = "当前评估已在提交后变化，停用旧 submission"
-        return result
+        return failed("当前评估已在提交后变化，停用旧 submission", "submission-mismatch")
 
     head, head_why = _rev(root, head_value)
     if head is None:
-        result["reason"] = f"提交头解析失败：{head_why}"
-        return result
+        return failed(f"提交头解析失败：{head_why}")
     entry_head, _ = _rev(root, entry.get("head"))
     pr_head = getattr(args, "pr_head", None)
-    platform_head, _ = _rev(root, pr_head)
-    # 手动追加的提交可能已随远端分支删除，本地解析不到也不能当作没有平台证据。
-    if entry_head != head or (pr_head and platform_head != head):
-        result["code"] = "head-mismatch"
-        result["reason"] = "PR 当前 head 与 submission.head_commit 不一致"
-        return result
+    if args.apply and not pr_head:
+        return failed("缺少平台返回的 PR 最新提交，请核对后传入 --pr-head，草稿已保留", "missing-pr-head")
+    # 只接收平台给出的完整提交号，不能把本地 HEAD 或分支名当成平台证据。
+    if entry_head != head or (pr_head and pr_head.lower() != head):
+        return failed("PR 当前 head 与 submission.head_commit 不一致", "head-mismatch")
     result["head_commit"] = head
     diff_base, why = _merge_diff_base(content, merge, head, submission)
     if diff_base is None:
-        result["code"] = "head-mismatch" if "head_commit" in why else "missing-evidence"
-        result["reason"] = why
-        return result
+        return failed(why, "head-mismatch" if "head_commit" in why else "missing-evidence")
     rel = str(submission.get("target_path") or "").replace("\\", "/")
     if not rel or rel.startswith("/") or ".." in rel.split("/"):
-        result["reason"] = "submission.target_path 不是安全的仓库相对路径"
-        return result
+        return failed("submission.target_path 不是安全的仓库相对路径")
     change, why = _change_for_path(content, diff_base, merge, rel)
     if change is None:
-        result["code"] = "pr-diff-mismatch"
-        result["reason"] = why
-        return result
+        return failed(why, "pr-diff-mismatch")
     if action == "new_pattern" and not change["is_new"]:
-        result["reason"] = "new_pattern 的目标在本 PR 中不是新增"
-        return result
+        return failed("new_pattern 的目标在本 PR 中不是新增")
     if action == "variant" and change["is_new"]:
-        result["reason"] = "variant 的目标在本 PR 中不是修改已有 Case"
-        return result
+        return failed("variant 的目标在本 PR 中不是修改已有 Case")
     if action not in TARGET_STATE:
-        result["reason"] = f"submission.action 不是终态动作（{action}）"
-        return result
+        return failed(f"submission.action 不是终态动作（{action}）")
 
     case_id = str(submission.get("submitted_case_id") or submission.get("case_id") or "")
     if action in ("postmortem_only", "covered"):
         if action == "postmortem_only" and (case_id or not quarterly_postmortem(rel)):
-            result["reason"] = "仅复盘须指向季度目录下的复盘文件，不能绑定案例编号"
-            return result
+            return failed("仅复盘须指向季度目录下的复盘文件，不能绑定案例编号")
         if not rel.startswith("postmortems/") or "/inbox/" in rel or "/.done/" in rel:
-            result["reason"] = "covered 的目标不是转正后的 postmortem"
-            return result
+            return failed("covered 的目标不是转正后的 postmortem")
         text, why = _git_show(content, merge, rel)
         if why:
-            result["reason"] = why
-            return result
+            return failed(why)
         content_sha = _text_sha(text)
         if action == "covered" and case_id not in knowledge_cases(content):
-            result["reason"] = f"covered 的候选 {case_id} 不在合入后的 knowledge/ 里"
-            return result
+            return failed(f"covered 的候选 {case_id} 不在合入后的 knowledge/ 里")
     else:
         case, why = _case_at_path(content, merge, rel, case_id)
         if case is None:
-            result["reason"] = why
-            return result
+            return failed(why)
         content_sha = canonical_content_sha(case)
         if content_sha != str(submission.get("assessed_content_sha256") or ""):
-            result["code"] = "content-mismatch"
-            result["reason"] = "合入内容与评估指纹不一致"
-            return result
+            return failed("合入内容与评估指纹不一致", "content-mismatch")
         if str(case.get("category") or "") != str(submission.get("category") or ""):
-            result["reason"] = "合入 Case 分类与 submission 不一致"
-            return result
+            return failed("合入 Case 分类与 submission 不一致")
     if content_sha != str(submission.get("submitted_content_sha256") or ""):
-        result["code"] = "content-mismatch"
-        result["reason"] = "合入内容与 submitted_content_sha256 不一致，保留待核对"
-        return result
+        return failed("合入内容与 submitted_content_sha256 不一致，保留待核对", "content-mismatch")
 
     current = next((draft for draft in find_drafts(inbox) if draft.key == key), None)
     move_draft, evidence_draft = _recovery_drafts(inbox, key, current)
     if evidence_draft is None:
-        result["code"] = "missing-draft"
-        result["reason"] = "草稿不在 inbox 或 .done，且没有匹配的成功收尾记录"
-        return result
+        return failed("草稿不在 inbox 或 .done，且没有匹配的成功收尾记录", "missing-draft")
     if action == "postmortem_only":
         try:
             cases = draft_cases(evidence_draft)
             if (len(cases) != 1 or case_fingerprint(cases[0]) != doc.get("draft_sha256")
                     or source_changed(evidence_draft, doc) or not postmortem_matches(evidence_draft, text)):
-                result["reason"] = "复盘来源草稿与评估不一致"
-                return result
+                return failed("复盘来源草稿与评估不一致")
         except Exception as exc:
-            result["reason"] = f"复盘草稿读取失败，保留待核对。{exc}"
-            return result
+            return failed(f"复盘草稿读取失败，保留待核对。{exc}")
     session, session_reason, ambiguous = source_session_of(evidence_draft)
     if ambiguous:
-        result["reason"] = session_reason
-        return result
+        return failed(session_reason)
     result.update({
         "status": "ready", "decision": action, "case_id": case_id,
         "state": TARGET_STATE[action], "session": session,
@@ -886,144 +679,142 @@ def _plan_submission(content: Path, root: Path, inbox: Path, key: str,
     return result
 
 
-def _public_plan(plan: dict) -> dict:
-    return {key: value for key, value in plan.items()
-            if not key.startswith("_") and key != "cleanup_record"}
+def _apply_plan(plan, content, inbox, traces, merge):
+    """新旧 PR 共用回写、归档和日志。证据检查分别在两个计划函数中完成。"""
+    record = plan.get("cleanup_record")
+    source = record or plan["_marker"]
+    try:
+        if plan.get("session"):
+            plan["trace"] = writeback_trace(content, traces, plan["session"], plan["state"], plan["case_id"])
+            if str(plan["trace"]).startswith("error:"):
+                raise RuntimeError("trace 回写失败，草稿保留在队列：" + str(plan["trace"])[6:])
+        plan["moved"] = move_draft(plan["_move_draft"], inbox / ".done", apply=True)
+        entry = {k: plan.get(k) for k in ("draft", "decision", "case_id", "state", "session",
+                                          "moved", "content_sha256", "target_path")}
+        entry.update({k: source.get(k) for k in ("assessed_commit", "assessment_id",
+                                                  "assessed_content_sha256", "category", "candidate_case")})
+        if record:
+            submission = dict(record)
+            submission.pop("status", None)
+            entry.update(submission=submission, submission_id=plan["submission_id"], head_commit=plan["head_commit"],
+                         validation=record.get("validation"), submitted_content_sha256=record["submitted_content_sha256"])
+        else:
+            entry["review_required"] = source.get("review_required")
+        append_log(inbox, dict(entry, at=now_iso(), trace=plan.get("trace", "skipped"),
+                               status="closed", mode="after-merge", merge=merge))
+        plan["status"] = "closed"
+    except Exception as exc:
+        plan.update(status="error", reason=f"收尾失败：{exc}")
 
 
-def _result_summary(results: list) -> dict:
-    return {
-        "completed": sum(item.get("status") in ("closed", "already-done") for item in results),
-        "ready": sum(item.get("status") == "ready" for item in results),
-        "pending": sum(item.get("status") in ("pending", "skipped") for item in results),
-        "failed": sum(item.get("status") in ("error", "failed", "cleanup-failed")
-                      for item in results),
-    }
+def _plans(args, root, content, inbox, merge, prs, body):
+    if not args.draft_key:
+        for marker in parse_markers(body):
+            yield dict(plan_marker(content, inbox, marker, merge), _marker=marker)
+        return
+    plans = [_plan_submission(content, root, inbox, key, prs.get(key), merge, args) for key in args.draft_key]
+    targets = Counter(p["target_path"] for p in plans if p["status"] == "ready")
+    for plan in plans:
+        if plan["status"] == "ready" and targets[plan["target_path"]] > 1:
+            plan.update(status="error", code="ambiguous-target", reason="多份草稿指向同一目标路径，无法唯一归属")
+            plan.pop("cleanup_record", None)
+        yield plan
 
 
-def _run_submissions(args) -> int:
+def _cleanup(args, content, merge, plans, body):
+    from groom_cleanup import cleanup, cleanup_records
+    base = args.base or f"{merge}^1"
+    if not args.draft_key:
+        if any(p["status"] == "error" for p in plans):
+            return None
+        return cleanup(body, content, base, merge, apply=True, post_merge=True)
+    successful = [dict(p["cleanup_record"], status="closed") for p in plans
+                  if p["status"] in ("closed", "already-done")]
+    if successful:
+        return cleanup_records(successful, content, base, merge, apply=True, post_merge=True,
+                               pr_label=str(getattr(args, "pr_url", None) or ""))
+
+
+def run(args) -> int:
+    from groom_sweep import _summary
     root = repo_root(Path(args.repo).resolve() if args.repo else Path.cwd())
     inbox = shared_inbox(root)
     if not inbox.is_dir():
         print(f"找不到 inbox：{inbox}", file=sys.stderr)
         return 2
     merge, why = _rev(root, args.merge)
-    if merge is None:
+    if not merge:
         print(f"合入提交解析不到：{why}", file=sys.stderr)
         return 2
-    try:
-        ledger = pr_status.load_ledger(root)
-    except Exception as exc:
-        print(f"PR 记录读不出：{exc}", file=sys.stderr)
+    prs, body = {}, ""
+    if args.draft_key:
+        try:
+            prs = pr_status.load_ledger(root)["prs"]
+        except Exception as exc:
+            print(f"PR 记录读不出：{exc}", file=sys.stderr)
+            return 2
+    elif args.pr_body_file and Path(args.pr_body_file).is_file():
+        body = Path(args.pr_body_file).read_text(encoding="utf-8-sig", errors="replace")
+    else:
+        print("请提供草稿键 --draft-key 或旧 PR 的正文文件 --pr-body-file", file=sys.stderr)
         return 2
-    prs = ledger.get("prs") if isinstance(ledger.get("prs"), dict) else {}
-    entries = [prs.get(key) if isinstance(prs.get(key), dict) else {} for key in args.draft_key]
-    base_ref = _base_ref_for_entries(root, entries, args)
     if not getattr(args, "allow_unmerged", False):
-        ok, why = verify_merged(root, merge, base_ref)
+        entries = [prs.get(key) for key in args.draft_key or [] if isinstance(prs.get(key), dict)]
+        ok, why = verify_merged(root, merge, _base_ref_for_entries(root, entries, args))
         if not ok:
             print(why, file=sys.stderr)
             return 2
     content, why = _isolated_root(root, merge)
-    if content is None:
+    if not content:
         print(f"无法在合入提交 {merge[:12]} 上建立隔离检出：{why}", file=sys.stderr)
         return 2
-    traces = Path(args.traces) if args.traces else resolve_traces(root)
-    results, cleanup_report = [], None
     try:
-        plans = [_plan_submission(content, root, inbox, key, prs.get(key), merge, args)
-                 for key in args.draft_key]
-        targets = {}
-        for plan in plans:
-            if plan.get("status") == "ready":
-                targets.setdefault(plan.get("target_path"), []).append(plan)
-        for duplicates in targets.values():
-            if len(duplicates) > 1:
-                for plan in duplicates:
-                    plan["status"] = "error"
-                    plan["code"] = "ambiguous-target"
-                    plan["reason"] = "多份草稿指向同一目标路径，无法唯一归属"
-                    plan.pop("cleanup_record", None)
-
-        for plan in plans:
-            if plan.get("status") == "ready" and args.apply:
-                try:
-                    if plan.get("session"):
-                        plan["trace"] = writeback_trace(content, traces, plan["session"],
-                                                        plan["state"], plan["case_id"])
-                    if str(plan["trace"]).startswith("error:"):
-                        plan["status"] = "error"
-                        plan["reason"] = "trace 回写失败，草稿保留在队列：" + str(plan["trace"])[6:]
-                    else:
-                        plan["moved"] = move_draft(plan["_move_draft"], inbox / ".done", apply=True)
-                        submission = dict(plan["cleanup_record"])
-                        submission.pop("status", None)
-                        append_log(inbox, {
-                            "at": now_iso(), "draft": plan["draft"],
-                            "decision": plan["decision"], "case_id": plan["case_id"],
-                            "state": plan["state"], "session": plan.get("session"),
-                            "trace": plan.get("trace", "skipped"), "moved": plan["moved"],
-                            "status": "closed", "mode": "after-merge", "merge": merge,
-                            "submission_id": plan.get("submission_id"),
-                            "head_commit": plan.get("head_commit"),
-                            "assessed_commit": submission.get("assessed_commit"),
-                            "assessment_id": submission.get("assessment_id"),
-                            "assessed_content_sha256": submission.get("assessed_content_sha256"),
-                            "submitted_content_sha256": submission.get("submitted_content_sha256"),
-                            "content_sha256": plan.get("content_sha256"),
-                            "target_path": plan.get("target_path"),
-                            "category": submission.get("category"),
-                            "candidate_case": submission.get("candidate_case"),
-                            "validation": submission.get("validation"),
-                            "submission": submission,
-                        })
-                        plan["status"] = "closed"
-                        plan["cleanup_record"]["status"] = "closed"
-                except Exception as exc:
-                    plan["status"] = "error"
-                    plan["reason"] = f"收尾失败：{exc}"
-            results.append(plan)
-
-        successful = [dict(plan["cleanup_record"], status="closed")
-                      for plan in results
-                      if plan.get("status") in ("closed", "already-done")
-                      and isinstance(plan.get("cleanup_record"), dict)]
-        if args.apply and not args.no_cleanup and successful:
+        if not args.draft_key and not args.no_cleanup:
+            rebuilt, why = _rebuild_index(content)
+            if not rebuilt:
+                print(f"警告：隔离检出的索引重建失败：{why}", file=sys.stderr)
+        traces = Path(args.traces) if args.traces else resolve_traces(root)
+        plans, report = [], None
+        # 旧正文可能重复列出一份草稿。按顺序核对，前一项归档后，下一项应看到已出队。
+        for plan in _plans(args, root, content, inbox, merge, prs, body):
+            if args.apply and plan["status"] == "ready":
+                _apply_plan(plan, content, inbox, traces, merge)
+            plans.append(plan)
+        if plans and args.apply and not args.no_cleanup:
             try:
-                from groom_cleanup import cleanup_records
-                cleanup_report = cleanup_records(
-                    successful, content, args.base or f"{merge}^1", merge,
-                    apply=True, post_merge=True,
-                    pr_label=str(getattr(args, "pr_url", None) or ""))
+                report = _cleanup(args, content, merge, plans, body)
             except Exception as exc:
-                cleanup_report = {"ok": False, "error": str(exc)}
-            if not isinstance(cleanup_report, dict) or cleanup_report.get("ok") is False:
-                for plan in results:
-                    if plan.get("status") in ("closed", "already-done"):
-                        plan["status"] = "cleanup-failed"
-                        plan["reason"] = (cleanup_report.get("error")
-                                          if isinstance(cleanup_report, dict) else str(cleanup_report))
-
-        public = [_public_plan(plan) for plan in results]
-        failed = any(plan.get("status") in ("error", "failed", "cleanup-failed") for plan in results)
-        payload = {"ok": not failed, "applied": bool(args.apply), "merge": merge,
-                   "results": public, "draft_results": public,
-                   "summary": _result_summary(public), "cleanup": cleanup_report}
+                report = {"ok": False, "error": str(exc)}
+        if report:
+            kept = report.get("kept_reasons") or {}
+            for plan in plans:
+                if plan["status"] not in ("closed", "already-done"):
+                    continue
+                reason = kept.get(plan["draft"])
+                if reason or not report.get("ok"):
+                    plan.update(status="cleanup-failed", reason=reason or report.get("error") or "已归档，清理失败，请查看清理记录")
+                elif report.get("complete") is False and not kept:
+                    plan.update(status="pending", reason="已归档，仍有快照或评估待清理")
+        public = [{k: v for k, v in p.items() if not k.startswith("_") and k != "cleanup_record"} for p in plans]
+        summary = _summary(public)
+        failed = bool(summary["failed"] or (report and not report.get("ok")))
         if args.json:
-            print(dump_json(payload))
+            print(dump_json({"ok": not failed, "applied": bool(args.apply), "merge": merge, "results": public,
+                             "draft_results": public, "summary": summary, "cleanup": report}))
         else:
+            if not public:
+                print("PR body 里没有可处理的评估标记。")
             for item in public:
-                print(f"{item['status']:<14} {item['draft']}"
-                      + (f" · {item['reason']}" if item.get("reason") else ""))
+                print(f"{item['status']:<14} {item['draft']}" + (f" · {item['reason']}" if item.get("reason") else ""))
+            if report:
+                print("清理完成" if report.get("complete") else "清理未完成")
+                for finding in report.get("findings") or []:
+                    print(f"{finding.get('code')} {finding.get('message')}")
+                if report.get("error"):
+                    print(report["error"])
         return 2 if failed else 0
     finally:
         _remove_isolated(root, content)
-
-
-def run(args) -> int:
-    if getattr(args, "draft_key", None):
-        return _run_submissions(args)
-    return _run_body_legacy(args)
 
 
 def main(argv=None) -> int:
@@ -1041,7 +832,7 @@ def main(argv=None) -> int:
     ap.add_argument("--pr-url", default=None, help="本次收尾预期对应的 PR URL")
     ap.add_argument("--allow-git-only", action="store_true",
                     help="仅供显式启用 Git 证据的 sweep 调用，仍校验合入提交在目标分支上")
-    ap.add_argument("--pr-head", default=None, help="平台返回的 PR headRefOid（有则与 submission 核对）")
+    ap.add_argument("--pr-head", default=None, help="按草稿执行收尾时必填平台返回的 PR 最新提交")
     ap.add_argument("--repo", default=None, help="仓库根（默认当前目录）")
     ap.add_argument("--traces", default=None, help="traces 目录（默认主检出那一份）")
     ap.add_argument("--apply", action="store_true", help="真正执行；不给只打印计划")

@@ -503,7 +503,7 @@ def _writeback(mismatch: str, session: str, case_id: str, draft_key: str = "") -
         target = f"--draft-key {_q(draft_key)}" if draft_key else "--all"
         return ("草稿已升格但还在 inbox：按 /knowledge-groom 收尾。\n"
                 "python3 scripts/groom_close_after_merge.py "
-                f"--draft-key {_q(draft_key)} --merge <合入提交> --apply\n"
+                f"--draft-key {_q(draft_key)} --merge <合入提交> --pr-head <平台返回的最新提交> --apply\n"
                 f"没有 PR 记录时：python3 scripts/groom_close_draft.py {target} --no-pr --apply\n"
                 "（落点证据不在时停；不要手删草稿）")
     if mismatch != "stale_trace" or not session or not case_id:
@@ -678,12 +678,13 @@ def _prompt_close(rows: list) -> str:
         "",
         "对每份 PR 先取合入提交（GitHub）：",
         "  MERGE=$(gh pr view <n> --json mergeCommit --jq .mergeCommit.oid)",
+        "  PR_HEAD=$(gh pr view <n> --json headRefOid --jq .headRefOid)",
         "再按草稿键核对本地评估与实际合入内容，写 trace、出队并清理：",
     ]
     for row in rows:
         pr = row["pr"] or {}
         command = ("  python3 scripts/groom_close_after_merge.py --draft-key " + _q(row["key"])
-                   + ' --merge "$MERGE" --apply')
+                   + ' --merge "$MERGE" --pr-head "$PR_HEAD" --apply')
         if pr.get("url"):
             command += " --pr-url " + _q(str(pr["url"]))
         lines.append(command)
@@ -887,13 +888,13 @@ def _close_detail(target_info: dict, rows: list) -> str:
     lines = []
     for row in rows:
         command = ("python3 scripts/groom_close_after_merge.py --draft-key " + _q(row["key"])
-                   + " --merge <合入提交> --apply")
+                   + " --merge <合入提交> --pr-head <平台返回的最新提交> --apply")
         pr = row["pr"] or {}
         if pr.get("url"):
             command += " --pr-url " + _q(str(pr["url"]))
         lines.append(command)
     lines += [
-        "合入提交取法：GitHub 用 `gh pr view <n> --json mergeCommit --jq .mergeCommit.oid`；"
+        "GitHub 用 `gh pr view <n> --json mergeCommit,headRefOid` 取合入提交和 PR 最新提交。"
         "其他平台按平台文档取。",
         f"合并前 base 的引用（没取到 merge 提交时用）：{base_ref}",
     ]

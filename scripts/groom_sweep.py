@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 from _cli import main_entry
-from groom_common import dump_json, now_iso, repo_root, shared_inbox
+from groom_common import dump_json, log_entries, now_iso, repo_root, shared_inbox
 import pr_status
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -77,57 +77,12 @@ def _check_all(root: Path) -> dict:
 _FATAL_CHECK_CODES = {"E_CAS", "E_LEDGER", "E_ARGS", "E_INTERNAL", "E_NO_SCRIPT"}
 
 
-def _cleaned_heads(inbox: Path) -> set:
-    """cleanup-log.jsonl 里成功清理过的合入提交。"""
-    path = inbox / ".groom" / "cleanup-log.jsonl"
-    done = set()
-    if not path.is_file():
-        return done
-    try:
-        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
-        return done
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict) or not obj.get("head"):
-            continue
-        if obj.get("complete") is True:
-            done.add(str(obj["head"]))
-            continue
-        if "complete" in obj:
-            continue
-        # 旧日志没有 complete 字段：退回保守判断，避免把残留当成已完成。
-        deleted = obj.get("deleted") if isinstance(obj.get("deleted"), dict) else {}
-        if (obj.get("ok") and not deleted.get("kept")
-                and not obj.get("skipped_snapshots") and not obj.get("findings")):
-            done.add(str(obj["head"]))
-    return done
-
-
 def _cleaned_items(inbox: Path) -> set:
-    """已完成清理的 (draft, submission_id)；旧 merge 级日志不跳过新提交。"""
-    path = inbox / ".groom" / "cleanup-log.jsonl"
-    done = set()
-    if not path.is_file():
-        return done
-    try:
-        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-    except OSError:
-        return done
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict) or obj.get("complete") is not True:
-            continue
-        for record in obj.get("decisions") or []:
-            if isinstance(record, dict) and record.get("draft") and record.get("submission_id"):
-                done.add((str(record["draft"]), str(record["submission_id"])))
-    return done
+    """旧日志只记录整个 PR 的清理结果，不能据此跳过新提交。"""
+    return {(str(row["draft"]), str(row["submission_id"]))
+            for entry in log_entries(inbox, "cleanup-log.jsonl") if entry.get("complete") is True
+            for row in entry.get("decisions") or []
+            if isinstance(row, dict) and row.get("draft") and row.get("submission_id")}
 
 
 def _evidence_base_ref(root: Path, entry: dict, evidence: dict) -> str:
@@ -193,14 +148,7 @@ def _groups(merged: dict) -> list:
 
 
 def _pr_number_from_url(value: str) -> str:
-    """从 PR/MR 链接的路径里取编号；查询参数与锚点不算。"""
-    text = str(value or "").split("?", 1)[0].split("#", 1)[0]
-    for marker in ("/-/merge_requests/", "/merge_requests/", "/pulls/", "/pull/"):
-        if marker in text:
-            digits = re.match(r"(\d+)", text.split(marker, 1)[1])
-            if digits:
-                return digits.group(1)
-    return ""
+    return str(pr_status._number_from_url(value) or "")
 
 
 def _identity_error(entry: dict) -> str:

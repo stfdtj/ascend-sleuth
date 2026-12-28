@@ -94,7 +94,7 @@ class CleanupTest(unittest.TestCase):
         self._make_snapshot()
         report = self._run([_marker("draft-a", self.commit)])
         reasons = [s.get("reason") for s in report["skipped_snapshots"]]
-        self.assertIn("仍被其他评估引用", reasons)
+        self.assertIn("仍被其他评估或工作单引用", reasons)
         self.assertFalse(report["complete"])
 
     def test_second_round_marks_sidecar_already_deleted(self):
@@ -319,7 +319,7 @@ class CleanupTest(unittest.TestCase):
     def _make_run(self, name, age_days):
         run = self.inbox / ".groom" / "runs" / name
         run.mkdir(parents=True, exist_ok=True)
-        (run / "work-orders.json").write_text("{}", encoding="utf-8")
+        (run / "work-orders.json").write_text(json.dumps({"snapshot": {"commit": self.commit}}), encoding="utf-8")
         old = time.time() - age_days * 86400
         os.utime(run, (old, old))
         return run
@@ -408,6 +408,33 @@ class CleanupTest(unittest.TestCase):
         report = self._run([_marker("draft-a", self.commit)])
         self.assertFalse(report["ok"])
         self.assertEqual(report["deleted"]["snapshots"], [])
+
+    def test_weekly_snapshot_protected_with_and_without_metadata(self):
+        wt, meta = self._make_snapshot()
+        meta.write_text(json.dumps({"commit": self.commit}), encoding="utf-8")
+        os.utime(wt, (0, 0))
+        _sidecar(self.inbox, "draft-a", self.commit)
+        run = self.inbox / ".groom" / "runs" / "weekly-test"
+        run.mkdir(parents=True)
+        for name, doc in (("snapshot.json", {"commit": self.commit}),
+                          ("auto-x.case.yaml.json", {"snapshot": {"commit": self.commit}})):
+            path = run / name
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            report = self._run([_marker("draft-a", self.commit)], apply=False)
+            self.assertTrue(report["ok"] and report["skipped_snapshots"])
+            self.assertEqual(report["deleted"]["orphan_snapshots"], [])
+            path.unlink()
+
+    def test_invalid_live_commit_blocks_orphan_cleanup(self):
+        wt, meta = self._make_snapshot()
+        meta.write_text(json.dumps({"commit": self.commit}), encoding="utf-8")
+        os.utime(wt, (0, 0))
+        _sidecar(self.inbox, "draft-a", self.commit)
+        _sidecar(self.inbox, "draft-b", "invalid-ref")
+        report = self._run([_marker("draft-a", self.commit)])
+        self.assertFalse(report["ok"])
+        self.assertIn("orphan-snapshot-scan-skipped", [f["code"] for f in report["findings"]])
+        self.assertTrue(wt.exists() and meta.exists())
 
     def test_snapshot_skipped_when_it_is_fresh_latest(self):
         _sidecar(self.inbox, "draft-a", self.commit)

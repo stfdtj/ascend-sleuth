@@ -207,7 +207,7 @@ PR 合入后由 `groom_close_after_merge.py` 按提交绑定逐稿核对、回�
 ```bash
 MERGE=$(gh pr view <n> --json mergeCommit --jq .mergeCommit.oid)   # GitHub
 git fetch <remote> <base>                                          # 本地没 fetch 时先补
-python3 scripts/groom_close_after_merge.py --draft-key <key> --merge "$MERGE" --pr-url <PR 链接> --apply
+python3 scripts/groom_close_after_merge.py --draft-key <key> --merge "$MERGE" --pr-head <平台返回的最新提交> --pr-url <PR 链接> --apply
 ```
 
 收尾先确认合入提交属于目标分支，再按 PR 的平台、仓库、编号和 `submission_id` 找到本次提交，比较该 PR 实际带来的变更。只有唯一匹配才出队；同批一项不一致时，其余一致项先完成，失败项保留原因并可重试。已完成的 trace 回写、草稿移动和 close-log 不重复执行，清理失败只补清理。

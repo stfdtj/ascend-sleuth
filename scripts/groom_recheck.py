@@ -57,7 +57,7 @@ from groom_common import (
     LOCAL_POSTMORTEMS, legacy_decision_matches, source_changed, postmortem_matches,
     assessment_action, canonical_content_sha, compute_submission_id, dump_json,
     case_fingerprint, draft_cases, find_drafts, is_ancestor, load_assessment, normalize_commit,
-    now_iso, repo_root, rotate_submission, run_git, shared_inbox,
+    knowledge_changes, now_iso, repo_root, rotate_submission, run_git, shared_inbox,
     quarterly_postmortem, update_assessment, SET_LIKE_FIELDS, canonical_case_content,
 )
 from _cli import main_entry
@@ -411,7 +411,19 @@ def review_diff(repo: Path, base: str, head: str, *, target=None):
     return cases, postmortems, issues
 
 
-def _local_stale(repo: Path, doc: dict, base: str, post_merge: bool = False):
+def _knowledge_delta(repo, assessed, base, category, candidate):
+    """本地提交与旧 PR 共用分类、公共知识和候选文件的过期范围。"""
+    try:
+        changed = knowledge_changes(repo, assessed, base)
+    except RuntimeError as exc:
+        raise GitReadError(str(exc)) from exc
+    path = find_case_file(repo, base, candidate) if candidate else None
+    relevant = [p for p in changed if not category or f"/{category}/" in p
+                or p.startswith("knowledge/common/") or p == path]
+    return changed, relevant, bool(candidate and not path)
+
+
+def _local_stale(repo: Path, doc: dict, base: str):
     """返回一份评估的过期原因；每项独立计算，不污染同批其他草稿。"""
     errors = []
     prov = doc.get("provenance") or {}
@@ -421,26 +433,10 @@ def _local_stale(repo: Path, doc: dict, base: str, post_merge: bool = False):
         return assessed, ["评估 commit 在本仓库不存在或被改写"]
     if not is_ancestor(repo, resolved, base):
         return resolved, [f"评估 commit {resolved[:12]} 不是当前 base {base[:12]} 的祖先"]
-    if post_merge:
-        return resolved, []
-    assessment = doc.get("assessment") or {}
-    category = str(doc.get("draft_category") or "")
-    candidate = str(assessment.get("candidate_case") or "")
-    diff = run_git(["diff", "--name-only", f"{resolved}..{base}", "--", "knowledge"],
-                   cwd=repo, check=False)
-    if diff.returncode != 0:
-        raise GitReadError(f"读取评估后的知识变更失败：{diff.stderr.strip()}")
-    changed = [p for p in diff.stdout.splitlines()
-               if p.strip() and "knowledge/_index" not in p.replace("\\", "/")]
-    relevant = changed
-    if category:
-        relevant = [p for p in changed if f"/{category}/" in p or p.startswith("knowledge/common/")]
-    if candidate:
-        cand_file = find_case_file(repo, base, candidate)
-        if not cand_file:
-            errors.append(f"候选 {candidate} 在当前 base 的索引里找不到")
-        elif cand_file in changed:
-            relevant = sorted(set(relevant) | {cand_file})
+    candidate = (doc.get("assessment") or {}).get("candidate_case")
+    _, relevant, missing = _knowledge_delta(repo, resolved, base, doc.get("draft_category"), candidate)
+    if missing:
+        errors.append(f"候选 {candidate} 在当前 base 的索引里找不到")
     if relevant:
         errors.append(f"评估后相关知识变了 {len(relevant)} 个文件：" + "、".join(relevant[:8]))
     return resolved, errors
@@ -479,6 +475,33 @@ def _local_record(doc: dict, key: str, case=None, target_path="", content_sha=""
         record["validation"] = validation
     record["submission_id"] = compute_submission_id(record)
     return record
+
+
+def record_submission(inbox, record, *, replace=True):
+    """手动提交和周任务都在写锁内核对评估。自动补录还需保留已有的其他提交。"""
+    def bind(doc):
+        if doc.get("assessment_id") != record["assessment_id"]:
+            raise RuntimeError("评估已在复核后变化，不能把旧提交绑到新评估")
+        if (doc.get("content_binding") or {}).get("sha256") != record["assessed_content_sha256"]:
+            raise RuntimeError("评估内容已在复核后变化，提交绑定已停用")
+        current = doc.get("submission") or {}
+        if current.get("submission_id") == record["submission_id"]:
+            if (current.get("head_commit") != record["head_commit"]
+                    or compute_submission_id(current) != record["submission_id"]):
+                raise RuntimeError("提交记录与内容不一致，请核对原 PR")
+            record["submitted_at"] = current.get("submitted_at")
+            return None
+        if current and not replace:
+            raise RuntimeError("草稿已绑定其他提交，停止自动补录")
+        rotate_submission(doc)
+        record["submitted_at"] = now_iso()
+        doc["submission"] = record
+        event = {"at": record["submitted_at"], "event": "submitted",
+                 "submission_id": record["submission_id"], "head_commit": record["head_commit"]}
+        doc["history"] = [*(doc.get("history") or []), event][-50:]
+        return doc
+
+    update_assessment(inbox, record["draft"], bind)
 
 
 def _validate_submission_case(repo: Path, case: dict, path: str, ref_index=None):
@@ -685,7 +708,7 @@ def check_local(keys, repo: Path, base_ref: str, head_ref: str,
             add("error", "case-id-missing",
                 "缺少最终 Case ID；用 --case-id <draft>=<case-id> 明确指定", key)
             continue
-        matches = [c for c in changed_cases if not expected or c["id"] == expected]
+        matches = [c for c in changed_cases if c["id"] == expected]
         if len(matches) != 1:
             add("error", "case-match-failed",
                 f"需要唯一匹配 {action} 的 Case（预期 {expected or '未指定'}），实际 {len(matches)} 个",
@@ -729,7 +752,7 @@ def check_local(keys, repo: Path, base_ref: str, head_ref: str,
                                content_sha=case["content_sha256"], base=base, head=head,
                                validation=validation)
         if risks:
-            record["risk_flags"] = sorted(set(risks))
+            record["risk_flags"] = validation["risk_flags"]
         ready(record, case["case"].get("title"), assessment)
 
     for case in changed_cases:
@@ -886,24 +909,9 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
         assessed_resolved = marker["_assessed_resolved"]
         category = marker.get("category") or ""
         candidate = marker.get("candidate_case") or ""
-        diff = run_git(["diff", "--name-only", f"{assessed_resolved}..{base}", "--", "knowledge"],
-                       cwd=repo, check=False)
-        if diff.returncode != 0:
-            raise GitReadError(f"读取评估后的知识变更失败：{diff.stderr.strip()}")
-        changed = [p for p in diff.stdout.splitlines()
-                   if p.strip() and "knowledge/_index" not in p.replace("\\", "/")]
-        relevant = changed
-        if category:
-            relevant = [p for p in changed
-                        if f"/{category}/" in p or p.startswith("knowledge/common/")]
-        if candidate:
-            cand_file = find_case_file(repo, base, candidate)
-            if not cand_file:
-                add("error", "candidate-missing",
-                    f"marker 指向的候选 {candidate} 在当前 base 的索引里找不到——"
-                    f"候选被改名/删除/归档，评估已过期。")
-            elif cand_file in changed:
-                relevant = sorted(set(relevant) | {cand_file})
+        changed, relevant, missing = _knowledge_delta(repo, assessed_resolved, base, category, candidate)
+        if missing:
+            add("error", "candidate-missing", f"候选 {candidate} 在当前 base 的索引里找不到，评估已过期。")
         if relevant:
             add("error", "assessment-stale",
                 f"从评估 commit {assessed_resolved[:12]} 到 base {base[:12]}，相关 knowledge 变了 "
@@ -1013,29 +1021,7 @@ def main():
                                          "message": f"{key} 没有可写入的提交绑定", "draft": key})
                     continue
                 try:
-                    def _write_submission(doc):
-                        if doc.get("assessment_id") != record["assessment_id"]:
-                            raise RuntimeError("评估已在复核后变化，不能把旧提交绑到新评估")
-                        binding = doc.get("content_binding") or {}
-                        if binding.get("sha256") != record["assessed_content_sha256"]:
-                            raise RuntimeError("评估内容已在复核后变化，提交绑定已停用")
-                        current = doc.get("submission") or {}
-                        unchanged = current.get("submission_id") == record["submission_id"]
-                        if not unchanged:
-                            rotate_submission(doc)
-                        record["submitted_at"] = (current.get("submitted_at")
-                                                  if unchanged else record.get("submitted_at"))
-                        record["submitted_at"] = record.get("submitted_at") or now_iso()
-                        doc["submission"] = record
-                        history = list(doc.get("history") or [])
-                        if not history or history[-1].get("submission_id") != record["submission_id"]:
-                            history.append({"at": record["submitted_at"], "event": "submitted",
-                                            "submission_id": record["submission_id"],
-                                            "head_commit": record["head_commit"]})
-                        doc["history"] = history[-50:]
-                        return None if unchanged and len(history) <= 50 else doc
-
-                    update_assessment(inbox, key, _write_submission)
+                    record_submission(inbox, record)
                     recorded.append(key)
                 except Exception as exc:
                     findings.append({"severity": "error", "code": "submission-write-failed",

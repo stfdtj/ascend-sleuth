@@ -251,7 +251,7 @@ python3 scripts/pr_status.py --root . --set --draft <key> --url <url> \
 ```bash
 MERGE=$(gh pr view <n> --json mergeCommit --jq .mergeCommit.oid)   # GitHub
 python3 scripts/groom_close_after_merge.py --draft-key <key> --merge "$MERGE" \
-  --pr-url <该草稿对应的 PR 链接> --apply
+  --pr-head <平台返回的最新提交> --pr-url <该草稿对应的 PR 链接> --apply
 ```
 
 收尾先确认合入提交属于目标分支，再按 PR 记录找到草稿和本次 `submission`，逐条比较实际合入的新增或修改内容。`new_pattern`、`variant` 比较规范化内容指纹和动作。仅在收尾历史 PR 时，`postmortem_only` 核对季度复盘路径和全文，旧 `covered` 还要核对覆盖案例。只有唯一匹配才出队，无法归属本 PR 的主干变更不算证据。
@@ -311,7 +311,7 @@ python3 scripts/groom_close_draft.py --draft-key <key> --archive \
        - **例外（未结单但已有强外部证据）**：`verification` ∈ {`upstream-fix-merged`、`upstream-maintainer-confirmed`、`upstream-official-doc`、`engineer-report`} → **需 owner 双签**方可升格。理由：新根因当天发现、修复尚未应用是知识增长的主路径，不能一律挡掉；但这档必须是**外部验证**，不接受 `investigation` 纯推断。
        - `verification: investigation` 且未结单 → **拦下**，提示三条出路（等结单 / 补强外部证据 / 走双签例外，草稿产出时 to-postmortem 的报告里已写升格条件预判）。
      - **转正后回写来源 trace 的沉淀状态并让草稿出队（有 PR 时等合入）**：转正落位、复核通过、PR 开完后就停，草稿留在 inbox；查证为 merged 后跑
-       `python3 scripts/groom_close_after_merge.py --draft-key <key> --merge <合入提交> --pr-url <PR 链接> --apply`（细节见「合入后统一收尾」一节）。
+       `python3 scripts/groom_close_after_merge.py --draft-key <key> --merge <合入提交> --pr-head <平台返回的最新提交> --pr-url <PR 链接> --apply`（细节见「合入后统一收尾」一节）。
       没有 PR 的部署（本地沉淀）在落盘复核后跑 `python3 scripts/groom_close_draft.py --no-pr --apply`。
       收尾脚本核实产物后，`new_pattern` 和 `variant` 写入 `knowledge` 与最终案例编号。仅对策略调整前已开 PR 的 `postmortem_only` 写入 `archived` 并清空案例编号。旧 `duplicate` 按 `covered` 收尾，保留覆盖案例编号。核对失败就保留草稿。成功时脚本将草稿移入 `postmortems/inbox/.done/` 并写 `.groom/close-log.jsonl`，随后才清理评估。
    - 在摘要标明等待超过两周的待处理项，排除已跳过和仅在本地保留的草稿。

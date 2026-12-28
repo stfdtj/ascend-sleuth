@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const CHANNEL = '/sleuth-copilot'
     const NS = 'sleuth-copilot'
     // 与 package.json 的 version 一起改；页面上的版本串是判断装没装到新版的依据。
-    const PLUGIN_VERSION = '0.31.4'
+    const PLUGIN_VERSION = '0.31.5'
     const POLL_MS = 10000
     // 查合入的逐条进度：主 RPC 在跑时每 500 ms 问一次进度端点；连续 3 次失败就静默停轮询，
     // 不打断整批（最终结果仍以主 RPC 为准）。
@@ -5902,6 +5902,7 @@ body[data-ds-dark-theme] .scp-actions,body[data-ds-dark-theme] .scp-sed-actions,
         const repo = String(pr.repo || '').trim().toLowerCase()
         const number = pr.number === null || pr.number === undefined ? '' : String(pr.number).trim()
         const url = String(pr.url || '').trim().split(/[?#]/)[0].replace(/\/+$/, '')
+          .replace(/(\/(?:pulls?|merge_requests)\/\d+)\/(?:files|commits|diffs|checks|changes)(?:\/.*)?$/, '$1')
         if (url) return 'url|' + url + '|' + repo + '|' + number
         const platform = String(pr.platform || '').trim()
         return 'no-url|' + platform + '|' + repo + '|' + number

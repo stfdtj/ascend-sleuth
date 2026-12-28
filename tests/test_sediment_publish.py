@@ -164,6 +164,16 @@ class WeeklyTest(unittest.TestCase):
             self.assertEqual(entries[key]["submission_id"], submission["submission_id"])
             self.assertEqual(entries[key]["head"], self.head)
 
+    def test_retry_rejects_changed_head_with_same_submission_id(self):
+        self.draft("ONE")
+        self.publish()
+        doc = groom.load_assessment(self.inbox, "draft-ONE")
+        original = dict(doc["submission"])
+        doc["submission"].update(head="f" * 40, head_commit="f" * 40)
+        groom.atomic_write_text(groom.assessment_path(self.inbox, "draft-ONE"), groom.dump_yaml(doc))
+        with self.assertRaisesRegex(RuntimeError, "提交记录与内容不一致"):
+            pub.groom_recheck.record_submission(self.inbox, original, replace=False)
+
     def test_update_retry_after_push_and_high_risk_label(self):
         self.draft("OLD", action="variant", sig="changed")
         with patch.object(pub.GitHub, "create", side_effect=pub.Blocked("中断")):
@@ -173,6 +183,36 @@ class WeeklyTest(unittest.TestCase):
         self.assertEqual(self.calls, ["push", "create"])
         self.assertIn("kb/high-risk", self.labels)
         self.assertIn("## 双签", self.body)
+
+    def test_retry_checks_latest_route_and_can_retire_unpublished_attempt(self):
+        self.draft("ONE")
+        with patch.object(pub.GitHub, "create", side_effect=pub.Blocked("中断")), self.assertRaises(pub.Blocked):
+            self.publish()
+        tree = self.root / "triage-tree.yaml"
+        tree.write_text(tree.read_text(encoding="utf-8").replace("interrupt", "performance"), encoding="utf-8")
+        self.base = commit_all(self.root)
+        with self.assertRaisesRegex(pub.Blocked, "路由"):
+            self.publish()
+        with self.assertRaises(pub.Blocked):
+            pub.publish(self.root, "123", "0" * 40)
+        self.account = "bob"
+        write_json(self.config, {"enabled": True, "weekly": dict(self.grant, target=dict(self.target, login="bob"))})
+        self.assertIn("已结束", pub.publish(self.root, "123", self.head)["summary"])
+        self.assertEqual(self.calls, ["push"])
+        write_json(self.root / "ready.json", dict(items=[]))
+        self.assertIn("没有", self.publish()["summary"])
+
+    def test_recover_pr_link_without_binding_reassessed_draft(self):
+        self.draft("NEW")
+        with patch.object(pub, "register", side_effect=pub.Blocked("中断")), self.assertRaises(pub.Blocked):
+            self.publish()
+        doc = groom.load_assessment(self.inbox, "draft-NEW")
+        groom.write_assessment(self.inbox, "draft-NEW", dict(doc, assessment_id="updated"))
+        result = pub.publish(self.root, "123", self.head)
+        entry = pub.prs.load_ledger(self.root)["prs"]["draft-NEW"]
+        self.assertEqual(entry["url"], result["url"])
+        self.assertNotIn("submission_id", entry)
+        self.assertEqual(self.calls, ["push", "create"])
 
     def test_different_trace_waits_for_review_of_same_case(self):
         self.draft("OLD", action="variant", sig="changed")
