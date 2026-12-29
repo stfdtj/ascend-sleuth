@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:ee5e1ed6a0ae)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:91313a967783)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:ee5e1ed6a0ae) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:91313a967783) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -166,7 +166,7 @@ return {
 
     // 本插件加载时的那一版面板包版本。构建常驻包时生成器把占位符换成 package.json 的 version；
     // 热加载路直接读源文件，占位符不会被替换，这时按"版本未知"处理，不据此判新旧。
-    const PANEL_VERSION = '0.11.41'
+    const PANEL_VERSION = '0.11.42'
     const PANEL_VERSION_KNOWN = /^\d+\.\d+/.test(PANEL_VERSION)
 
     // fs 缺失时**只降级依赖它的功能**，不再让整个插件静默不注册。
@@ -1240,14 +1240,15 @@ return {
       try {
         const stateTarget = await fs.resolve('postmortems/inbox/.groom/autoclose-state.json', { cwd })
         const st = JSON.parse(await fs.readText(stateTarget))
+        // 周任务只存一份运行结果。旧插件的收尾记录仍可查看。
         pluginState = st
         out.plugin = {
           weekly: st.weekly || null,
           enabled: st.enabled !== false,
           paused: st.paused === true,
-          lastRun: String(st.lastRun || ''),
-          lastOk: st.lastOk === true ? true : (st.lastOk === false ? false : null),
-          lastSummary: String(st.lastSummary || ''),
+          lastRun: String(st.lastRun || st.weekly?.at || ''),
+          lastOk: st.lastOk ?? st.weekly?.ok ?? null,
+          lastSummary: String(st.lastSummary || st.weekly?.summary || ''),
           lastFailure: st.lastFailure && typeof st.lastFailure === 'object' ? st.lastFailure : null,
           lastResults: Array.isArray(st.lastResults) ? st.lastResults : [],
           lastResultSummary: st.lastResultSummary && typeof st.lastResultSummary === 'object'

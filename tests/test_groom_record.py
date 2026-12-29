@@ -37,6 +37,22 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(work_order_id(order), prior)
 
 
+    def test_answers_only_use_candidates_from_current_or_legacy_assessment(self):
+        from groom_answer import AnswerError, apply_answer
+        for legacy in (False, True):
+            binding = {"sha256": "content"}
+            if not legacy:
+                binding["candidate_bindings"] = [{"id": "A", "content_sha256": "a"}]
+            doc = dict(draft="sample", assessment_id="current", draft_sha256="draft",
+                       content_binding=binding, assessment={"disposition": "question"},
+                       provenance={"candidates": ["A"]} if legacy else {},
+                       promotion_gate={"blocked_reason": "pending-human-review"})
+            with self.assertRaises(AnswerError):
+                apply_answer(doc, "variant", "B", "operator", "test")
+            result, changed = apply_answer(doc, "variant", "A", "operator", "test")
+            self.assertTrue(changed)
+            self.assertEqual(result["assessment"]["candidate_case"], "A")
+
     def test_rejects_placeholder_and_unresolved_impact(self):
         order = {"candidates": [{"id": "A"}]}
         final = dict(action="variant", reason="现场确认", needs_human=False, candidate_case="A",
@@ -298,6 +314,8 @@ class RecordTest(unittest.TestCase):
         self.assertIsNone(doc["promotion_gate"]["blocked_reason"])
         self.assertEqual(doc["review_state"], "ready")
         self.assertEqual(doc["provenance"]["compared_against_commit"], self.meta_doc["commit"])
+        self.assertNotIn("candidates", doc["provenance"])
+        self.assertIn(target, [c["id"] for c in doc["content_binding"]["candidate_bindings"]])
 
     def test_all_new_pattern_high_needs_no_agent_review(self):
         self.write_result(self.result())

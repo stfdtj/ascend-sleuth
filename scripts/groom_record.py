@@ -25,7 +25,7 @@ import yaml
 
 from groom_common import (
     SCHEMA_ASSESSMENT, VALID_AXIS_VERDICTS, VALID_AXES, VALID_CLASSIFICATIONS,
-    VALID_CONFIDENCE, CANONICAL_CONTENT_FIELDS, assessment_path, canonical_content_sha,
+    VALID_CONFIDENCE, short_sha, assessment_path, canonical_content_sha,
     case_fingerprint, compute_assessment_id, dump_json, load_assessment,
     load_json, load_yaml, now_iso, rotate_submission, shared_inbox, update_assessment,
     SCHEMA_WORK_ORDER, Draft, candidate_excerpt, read_postmortem, source_changed, stable_sha, work_order_id,
@@ -78,37 +78,27 @@ def apply_evidence_guard(comparisons):
 def _norm_classification(value):
     v = str(value or "").strip().lower()
     alias = {
-        "duplicate": "duplicate", "exact_duplicate": "duplicate", "exact": "duplicate",
-        "covered": "covered", "covered_by": "covered", "existing_coverage": "covered",
-        "variant": "variant", "variant_of": "variant",
-        "new": "new_pattern", "new_pattern": "new_pattern", "novel": "new_pattern",
-        "ambiguous": "ambiguous", "uncertain": "ambiguous",
-        "insufficient_evidence": "ambiguous", "insufficient": "ambiguous",
+        "exact_duplicate": "duplicate", "exact": "duplicate",
+        "covered_by": "covered", "existing_coverage": "covered",
+        "variant_of": "variant", "new": "new_pattern", "novel": "new_pattern",
+        "uncertain": "ambiguous", "insufficient_evidence": "ambiguous", "insufficient": "ambiguous",
     }
     return alias.get(v, v)
 
 
 def _norm_confidence(value):
     v = str(value or "").strip().lower()
-    return {"high": "high", "medium": "medium", "mid": "medium", "low": "low"}.get(v, v)
+    return "medium" if v == "mid" else v
 
 
-def _result_paths(results_dir: Path):
-    if not results_dir.is_dir():
-        return [], []
-    primary = sorted(p for p in results_dir.glob("*.result.json"))
-    reviews = sorted(p for p in results_dir.glob("*.review*.json"))
-    return primary, reviews
-
-
-def load_agent_json(path: Path):
+def _parse_result(text: str):
     """读子 agent 结果；容忍单个 JSON 围栏与前后解释，但只接受一个 JSON 值。
 
     结构优先：完整 JSON、或恰好一个 ```json 围栏。围栏外只把显式的
     `Correction:` / `Actual:` 内容、或独立成行的第二个 JSON 值当作第二份结果；
     普通解释文字里的数字、引号或 "true" 不参与解析。
     """
-    text = path.read_text(encoding="utf-8-sig").strip()
+    text = text.strip()
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -189,49 +179,34 @@ def _reject_second_result(text: str):
 
 def load_results(results_dir: Path):
     """返回 (primary_by_key, reviews_by_key, load_errors)。"""
-    primary, reviews = _result_paths(results_dir)
     prim, revs, errors = {}, {}, []
-    duplicate_keys = set()
-    for path in primary:
-        try:
-            doc = load_agent_json(path)
-        except Exception as exc:
-            errors.append(f"{path.name}: JSON 解析失败（{exc}）")
-            continue
-        if not isinstance(doc, dict):
-            errors.append(f"{path.name}: 顶层必须是 JSON 对象（实际 {type(doc).__name__}）")
-            continue
-        key = str(doc.get("draft_key") or doc.get("draft") or "").strip()
-        if not key:
-            errors.append(f"{path.name}: 缺 draft_key")
-            continue
-        doc["_file"] = path.name
-        doc["_sha256"] = _file_sha(path)
-        if key in prim or key in duplicate_keys:
-            duplicate_keys.add(key)
-            prim.pop(key, None)
-            errors.append(
-                f"{path.name}: 同一草稿 {key} 有第二份 primary 结果；"
-                "只允许一个规范结果文件，删掉重复/旧结果后重跑"
-            )
-            continue
-        prim[key] = doc
-    for path in reviews:
-        try:
-            doc = load_agent_json(path)
-        except Exception as exc:
-            errors.append(f"{path.name}: JSON 解析失败（{exc}）")
-            continue
-        if not isinstance(doc, dict):
-            errors.append(f"{path.name}: 顶层必须是 JSON 对象（实际 {type(doc).__name__}）")
-            continue
-        key = str(doc.get("draft_key") or doc.get("draft") or "").strip()
-        if not key:
-            errors.append(f"{path.name}: 缺 draft_key")
-            continue
-        doc["_file"] = path.name
-        doc["_sha256"] = _file_sha(path)
-        revs.setdefault(key, []).append(doc)
+    duplicates = set()
+    for pattern in ("*.result.json", "*.review*.json"):
+        for path in sorted(results_dir.glob(pattern)):
+            try:
+                raw = path.read_bytes()
+                doc = _parse_result(raw.decode("utf-8-sig"))
+            except Exception as exc:
+                errors.append(f"{path.name}: JSON 解析失败（{exc}）")
+                continue
+            if not isinstance(doc, dict):
+                errors.append(f"{path.name}: 顶层必须是 JSON 对象（实际 {type(doc).__name__}）")
+                continue
+            key = str(doc.get("draft_key") or doc.get("draft") or "").strip()
+            if not key:
+                errors.append(f"{path.name}: 缺 draft_key")
+                continue
+            doc["_file"] = path.name
+            doc["_sha256"] = hashlib.sha256(raw).hexdigest()
+            if pattern == "*.review*.json":
+                revs.setdefault(key, []).append(doc)
+            elif key in prim or key in duplicates:
+                duplicates.add(key)
+                prim.pop(key, None)
+                errors.append(f"{path.name}: 同一草稿 {key} 有第二份 primary 结果；"
+                              "只允许一个规范结果文件，删掉重复/旧结果后重跑")
+            else:
+                prim[key] = doc
     return prim, revs, errors
 
 
@@ -415,10 +390,6 @@ def aggregate(order, doc, review_docs, meta):
 
 # ---------------------------------------------------------------- 状态文档
 
-def _file_sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _first_case(path: Path):
     data = load_yaml(path)
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
@@ -436,7 +407,7 @@ def _draft_case(path: Path):
     return cases[0]
 
 
-def validate_binding(order, meta, result, snapshot_root: Path):
+def validate_binding(order, meta, result, snapshot_root: Path, reviews=()):
     """校验快照 ↔ 工作单 ↔ 结果 ↔ 草稿内容 ↔ 候选内容是否同一次评估。
 
     不信任"从预期路径加载"这件事：commit、工作单 id、草稿指纹、候选 id 与候选内容
@@ -485,28 +456,28 @@ def validate_binding(order, meta, result, snapshot_root: Path):
         if ccase is None:
             errors.append(f"候选 {cand.get('id')} 的内容在快照里读不到：{rel}")
             continue
-        csha = canonical_content_sha(ccase)
         if order.get("schema") == SCHEMA_WORK_ORDER:
             expected = candidate_excerpt(ccase)
+            csha = expected["content_sha256"]
             shown = {k: v for k, v in cand.items() if k not in ("file", "retrieval", "namespace")}
             if stable_sha(shown) != stable_sha(expected):
                 errors.append(f"候选 {cand.get('id')} 摘录与快照不一致")
-        elif cand.get("content_sha256") and cand["content_sha256"] != csha:
-            errors.append(f"候选 {cand.get('id')} 内容与工作单不一致")
+        else:
+            csha = canonical_content_sha(ccase)
+            if cand.get("content_sha256") and cand["content_sha256"] != csha:
+                errors.append(f"候选 {cand.get('id')} 内容与工作单不一致")
         candidate_bindings.append({"id": str(cand.get("id")), "content_sha256": csha})
 
     work_id = work_order_id(order)
+    for item in [result, *reviews]:
+        if item is None:
+            continue
+        for field, expected in (("work_order_id", work_id), ("snapshot_commit", meta.get("commit")),
+                                ("draft_sha256", draft.get("case_sha256"))):
+            if str(item.get(field) or "") != str(expected or ""):
+                label = "结果字段 " if item is result else f"复核结果 {item.get('_file')} 的 "
+                errors.append(f"{label}{field} 与工作单不一致")
     if result is not None:
-        for field, expected in (
-            ("work_order_id", work_id),
-            ("snapshot_commit", meta.get("commit")),
-            ("draft_sha256", draft.get("case_sha256")),
-        ):
-            if str(result.get(field) or "") != str(expected or ""):
-                errors.append(
-                    f"结果字段 {field} 与工作单不一致（结果 {str(result.get(field))[:16]}，"
-                    f"期望 {str(expected)[:16]}）"
-                )
         ids = result.get("candidate_ids")
         if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
             errors.append("candidate_ids 必须是工作单候选编号列表")
@@ -525,11 +496,6 @@ def validate_binding(order, meta, result, snapshot_root: Path):
         "candidate_bindings": candidate_bindings,
         "work_order_id": work_id,
     }
-
-
-def _history(existing):
-    hist = existing.get("history") if isinstance(existing, dict) else None
-    return list(hist) if isinstance(hist, list) else []
 
 
 def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
@@ -577,7 +543,7 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
     )
 
     now = now_iso()
-    history = _history(existing)
+    history = list(existing["history"]) if isinstance(existing.get("history"), list) else []
     history.append({
         "at": now,
         "event": "assessed",
@@ -596,13 +562,11 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
         "draft": key,
         "draft_case_id": draft.get("case_id"),
         "draft_category": draft.get("category"),
-        "draft_file": draft.get("case_file"),
         "source_sha256": draft.get("source_sha256"),
         "draft_sha256": draft.get("case_sha256"),
         "assessment_id": assessment_id,
         "content_binding": {
             "sha256": binding.get("content_sha256"),
-            "fields": list(CANONICAL_CONTENT_FIELDS),
             "candidate_bindings": binding.get("candidate_bindings") or [],
         },
         "assessed_at": now,
@@ -613,35 +577,25 @@ def build_assessment(order, doc, review_docs, meta, existing, errors, binding):
         **review_status(assessment, authoritative=meta.get("authoritative"), binding_ok=binding_ok, errors=errors),
         "provenance": {
             "compared_against_commit": meta.get("commit"),
-            "compared_against_short": meta.get("short"),
             "target_ref": meta.get("ref"),
             "snapshot_fresh": meta.get("fresh"),
             "snapshot_authoritative": meta.get("authoritative"),
             "index_state": (meta.get("index") or {}).get("state"),
-            "knowledge_worktree": meta.get("worktree"),
             "work_order_id": binding.get("work_order_id"),
             # 自动批次显式指定来源。普通工作单的运行编号随时间变，不纳入幂等比较。
             **({"run_id": order["run_id"]} if order.get("run_id") == "sediment-auto/v1" else {}),
             "binding_ok": binding_ok,
-            "binding_errors": list(binding.get("errors") or []),
-            "candidates": [str(c.get("id")) for c in order.get("candidates") or []],
+            **({"binding_errors": binding["errors"]} if binding.get("errors") else {}),
             "candidate_titles": {
                 str(c["id"]): c["title"] for c in order.get("candidates") or [] if c.get("title")
             },
-            "candidate_files": {
-                str(c.get("id")): c.get("file") for c in order.get("candidates") or []
-            },
             "result_sha256": result_hashes,
             "reviewer_sha256": reviewer_hashes,
-            "pool_size": order.get("pool_size"),
-            "omitted_candidates": order.get("omitted_candidates"),
             "agents": [
                 {"role": "comparator", **(doc.get("agent") or {})},
             ] + [
                 {"role": "reviewer", **(r.get("agent") or {})} for r in review_docs
             ],
-            "result_files": [doc.get("_file")] + [r.get("_file") for r in review_docs],
-            "recorded_at": now,
             "tool": "groom-record/v2",
         },
         "history": history[-50:],
@@ -688,7 +642,7 @@ def print_report(doc, path):
     human = doc.get("human_decision") or {}
     gate = doc.get("promotion_gate") or {}
     print(f"\nDraft: {doc.get('draft')}（建议 id: {doc.get('draft_case_id') or '未填'}）")
-    print(f"  知识快照: {doc.get('provenance', {}).get('compared_against_short')}"
+    print(f"  知识快照: {short_sha(doc.get('provenance', {}).get('compared_against_commit'))}"
           f" · {'fresh' if doc.get('provenance', {}).get('snapshot_fresh') else 'STALE'}")
     action = a.get("proposed_novelty")
     label = LABELS.get(action, action or "暂留草稿")
@@ -820,19 +774,7 @@ def main():
             response = doc["final_decision"].get("review_response")
             if not isinstance(response, str) or not response.strip():
                 errors.append("请先在 review_response 说明如何处理复核疑点")
-        binding = validate_binding(order, meta, doc, snapshot_root)
-        expected_work = work_order_id(order)
-        for review in review_docs:
-            for field, expected in (
-                ("work_order_id", expected_work),
-                ("snapshot_commit", meta.get("commit")),
-                ("draft_sha256", order.get("draft", {}).get("case_sha256")),
-            ):
-                if str(review.get(field) or "") != str(expected or ""):
-                    binding["errors"].append(
-                        f"复核结果 {review.get('_file')} 的 {field} 与工作单不一致"
-                    )
-                    binding["ok"] = False
+        binding = validate_binding(order, meta, doc, snapshot_root, review_docs)
         if input_errors:
             binding["ok"] = False
             binding["errors"].extend(input_errors)
@@ -856,14 +798,10 @@ def main():
             errors.append(f"旧状态解析失败，已备份到 {backup.name}（{exc}）")
             new_doc, changed = update_assessment(inbox, key, _replace)
 
-        if changed:
-            written.append(key)
-            state = "written"
-        else:
-            unchanged.append(key)
-            state = "unchanged"
+        (written if changed else unchanged).append(key)
+        state = "written" if changed else "unchanged"
         summaries.append({"draft": key, "state": state,
-                          "path": str(assessment_path(inbox, key)),
+                          "path": str(path),
                           "assessment": new_doc["assessment"],
                           "human_decision": new_doc.get("human_decision"),
                           "gate": new_doc["promotion_gate"]})

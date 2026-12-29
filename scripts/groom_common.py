@@ -71,12 +71,6 @@ def short_sha(sha: str) -> str:
     return (sha or "")[:12]
 
 
-def file_sha(path: Path) -> str:
-    h = hashlib.sha256()
-    h.update(path.read_bytes().replace(b"\r\n", b"\n"))
-    return h.hexdigest()[:16]
-
-
 def atomic_write_text(path: Path, text: str) -> None:
     """同目录临时文件 + fsync + os.replace；实现见 _fs。"""
     _atomic_write_text(path, text)
@@ -135,12 +129,6 @@ def shared_inbox(root: Path) -> Path:
     """草稿队列与 groom 状态都落在**主检出**的 inbox（worktree 里跑也一致）。"""
     path, _where, _rel = resolve_checkout_dir("inbox", root)
     return Path(path)
-
-
-def weekly_source(inbox: Path):
-    """自动沉淀单独选择的远端和分支，不改变知识库同步或手动提单设置。"""
-    path = inbox / ".groom" / "autoclose-config.json"
-    return load_json(path).get("weeklySource") if path.is_file() else None
 
 
 @dataclass
@@ -348,10 +336,6 @@ def update_assessment(inbox: Path, key: str, update):
                 return current, False
             atomic_write_text(path, dump_yaml(new_doc))
             return new_doc, True
-
-
-def case_id_of(case: dict) -> str:
-    return str(case.get("id") or "").strip()
 
 
 def draft_text_of(case: dict) -> str:

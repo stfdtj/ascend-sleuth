@@ -41,7 +41,10 @@ def apply_answer(doc, action, candidate, by, note, *, expected_id=None, basis=No
         raise AnswerError("评估的证据绑定失败，不能答疑")
     if action in MERGE_ACTIONS and not candidate:
         raise AnswerError(f"{action} 需要 --candidate")
-    if candidate and candidate not in (provenance.get("candidates") or []):
+    # 新评估只存一份候选编号和指纹。旧评估可能只有编号列表。
+    candidates = ([c["id"] for c in binding["candidate_bindings"]]
+                  if "candidate_bindings" in binding else provenance.get("candidates") or [])
+    if candidate and candidate not in candidates:
         raise AnswerError("候选必须来自本次工作单")
     request = {"action": action, "candidate": candidate, "by": by, "note": note,
                "basis": basis or {}, "assessment_id": expected_id}
@@ -70,7 +73,7 @@ def apply_answer(doc, action, candidate, by, note, *, expected_id=None, basis=No
             final = {**(basis or {}), "action": action, "candidate_case": candidate,
                      "reason": assessment["rationale"] if request["action"] == "accept" else note,
                      "needs_human": False}
-        errors = decision_errors(final, provenance.get("candidates") or [])
+        errors = decision_errors(final, candidates)
         if errors:
             raise AnswerError("，".join(errors))
         resolved = assessment_for(final, provenance.get("snapshot_authoritative", True))
@@ -120,7 +123,7 @@ def apply_answer(doc, action, candidate, by, note, *, expected_id=None, basis=No
     doc["assessment_id"] = assessment_id
     doc["assessed_at"] = now
     provenance["answer_sha256"] = answer_id
-    provenance["recorded_at"] = now
+    provenance.pop("recorded_at", None)
     doc["provenance"] = provenance
 
     doc.update(review_status(assessment, authoritative=provenance.get("snapshot_authoritative", True)))

@@ -27,7 +27,7 @@ from groom_common import (
     CANONICAL_CONTENT_FIELDS, dump_yaml, load_json, run_git,
     Draft, assessment_guard, assessment_matches_draft, assessment_path, atomic_write_text,
     draft_cases, find_drafts, load_assessment,
-    normalize_commit, shared_inbox, stable_sha, weekly_source,
+    normalize_commit, shared_inbox, stable_sha,
 )
 from groom_decision import LOCAL_REASONS, REQUIRED, automatic_hold
 from groom_status import status_rows
@@ -70,10 +70,12 @@ def list_sources(root):
 DEFAULT_EXPORT = "postmortems/inbox/.groom/exports"
 
 
-def output_dir(inbox, name=None):
-    config = inbox / ".groom" / "autoclose-config.json"
-    if name is None:
-        name = load_json(config).get("exportDir", DEFAULT_EXPORT) if config.is_file() else DEFAULT_EXPORT
+def weekly_config(inbox):
+    path = inbox / ".groom" / "autoclose-config.json"
+    return load_json(path) if path.is_file() else {}
+
+
+def output_dir(inbox, name):
     root = inbox.parents[1].resolve()
     dest = root / name
     if (dest.resolve() != dest or not dest.is_relative_to(root) or dest == root
@@ -83,19 +85,20 @@ def output_dir(inbox, name=None):
     return dest
 
 
-def weekly_source_ref(root, inbox, ledger):
+def weekly_source_ref(root, config, ledger):
     settings, _, error = load_settings(root)
     if error:
         raise ValueError(error)
-    source = weekly_source(inbox) or settings.get("target") or normalize_target(ledger.get("target"))
+    source = config.get("weeklySource") or settings.get("target") or normalize_target(ledger.get("target"))
     return source or settings["sync"]
 
 
-def weekly_target(root):
+def weekly_target(root, *, weekly_id=None):
     if deployment_sync_mode(root) == "offline":
         raise ValueError("离线部署无法获取最新知识库快照")
     inbox = shared_inbox(root)
-    source = weekly_source_ref(root, inbox, load_ledger(root))
+    config = weekly_config(inbox)
+    source = weekly_source_ref(root, config, load_ledger(root))
     remote, base = source["remote"], source.get("base") or source.get("branch")
     if not re.fullmatch(r"\w[\w.+-]*", remote) or not re.fullmatch(r"\w[\w.+/-]*", base):
         raise ValueError("请检查远端和分支名称")
@@ -103,8 +106,15 @@ def weekly_target(root):
     url = run_git(["remote", "get-url", "--all", remote], root).stdout.strip()
     if not url or "\n" in url or url != source.get("url", url):
         raise ValueError("请核对知识库远端地址")
-    return dict(remote=remote, base=base, root=str(root), repo=remote_label(url, remote),
-                remoteId=stable_sha(url), exportDir=str(output_dir(inbox)))
+    dest = output_dir(inbox, config.get("exportDir", DEFAULT_EXPORT))
+    target = dict(remote=remote, base=base, root=str(root), repo=remote_label(url, remote),
+                  remoteId=stable_sha(url), exportDir=str(dest))
+    if weekly_id is not None:
+        grant = config.get("weekly") or {}
+        if (not weekly_id or config.get("enabled") is not True or grant.get("id") != weekly_id
+                or grant.get("target") != target):
+            raise ValueError("授权、知识库或 ZIP 目录已改变，请重新开启自动沉淀")
+    return target
 
 
 CASE_FIELDS = (set(CANONICAL_CONTENT_FIELDS) - {"postmortem_text"}) | {
@@ -459,7 +469,7 @@ class Batch:
         return {**item, "group": group}
 
     def groups(self, drafts):
-        source = weekly_source_ref(self.root, self.inbox, self.ledger)
+        source = weekly_source_ref(self.root, weekly_config(self.inbox), self.ledger)
         branch = source.get("base") or source.get("branch")
         expected = f"refs/remotes/{source['remote']}/{branch}"
         ref = expected if source.get("base") else None
@@ -581,7 +591,10 @@ def main(argv=None):
                       help="确认该次自动评估并登记本地草稿")
     mode.add_argument("--save-draft", nargs=5, metavar=("SESSION", "FP", "FILE", "SHA", "PEER_SHA"),
                       help="核对并保存本次自动草稿，保留修正前的版本")
+    ap.add_argument("--weekly-id", help="周任务须核对开启时的授权、来源和目录")
     args = ap.parse_args(argv)
+    if args.weekly_id is not None and args.export != "":
+        ap.error("--weekly-id 只能配合 --export，目录由授权决定")
     try:
         root = args.repo.resolve(strict=True)
         if args.list_sources:
@@ -590,7 +603,10 @@ def main(argv=None):
             result = dict(ok=True, target=weekly_target(root))
         elif args.export is not None:
             inbox = shared_inbox(root)
-            dest = output_dir(inbox, args.export or None)
+            if args.weekly_id is not None:
+                dest = Path(weekly_target(root, weekly_id=args.weekly_id)["exportDir"])
+            else:
+                dest = output_dir(inbox, args.export or weekly_config(inbox).get("exportDir", DEFAULT_EXPORT))
             with log_lock(assessment_guard(inbox)) as locked:
                 if not locked:
                     raise ValueError("未取得草稿写锁")

@@ -343,6 +343,24 @@ class LocalWorkflowTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             auto.weekly_target(self.repo)
 
+    def test_weekly_export_verifies_grant_before_scanning(self):
+        git(self.repo, "remote", "add", "demo", str(self.repo))
+        path = self.inbox / ".groom/autoclose-config.json"
+        config = {"weeklySource": {"remote": "demo", "base": "main"}, "exportDir": ".local/zips"}
+        write_json(path, config)
+        dest = self.repo / ".local/zips"
+        target = self.cli("--target")["target"]
+        config.update(enabled=True, weekly={"id": "weekly", "target": target})
+        write_json(path, config)
+        args = ("--export", "--weekly-id", "weekly")
+        self.assertEqual(Path(self.cli(*args)["directory"]), dest.resolve())
+        self.cli("--export", "--weekly-id", "old", code=2)
+        for patch in (dict(enabled=False), dict(exportDir=".local/other"),
+                      dict(weeklySource={"remote": "demo", "base": "other"})):
+            write_json(path, {**config, **patch})
+            self.assertIn("授权", self.cli(*args, code=2)["message"])
+        self.assertFalse((self.repo / ".local/other").exists())
+
     def test_zip_only_ready_cases_once(self):
         self.prepare({"new": "new_pattern", "update": "variant", "local": "postmortem_only",
                       "skip": "skip", "gap": None, "private": "new_pattern"})

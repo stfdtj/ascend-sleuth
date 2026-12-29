@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:fec41b628db3)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:ab151ce6c894)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:1605da12d89b)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:2c06815e7c8d)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:fec41b628db3) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:ab151ce6c894) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -476,7 +476,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
     // 构建时注入的面板包版本（`scripts/build_panel_bundle.js` 把占位符换成 package.json 的 version）。
     // 为什么要有：面板是「装进 profile 的常驻插件 + 浏览器按 rev 缓存」两层，改完看不到新版时
     // 无法区分"装的还是旧包"与"浏览器缓存了旧 bundle"。有这个串，一眼就能判。
-    const PANEL_VERSION = '0.11.41'
+    const PANEL_VERSION = '0.11.42'
 
     function shortUrl(u) {
       const s = String(u).replace(/^https?:\/\//i, '')
@@ -5762,9 +5762,9 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '运行状态'),
           React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
             note ? note
-              : last ? '最近运行：' + sourceLabel(last.source) + ' · ' + (last.ok ? '成功' : '失败')
+              : last ? '最近收尾：' + sourceLabel(last.source) + ' · ' + (last.ok ? '成功' : '失败')
                 + ' · ' + formatTime(last.at)
-                : '还没有运行记录。'),
+                : '还没有收尾记录。'),
           plugin
             ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
                 '当前检出：' + (plugin.repo || '未解析') + '（' + sourceLabel(plugin.repoSource) + '）'
@@ -5776,12 +5776,12 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             + (plugin.paused ? ' · 已暂停' : '')
             + (pluginInterval ? ' · 间隔 ' + pluginInterval : '')
             + ' · 下次运行：' + (weekly && plugin.nextRun ? formatTime(plugin.nextRun) : '—')) : null,
-          plugin && plugin.lastSummary ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)',
+          !latest && plugin?.lastSummary ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)',
             color: plugin.lastOk === false ? T.error : T.text2, lineHeight: 1.6 } },
             '最近一次结果：' + plugin.lastSummary) : null,
           last && (last.summary || resultRows(last).length) ? React.createElement('div', {
             style: { marginTop: 4, fontSize: 'var(--t-sm)', color: last.ok ? T.text2 : T.error, lineHeight: 1.6 } },
-            '本轮统计：' + summaryText(lastSummary)) : null,
+            '收尾统计：' + summaryText(lastSummary)) : null,
           data.failures ? React.createElement('div', { style: { marginTop: 8, fontSize: 'var(--t-sm)', color: T.warn || '#b45309' } },
             '连续失败 ' + data.failures + '/3 次' + (plugin && plugin.paused ? '，自动任务已暂停' : '')) : null,
           weekly && plugin && plugin.paused ? React.createElement('div', { style: { marginTop: 8 } },

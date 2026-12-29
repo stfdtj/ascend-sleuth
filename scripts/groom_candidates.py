@@ -196,14 +196,13 @@ def draft_payload(draft: Draft, case: dict):
     }
 
 
-def select_candidates(rows, payload, top, min_candidates):
+def select_candidates(rows, payload, top, min_candidates, snapshot, weights):
     draft_text = draft_text_of(payload)
     units = text_units(draft_text)
     toks = tokens_of(draft_text)
     tags = {str(t).lower() for t in (payload.get("tags") or [])}
     acronyms = {a.lower() for a in acronyms_of(draft_text)}
     low_text = draft_text.lower()
-    weights = unit_weights(rows)
 
     scored = [(rank(r, units, toks, tags, low_text, acronyms, weights), r) for r in rows]
     scored.sort(key=lambda t: (-t[0]["score"], -t[0]["sig_hits"], -t[0]["token_overlap"],
@@ -213,59 +212,28 @@ def select_candidates(rows, payload, top, min_candidates):
     same_cat = [(s, r) for s, r in scored if not category or r.get("category") == category]
     # 同一分类里有词法证据的排前面；common/ 是跨框架权威记录，给固定席位；
     # 若不够 min_candidates，再用全库最高分补位（仍然有界）。
-    selected, seen = [], set()
+    selected = {}
 
-    def take(pair):
-        s, r = pair
-        ident = r.get("id")
-        if ident in seen:
-            return
-        seen.add(ident)
-        selected.append((s, r))
+    def take(pool, limit):
+        for score, row in pool:
+            if len(selected) >= limit:
+                break
+            selected.setdefault(row.get("id"), (score, row))
 
-    for pair in same_cat:
-        if len(selected) >= top:
-            break
-        if pair[0]["score"] > 0:
-            take(pair)
-    for pair in same_cat:
-        if len(selected) >= top:
-            break
-        if pair[1].get("ns") == "common":
-            take(pair)
-    for pair in scored:
-        if len(selected) >= max(min_candidates, 1) and len(selected) >= top:
-            break
-        if len(selected) < min_candidates:
-            take(pair)
-
-    selected = selected[:top]
+    take((pair for pair in same_cat if pair[0]["score"] > 0), top)
+    take((pair for pair in same_cat if pair[1].get("ns") == "common"), top)
+    take(scored, min_candidates)
     out = []
-    for score, row in selected:
+    for score, row in selected.values():
         rel = str(row.get("file") or "")
-        excerpt = case_excerpt(snapshot_path_root / rel, row, rel)
+        excerpt = case_excerpt(snapshot / rel, row, rel)
         excerpt["retrieval"] = score
         out.append(excerpt)
     return out, len(scored), len(scored) - len(selected)
 
 
-# 由 main 注入（避免把 snapshot 根一路传参）
-snapshot_path_root = Path(".")
-
-
-def _reuse_assessment(repo: Path, inbox: Path, meta: dict, draft: Draft, pr_entry):
-    """返回 (group, reason)；None 表示需要重新生成工作单。"""
-    state = str(pr_entry.get("state") or "unknown").lower() if pr_entry is not None else ""
-    if state == "merged":
-        return "in_flight", "PR 已合入，保留提交证据等待收尾，不重复评估"
-    try:
-        cases = draft_cases(draft)
-    except Exception:
-        return None
-    if len(cases) != 1:
-        return ("deferred", f"groom 草稿 cases 必须恰好 1 条（实际 {len(cases)} 条）；"
-                            "多条请拆分，空条请补齐")
-
+def _reuse_assessment(repo, inbox, target, draft, case, state):
+    """返回可复用的分组及原因。返回 None 才需要生成工作单。"""
     try:
         doc = load_assessment(inbox, draft.key)
     except Exception as exc:
@@ -278,35 +246,33 @@ def _reuse_assessment(repo: Path, inbox: Path, meta: dict, draft: Draft, pr_entr
         return None
 
     provenance = doc.get("provenance") or {}
-    valid = assessment_matches_draft(draft, cases[0], doc)
+    valid = assessment_matches_draft(draft, case, doc)
     # 在途 PR 只核对本地草稿，目标分支前进不触发重新评估。
     if state in ("open", "unknown"):
         if valid:
             return "in_flight", f"PR {state}，等待审核或状态确认，不重复比较"
         return "stale", f"PR {state}，本地草稿或评估已失效；保留在途关联"
     assessed = str(provenance.get("compared_against_commit") or "")
-    target = normalize_commit(repo, str(meta.get("commit") or ""))
-    if valid and (not assessed or not target or not is_ancestor(repo, assessed, target)):
-        valid = False
-    if valid and assessed != target and knowledge_changes(repo, assessed, target):
-        valid = False
+    if not valid or not assessed or not target:
+        return None
+    if assessed != target and (not is_ancestor(repo, assessed, target)
+                               or knowledge_changes(repo, assessed, target)):
+        return None
 
-    if valid:
-        reason = "评估与当前内容和知识版本仍绑定，复用评估"
-        if state == "closed":
-            return "deferred", reason + "。PR 已关闭，先核对关闭原因，再决定是否重新关联"
-        conflict = legacy_override_reason(doc)
-        if conflict:
-            return "deferred", conflict
-        group = (doc.get("assessment") or {}).get("disposition")
-        if (doc.get("promotion_gate") or {}).get("blocked_reason") == "validation-failed":
-            return None
-        assessment = doc.get("assessment") or {}
-        if (group in (None, "ready", "local_only") and not assessment.get("review_required")
-                and assessment.get("proposed_novelty") in LOCAL_POSTMORTEMS):
-            return "local_only", "复盘保留在本地，不提 PR"
-        return group or "ready", reason
-    return None
+    reason = "评估与当前内容和知识版本仍绑定，复用评估"
+    if state == "closed":
+        return "deferred", reason + "。PR 已关闭，先核对关闭原因，再决定是否重新关联"
+    conflict = legacy_override_reason(doc)
+    if conflict:
+        return "deferred", conflict
+    group = (doc.get("assessment") or {}).get("disposition")
+    if (doc.get("promotion_gate") or {}).get("blocked_reason") == "validation-failed":
+        return None
+    assessment = doc.get("assessment") or {}
+    if (group in (None, "ready", "local_only") and not assessment.get("review_required")
+            and assessment.get("proposed_novelty") in LOCAL_POSTMORTEMS):
+        return "local_only", "复盘保留在本地，不提 PR"
+    return group or "ready", reason
 
 
 def _selected_drafts(inbox: Path, paths):
@@ -341,7 +307,6 @@ def _selected_drafts(inbox: Path, paths):
 
 
 def main():
-    global snapshot_path_root
     ap = argparse.ArgumentParser(description="生成 Groom 子 agent 工作单（候选有界）")
     ap.add_argument("--snapshot", required=True, help="groom_snapshot.py --json 的 meta 文件")
     ap.add_argument("--draft", action="append", default=None, help="指定草稿 case 文件（可重复）")
@@ -366,7 +331,6 @@ def main():
     if not meta.get("authoritative"):
         print("注意：快照非权威（离线或索引不可用）——记录阶段会把评估标为不可升格。", file=sys.stderr)
     snapshot = Path(meta["worktree"])
-    snapshot_path_root = snapshot
     top = max(1, min(args.top, HARD_TOP))
     min_candidates = max(0, min(args.min_candidates, top))
 
@@ -398,24 +362,19 @@ def main():
     except Exception as exc:
         print(f"PR 记录读不出（{exc}）；为避免重复处理在途草稿，本轮不生成工作单", file=sys.stderr)
         return 2
-    skip_keys = {}
+    repo = Path(meta["repo"])
+    target = normalize_commit(repo, str(meta.get("commit") or ""))
+    weights = None
+    orders = []
     for draft in drafts:
         entry = prs.get(draft.key)
         if draft.key in prs and not isinstance(entry, dict):
-            skip_keys[draft.key] = ("stale", "PR 记录损坏，先核对关联")
+            skipped.append({"draft": draft.key, "group": "stale", "reason": "PR 记录损坏，先核对关联"})
             continue
-        if args.refresh and entry is None:
-            continue
-        reused = _reuse_assessment(Path(meta["repo"]), inbox, meta, draft, entry)
-        if reused:
-            group, reason = reused
-            skip_keys[draft.key] = (group, reason)
-
-    orders = []
-    for draft in drafts:
-        if draft.key in skip_keys:
-            group, reason = skip_keys[draft.key]
-            skipped.append({"draft": draft.key, "group": group, "reason": reason})
+        state = str(entry.get("state") or "unknown").lower() if entry is not None else ""
+        if state == "merged":
+            skipped.append({"draft": draft.key, "group": "in_flight",
+                            "reason": "PR 已合入，保留提交证据等待收尾，不重复评估"})
             continue
         try:
             cases = draft_cases(draft)
@@ -428,13 +387,21 @@ def main():
                             "reason": f"groom 草稿 cases 必须恰好 1 条（实际 {len(cases)} 条）；"
                                       "多条请拆分，空条请补齐"})
             continue
+        if not args.refresh or entry is not None:
+            reused = _reuse_assessment(repo, inbox, target, draft, cases[0], state)
+            if reused:
+                group, reason = reused
+                skipped.append({"draft": draft.key, "group": group, "reason": reason})
+                continue
         try:
             payload = draft_payload(draft, cases[0])
         except (OSError, UnicodeError) as exc:
             skipped.append({"draft": draft.key, "group": "deferred",
                             "reason": f"原始文件读取失败：{exc}"})
             continue
-        candidates, pool_size, omitted = select_candidates(rows, payload, top, min_candidates)
+        if weights is None:
+            weights = unit_weights(rows)
+        candidates, pool_size, omitted = select_candidates(rows, payload, top, min_candidates, snapshot, weights)
         order = {
             "schema": SCHEMA_WORK_ORDER,
             "run_id": run_id,

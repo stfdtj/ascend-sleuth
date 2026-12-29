@@ -69,7 +69,7 @@ const ctx = {
       if (!spec.command.includes('groom_sweep.py')) {
         const [, script, ...args] = spec.command.match(/"[^"]*"|\S+/g)
         assert.ok(!spec.command.includes('sediment_publish.py'))
-        if (args.includes('"--export"')) assert.ok(spec.command.includes(weekly.target.exportDir))
+        if (args.includes('"--export"')) assert.match(spec.command, /"--weekly-id" "17"/)
         if (args.includes('"--save-draft"')) {
           const [sid, fp, tmp, sha, peerSha] = args.slice(-5).map(a => a.slice(1, -1))
           const md = tmp.endsWith('.md')
@@ -170,11 +170,10 @@ async function stub(scan, ready) {
   const prelude = "const args = process.argv.slice(2);const fs = require('node:fs');"
     + "if(!args.includes('--json')||!args.includes('--repo')) process.exit(2);"
   await writeFile(join(scripts, 'sediment_auto.py'), prelude
-    + "if(args.includes('--target'))console.log(JSON.stringify({ok:true,target:"
-    + JSON.stringify(weekly.target) + "}));else {if(!args.includes('--export'))process.exit(2);"
+    + "if(!args.includes('--export'))process.exit(2);"
     + "const again = fs.readFileSync('log','utf8').includes('S');fs.appendFileSync('log','S');"
     + "console.log(JSON.stringify({directory:'local',exported:again||!" + scan.length + "?"
-    + JSON.stringify(ready) + ":[],items:again?[]:" + JSON.stringify(scan) + ",prompt:'整理本地'}))}")
+    + JSON.stringify(ready) + ":[],items:again?[]:" + JSON.stringify(scan) + ",prompt:'整理本地'}))")
 }
 
 try {
@@ -187,7 +186,7 @@ try {
   await stub([], [])
   const plugin = apply(ctx, { repo, python: 'node', enabled: false, runOnStart: true })
   for (let i = 0; i < 200 && !plugin.state.weekly?.ok; i++) await wait(50)
-  assert.equal(plugin.state.weekly?.ok, true, plugin.state.lastSummary)
+  assert.equal(plugin.state.weekly?.ok, true, plugin.state.weekly?.summary)
   assert.equal(plugin.state.intervalMinutes, 10080)
   assert.equal(calls.length, 0)
   assert.equal(await readFile(log, 'utf8'), 'S')
@@ -214,7 +213,7 @@ try {
   assert.equal(await readFile(stateFile, 'utf8'), before)
   mode = 'workspace-write'
   await restarted.configTick()
-  assert.match(JSON.parse(await readFile(stateFile, 'utf8')).lastSummary, /授权会话/)
+  assert.match(JSON.parse(await readFile(stateFile, 'utf8')).weekly.summary, /授权会话/)
   assert.equal(calls.length, 0, '模型变化和只读模式都应在整理前停止')
   mode = 'danger-full-access'
   assert.equal((await restarted.sweep({force:true})).ok, false, '旧授权不能自动获得完全权限')
@@ -242,7 +241,7 @@ try {
   await writeFile(join(inbox, record.draft_key + '.md'), companion)
   await stub([{ ...record, step: 'resume', file, resume_sha256: sha,
     companion_sha256: createHash('sha256').update(companion).digest('hex') }], [item])
-  assert.equal((await restarted.sweep()).ok, true, restarted.state.lastSummary)
+  assert.equal((await restarted.sweep()).ok, true, restarted.state.weekly?.summary)
   assert.equal(await readFile(log, 'utf8'), 'SS', '本地整理完成后不调用发布')
   assert.match(restarted.state.weekly.summary, /新生成 1 个 ZIP/)
   for (agentMode of ['error', 'revoke']) {

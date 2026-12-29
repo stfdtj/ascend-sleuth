@@ -31,6 +31,7 @@ import argparse
 import sys
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from groom_common import (
@@ -198,26 +199,9 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
     一次计算里同 ref / 同 commit 对的答案不会变，这里按输入缓存：队列上百份草稿时把几百次
     子进程缩到不同基准的个数次，判据本身不动。
     """
-    commit_cache = {}
-    ancestor_cache = {}
-    changes_cache = {}
-
-    def resolve_commit(repo, ref):
-        if ref not in commit_cache:
-            commit_cache[ref] = normalize_commit(repo, ref)
-        return commit_cache[ref]
-
-    def ancestor(older, newer):
-        pair = (older, newer)
-        if pair not in ancestor_cache:
-            ancestor_cache[pair] = is_ancestor(root, older, newer)
-        return ancestor_cache[pair]
-
-    def knowledge_diff(older, newer):
-        pair = (older, newer)
-        if pair not in changes_cache:
-            changes_cache[pair] = knowledge_changes(root, older, newer)
-        return changes_cache[pair]
+    resolve_commit = lru_cache(None)(normalize_commit)
+    ancestor = lru_cache(None)(is_ancestor)
+    knowledge_diff = lru_cache(None)(knowledge_changes)
 
     explicit_commit = resolve_commit(root, target_ref) if target_ref else None
     configured_commit = (
@@ -307,17 +291,17 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
             elif not target["commit"]:
                 target["state"] = "ref_missing"
                 stale_reasons.append("没有可用的比较基准 commit")
-            elif ancestor(assessed, target["commit"]):
+            elif ancestor(root, assessed, target["commit"]):
                 target["state"] = "ok"
-                changed = knowledge_diff(assessed, target["commit"])
+                changed = knowledge_diff(root, assessed, target["commit"])
                 if changed:
                     # 在途 PR 保留面板提示，不进入 Groom 的过期重评队列。
                     reasons = progress_notes if pr_state in ("open", "unknown", "merged") else stale_reasons
                     reasons.append(f"知识库在评估后前进了 {len(changed)} 个文件")
-            elif ancestor(target["commit"], assessed):
+            elif ancestor(root, target["commit"], assessed):
                 # 方向是目标落后：文案不能沿用「前进了 N 个文件」。
                 target["state"] = "target_behind"
-                behind = knowledge_diff(target["commit"], assessed)
+                behind = knowledge_diff(root, target["commit"], assessed)
                 stale_reasons.append(
                     f"目标 {short_sha(target['commit'])} 落后于评估基准 "
                     f"{short_sha(assessed)} 的 {len(behind)} 个知识文件")
@@ -427,10 +411,6 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
                     "next_action": "确认草稿是否已升格/删除；不要复用旧评估",
                 })
     return rows
-
-
-def key_ok_match(path: Path, row) -> bool:
-    return path.stem == sanitize_key(str(row.get("draft") or ""))
 
 
 def print_rows(rows, known_warnings=None):

@@ -211,20 +211,13 @@ export function weeklyAccess(ctx, repo, inbox, grant, py, signal, runShell, poli
     }
     return out
   }
-  const call = async (name, ...args) => {
-    const result = JSON.parse(await python(name, ...args, '--json', '--repo', repo))
-    ensure(result.ok !== false, result.message || name + ' 未完成')
-    return result
-  }
-  return { check, python, call }
+  return { check, python }
 }
 
 export async function weeklyRun(ctx, repo, inbox, grant, access, signal) {
-  const { check, python, call } = access
+  const { check, python } = access
   async function collect() {
-    const { target } = await call('sediment_auto.py', '--target')
-    ensure(isDeepStrictEqual(target, grant.target), '知识库或 ZIP 目录已改变，请重新开启自动沉淀')
-    const result = await call('sediment_auto.py', '--export', target.exportDir)
+    const result = JSON.parse(await python('sediment_auto.py', '--export', '--weekly-id', grant.id, '--json', '--repo', repo))
     ensure(Array.isArray(result.items) && Array.isArray(result.exported), '未收到本地整理结果')
     return result
   }
@@ -247,7 +240,8 @@ export async function weeklyRun(ctx, repo, inbox, grant, access, signal) {
     if (n) summary += '，' + label + ' ' + n + ' 条'
   }
   if (after.pending?.length) summary += '，旧发布记录待人工核对 ' + after.pending.length + ' 份'
-  const remaining = after.items.filter(item => scan.items.some(old => old.draft_key === item.draft_key))
+  const requested = new Set(scan.items.map(item => item.draft_key))
+  const remaining = after.items.filter(item => requested.has(item.draft_key))
   if (after.errors?.length) summary += '，读取或导出失败 ' + after.errors.length + ' 条，已保留原件'
   ensure(!remaining.length && !after.errors?.some(item => item.export),
     summary + (remaining.length ? '，未完成 ' + remaining.length + ' 条' : ''))

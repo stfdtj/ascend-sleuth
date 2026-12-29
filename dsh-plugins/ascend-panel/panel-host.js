@@ -1103,14 +1103,15 @@ return {
       try {
         const stateTarget = await fs.resolve('postmortems/inbox/.groom/autoclose-state.json', { cwd })
         const st = JSON.parse(await fs.readText(stateTarget))
+        // 周任务只存一份运行结果。旧插件的收尾记录仍可查看。
         pluginState = st
         out.plugin = {
           weekly: st.weekly || null,
           enabled: st.enabled !== false,
           paused: st.paused === true,
-          lastRun: String(st.lastRun || ''),
-          lastOk: st.lastOk === true ? true : (st.lastOk === false ? false : null),
-          lastSummary: String(st.lastSummary || ''),
+          lastRun: String(st.lastRun || st.weekly?.at || ''),
+          lastOk: st.lastOk ?? st.weekly?.ok ?? null,
+          lastSummary: String(st.lastSummary || st.weekly?.summary || ''),
           lastFailure: st.lastFailure && typeof st.lastFailure === 'object' ? st.lastFailure : null,
           lastResults: Array.isArray(st.lastResults) ? st.lastResults : [],
           lastResultSummary: st.lastResultSummary && typeof st.lastResultSummary === 'object'
