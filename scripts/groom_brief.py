@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from _cli import main_entry
-from groom_common import load_assessment, normalize_commit, repo_root, shared_inbox
+from groom_common import ENTRY_WRITES, load_assessment, normalize_commit, repo_root, shared_inbox
 from groom_recheck import GitReadError, _changed_cases
 from groom_status import status_rows
 
@@ -42,6 +42,22 @@ def render_brief(cases, docs):
         human = doc["human_decision"]
         kind = human["decision"]
         target = human.get("candidate_case")
+        if case.get("entry"):
+            from groom_signature import LABELS
+            if (kind != ("add" if case["is_new"] else "update")
+                    or not doc.get("human_decision_valid") or not doc["promotion_gate"]["allowed"]
+                    or human["assessment_id"] != doc["assessment_id"]
+                    or human["content_sha256"] != case["content_sha256"]
+                    or doc["content_binding"]["sha256"] != case["content_sha256"]
+                    or a["check"]["target"] != case["path"]):
+                raise ValueError(f"{cid} 条目与批准不符")
+            items.append(f"- {_inline(cid)} · {LABELS[kind]}。依据见提交文件 "
+                         f"{_inline(case['path'])} 的 source 和 sample_log。")
+            if not a["check"]["verified"]:
+                questions.append(f"- {_inline(cid)} 仍待核实，不参与诊断匹配。")
+            for hit in a["check"]["hits"]:
+                questions.append(f"- {_inline(cid)} · 请核对交叉回放结果，{_inline(hit)}。")
+            continue
         if (not doc.get("human_decision_valid") or not doc.get("assessment_id")
                 or human.get("assessment_id") != doc["assessment_id"]
                 or not doc["promotion_gate"]["allowed"]
@@ -95,7 +111,7 @@ def main():
             key, _, final_id = spec.partition("=")
             doc = load_assessment(inbox, key)
             human = doc.get("human_decision") or {}
-            if human.get("decision") not in ("new_pattern", "variant"):
+            if human.get("decision") not in ("new_pattern", "variant", *ENTRY_WRITES):
                 continue
             cid = final_id or (human.get("candidate_case") if human["decision"] == "variant"
                                else doc.get("draft_case_id"))

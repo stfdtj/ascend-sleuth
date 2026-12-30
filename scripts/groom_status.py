@@ -164,8 +164,8 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
         if draft_keys is not None and d.key not in draft_keys:
             continue
         try:
-            cases = draft_cases(d)
-            current = case_fingerprint(cases[0]) if cases else None
+            cases = [] if d.is_entry else draft_cases(d)
+            current = draft_source_sha(d) if d.is_entry else case_fingerprint(cases[0]) if cases else None
             case_id = cases[0].get("id") if cases else None
         except Exception as exc:
             cases, current, case_id = [], None, None
@@ -220,7 +220,11 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
                 stale_reasons.append("没有可用的比较基准 commit")
             elif ancestor(assessed, target["commit"]):
                 target["state"] = "ok"
-                changed = knowledge_diff(assessed, target["commit"])
+                if d.is_entry:
+                    from groom_signature import changed_inputs
+                    changed = changed_inputs(root, assessed, target["commit"], d.domain)
+                else:
+                    changed = knowledge_diff(assessed, target["commit"])
                 if changed:
                     stale_reasons.append(f"知识库在评估后前进了 {len(changed)} 个文件")
             elif ancestor(target["commit"], assessed):
@@ -279,6 +283,17 @@ def status_rows(root: Path, target_commit: str, inbox: Path, *,
                                    target["state"] if not (draft_error or load_error) else None),
             "assessment_file": str((inbox / ".groom" / "assessments")) if doc else None,
         })
+        if d.is_entry:
+            row = rows[-1]
+            row.update(domain=d.domain, entry_review=a, case_id=doc.get("draft_case_id"))
+            row.pop("proposed_novelty")
+            row.pop("candidate_case")
+            if not doc:
+                row["next_action"] = "按本域规则审核草案和来源"
+            elif not stale:
+                from groom_signature import LABELS
+                row["next_action"] = ("已选择" + LABELS.get(human.get("decision"), "重新审核")
+                                      if human else a.get("summary", "重新审核"))
     assess_dir = inbox / ".groom" / "assessments"
     if draft_keys is None and assess_dir.is_dir():
         known_files = {sanitize_key(k) for k in known}
@@ -340,6 +355,10 @@ def print_decision_prompts(rows):
         return
     print("\n需要人决定的草稿：")
     for r in pending:
+        if r.get("entry_review"):
+            from groom_signature import prompt
+            prompt(r["draft"], r["entry_review"])
+            continue
         novelty = r.get("proposed_novelty") or "ambiguous"
         candidate = r.get("candidate_case") or "—"
         print(f"\n### {r['draft']}")
@@ -425,6 +444,14 @@ def _fallback_target(root: Path):
         if commit:
             return commit, ref
     return None, None
+
+
+def require_current(root, inbox, key):
+    rows = status_rows(root, _fallback_target(root)[0], inbox, draft_keys={key},
+                       configured_target_ref=(_configured_target(root) or {}).get("ref"))
+    if not rows or (rows[0]["stale"] and not rows[0]["needs_reapproval"]):
+        raise ValueError("；".join(rows[0]["stale_reasons"]) if rows else "找不到草案")
+    return rows[0]["target_commit"]
 
 
 def main():

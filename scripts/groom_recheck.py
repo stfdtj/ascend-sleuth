@@ -26,7 +26,7 @@ from pathlib import Path
 
 from _lexical import tokens_of
 from groom_common import (
-    SET_LIKE_FIELDS, canonical_case_content, canonical_content_sha, dump_json,
+    ENTRY_WRITES, SET_LIKE_FIELDS, canonical_case_content, canonical_content_sha, dump_json,
     case_fingerprint, draft_cases, find_drafts, is_ancestor, load_assessment, normalize_commit,
     now_iso, repo_root, run_git, shared_inbox, stable_sha,
 )
@@ -78,20 +78,34 @@ def parse_marker(body: str):
 
 def validate_marker(marker):
     errors = []
+    entry = marker.get("schema") == "groom-entry-pr/v1"
     if marker.get("_error"):
         errors.append(marker["_error"])
     for field in REQUIRED_MARKER_FIELDS:
+        if entry and field in ("proposed_novelty", "candidate_case"):
+            continue
         if field not in marker:
             errors.append(f"缺字段 `{field}`")
-    if marker.get("schema") != "groom-pr/v2":
+    if not entry and marker.get("schema") != "groom-pr/v2":
         errors.append(f"schema 必须是 groom-pr/v2（实际 `{marker.get('schema')}`）")
-    if marker.get("category") not in CATEGORIES:
+    if not entry and marker.get("category") not in CATEGORIES:
         errors.append(f"category 非法：`{marker.get('category')}`")
     novelty = marker.get("proposed_novelty") or ""
-    if novelty not in CLASSIFICATIONS:
+    if not entry and novelty not in CLASSIFICATIONS:
         errors.append(f"proposed_novelty 非法：`{novelty}`")
     human = marker.get("human_decision") or ""
-    if human not in HUMAN_DECISIONS:
+    if entry:
+        from groom_signature import target_path
+        try:
+            target = target_path(marker.get("domain"), {"id": marker.get("case_id"),
+                                                        "category": marker.get("category")})
+            if (human not in ENTRY_WRITES or marker.get("target_path") != target
+                    or marker["case_id"] != marker.get("submitted_case_id")
+                    or not HEX64.fullmatch(marker.get("files_sha256") or "")):
+                errors.append("条目的目标路径、编号、来源或决定不符")
+        except ValueError as exc:
+            errors.append(str(exc))
+    elif human not in HUMAN_DECISIONS:
         errors.append(f"human_decision 非法：`{human}`")
     review = marker.get("review_required")
     if review not in ("true", "false"):
@@ -195,11 +209,12 @@ def compare_new_cases(repo: Path, assessed: str, base: str, head: str):
     """PR 新增 case vs base 前进期间新增 case 的词法重叠（只报候选，不判重）。"""
     if assessed == base:
         return []
-    added_pr = [c for c in _changed_cases(repo, base, head) if c["is_new"]]
+    added_pr = [c for c in _changed_cases(repo, base, head) if c["is_new"] and not c.get("entry")]
     if not added_pr:
         return []
     main_cases = [(c["id"], c["path"], _case_text(c["case"]))
-                  for c in _changed_cases(repo, assessed, base, allow_removal=True) if c["is_new"]]
+                  for c in _changed_cases(repo, assessed, base, allow_removal=True)
+                  if c["is_new"] and not c.get("entry")]
     out = []
     for item in added_pr:
         case = item["case"]
@@ -234,6 +249,9 @@ def _changed_cases(repo: Path, base: str, head: str, *, allow_removal=False):
     """逐条读取新增或修改的案例。重命名按删除和新增分别处理。"""
     out = []
     seen = set()
+    from groom_common import groom_domains
+    entry_roots = tuple(prefix for d in groom_domains() if d["groom"]["review"] == "signature"
+                        for prefix in d["knowledge_roots"])
     for status, path in _diff_cases(repo, base, head):
         if status[0] not in ("A", "M"):
             continue
@@ -248,6 +266,17 @@ def _changed_cases(repo: Path, base: str, head: str, *, allow_removal=False):
                 raise GitReadError(f"本批重复修改案例 {cid}，请核对 {path}")
             seen.add(cid)
             case = current[cid]
+            if path.startswith(entry_roots):
+                from groom_signature import content_sha
+                data = _show(repo, head, path, required=True)
+                if len(data["cases"]) != 1 or "draft" in data:
+                    raise GitReadError(f"{path} 只能有一份条目且不能包含本地 draft")
+                before = _show(repo, base, path, required=True) if original else None
+                out.append({"status": status[0], "path": path, "case": case, "id": cid,
+                            "is_new": not original, "original": original.get(cid), "entry": True,
+                            "before_sha256": content_sha(before) if before else "",
+                            "content_sha256": content_sha(data)})
+                continue
             out.append({"status": status[0], "path": path, "case": case, "id": cid,
                         "is_new": cid not in original, "original": original.get(cid),
                         "content_sha256": canonical_content_sha(case)})
@@ -329,6 +358,12 @@ def _marker_matches_case(marker, case):
 
 def _authorization_errors(marker, case):
     human = marker.get("human_decision")
+    if case.get("entry") or human in ENTRY_WRITES:
+        if (not case.get("entry") or human != ("add" if case["is_new"] else "update")
+                or marker.get("target_path") != case["path"]
+                or marker.get("target_sha256") != case["before_sha256"]):
+            return ["条目新增或修订目标与批准时不同"]
+        return []
     if human in ("reject", "defer"):
         return [f"人的决定是 {human}，不授权任何内容提交"]
     if human == "pending":
@@ -347,6 +382,28 @@ def _authorization_errors(marker, case):
             return ["new_pattern 授权的是新增 Case，但 PR 修改了已有 Case"]
         return []
     return [f"未知授权动作 `{human}`"]
+
+
+def _missing_entries(repo, head, cases):
+    """按提交树核对单向引用。同一 PR 新增的条目可被引用，队列中的草稿不能。"""
+    from groom_common import groom_domains
+    related = set()
+    for item in cases:
+        if item.get("entry") or "related_entries" not in item["case"]:
+            continue
+        ids = item["case"]["related_entries"]
+        if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
+            raise GitReadError(f"{item['path']} 的 related_entries 格式无效")
+        related.update(ids)
+    if not related:
+        return []
+    roots = [r for d in groom_domains() if not d.get("default") for r in d["knowledge_roots"]]
+    paths = run_git(["ls-tree", "-rz", "--name-only", head, "--", *roots], cwd=repo)
+    for path in paths.stdout.split("\0"):
+        cid = Path(path).stem
+        if cid in related and _knowledge_file(path) and cid in _file_cases(repo, head, path):
+            related.remove(cid)
+    return sorted(related)
 
 
 def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
@@ -408,6 +465,11 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
         valid_markers.append(marker)
 
     changed_cases = _changed_cases(repo, base, head)
+    for cid in _missing_entries(repo, head, changed_cases):
+        add("error", "missing-related-entry", f"related_entries 指向未入库条目 {cid}，请核对依赖")
+    if any(m.get("domain") for m in valid_markers) and run_git(
+            ["diff", "--name-only", base, head, "--", "postmortems/inbox"], cwd=repo).stdout:
+        add("error", "local-evidence", "本地草稿与配套复盘不能提交，请移出 postmortems/inbox 的改动")
     if not post_merge:
         for path, reason in _postmortem_issues(repo, base, head):
             add("error", "no-increment", f"{path}：{reason}", path=path)
@@ -416,7 +478,9 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
         if not post_merge and not case["is_new"]:
             path = case["path"]
             original = case["original"]
-            if original and _case_values(original) == _case_values(case["case"]):
+            unchanged = (case["before_sha256"] == case["content_sha256"] if case.get("entry")
+                         else original and _case_values(original) == _case_values(case["case"]))
+            if unchanged:
                 add("error", "no-increment", f"{path}：案例字段没有变化", path=path)
         matching = [m for m in valid_markers if _marker_matches_case(m, case)]
         # 多条复盘可以引用同一案例。只有实际改动该案例的决定参与匹配。
@@ -452,7 +516,7 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
         if id(marker) in covered_ids:
             continue
         human = marker.get("human_decision")
-        if human in ("new_pattern", "variant"):
+        if human in ("new_pattern", "variant", *ENTRY_WRITES):
             add("error", "authorization-without-content",
                 f"评估授权 {human}，但 PR 没有对应的新增/修改 Case。")
         elif human in ("reject", "defer"):
@@ -464,6 +528,11 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
     # 保留 marker、内容绑定、授权与索引检查；只跳过过期判定。
     for marker in ([] if post_merge else valid_markers):
         assessed_resolved = marker["_assessed_resolved"]
+        if marker.get("schema") == "groom-entry-pr/v1":
+            from groom_signature import changed_inputs
+            if changed_inputs(repo, assessed_resolved, base, marker["domain"]):
+                add("error", "assessment-stale", f"{marker['draft']} 的域规则或知识有变化，请重审")
+            continue
         category = marker.get("category") or ""
         candidate = marker.get("candidate_case") or ""
         diff = run_git(["diff", "--name-only", "-z", f"{assessed_resolved}..{base}", "--", "knowledge"],
@@ -493,8 +562,8 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
                 f"评估后知识库有 {len(changed)} 个文件变化，但不在本评估的分类/候选范围内"
                 f"（按 category / common / 候选自身过滤）。")
 
-    possible = compare_new_cases(
-        repo, valid_markers[0]["_assessed_resolved"] if valid_markers else base, base, head)
+    software = next((m for m in valid_markers if m.get("schema") == "groom-pr/v2"), None)
+    possible = compare_new_cases(repo, software["_assessed_resolved"], base, head) if software else []
     for item in possible:
         # 合入后这条已经没有可执行的动作：它拦的是合入前复核，不是清理。
         add("warning" if post_merge else "error", "possible-duplicate-after-merge",
@@ -534,6 +603,11 @@ def local_record(inbox, draft, final_id=""):
     """按批准时的内容复核，记录原始草稿及配套材料，避免旧 PR 清掉新版草稿。"""
     from groom_record import assessment_record
     doc = load_assessment(inbox, draft.key)
+    if draft.is_entry:
+        from groom_signature import local_record as entry_record
+        if doc.get("review") != draft.review:
+            raise ValueError(f"{draft.key} 缺少条目审核")
+        return entry_record(doc, draft, final_id)
     human = doc.get("human_decision") or {}
     if human.get("decision") in ("variant", "covered"):
         final_id = final_id or human.get("candidate_case")
@@ -573,17 +647,21 @@ def submission_delta(root, base, head, records):
     if diff.returncode:
         raise GitReadError(f"读取提交差异失败：{diff.stderr.strip()}")
     fields = diff.stdout.split("\0")
+    if any(r.get("domain") for r in records) and any(
+            path.startswith("postmortems/inbox/") for path in fields[1::2]):
+        raise ValueError("本地草稿和配套复盘不能提交")
     changed = {path: meta for meta, path in zip(fields[::2], fields[1::2])
                if _knowledge_file(path)
                or re.fullmatch(r"postmortems/\d{4}-Q[1-4]/[^/]+\.md", path)}
     keys = {r["draft"] for r in records}
+    report_keys = {r["draft"] for r in records if r.get("schema") != "groom-entry-pr/v1"}
     reports = set()
     for path, meta in changed.items():
         if meta[-1] not in "AM":
             raise ValueError(f"本批不能删除或移动原有案例或复盘：{path}")
         if path.startswith("postmortems/"):
             key = Path(path).stem
-            if key not in keys or key in reports:
+            if key not in report_keys or key in reports:
                 raise ValueError(f"季度复盘不在本批草稿清单中或重复提交：{path}")
             reports.add(key)
     for record in records:

@@ -31,6 +31,7 @@ from _fs import atomic_write_text as _atomic_write_text, dump_yaml as _fs_dump_y
 
 from exec_log_path import log_lock, resolve_checkout_dir  # noqa: E402
 import _yaml  # noqa: E402
+import _domains
 
 SCHEMA_ASSESSMENT = "groom-assessment/v1"
 SCHEMA_SNAPSHOT = "groom-snapshot/v1"
@@ -42,6 +43,19 @@ VALID_CONFIDENCE = ("high", "medium", "low")
 VALID_AXES = ("root_cause", "mechanism", "trigger", "symptoms", "fix", "environment", "verification")
 VALID_AXIS_VERDICTS = ("same", "different", "unknown")
 VALID_HUMAN_DECISIONS = ("new_pattern", "variant", "covered", "defer", "reject")
+ENTRY_WRITES = ("add", "update")
+ENTRY_DECISIONS = (*ENTRY_WRITES, "unchanged", "software", "missing_entry")
+
+
+def groom_domains():
+    """由当前工具版本识别本地文件。审核时另从快照读取该版本的域规则。"""
+    domains = [d for d in _domains.load_registry(Path(__file__).resolve().parents[1]) if d.get("groom")]
+    if not any(d.get("default") for d in domains):
+        # 兼容只部署了软件脚本、没有注册表的旧仓库。
+        domains.insert(0, {"name": "software", "default": True, "groom": {
+            "suffix": ".case.yaml", "report_suffix": ".md", "review": "semantic",
+            "writer": "case", "report": "covered"}})
+    return domains
 
 
 def now_iso() -> str:
@@ -120,12 +134,36 @@ class Draft:
     layout: str                  # flat | directory
     postmortem_path: Path = None
     sources_path: Path = None
+    domain: str = ""
+    review: str = "semantic"
+
+    @property
+    def is_entry(self):
+        return self.review == "signature"
 
     def relative_case(self, root: Path) -> str:
         try:
             return str(self.case_path.resolve().relative_to(root.resolve())).replace("\\", "/")
         except ValueError:
             return str(self.case_path)
+
+
+def flat_draft(path, domain):
+    cfg = domain["groom"]
+    stem = path.name.removesuffix(cfg["suffix"])
+    md = path.with_name(stem + cfg["report_suffix"])
+    key = stem if domain.get("default") else f"{domain['name']}@{stem}"
+    return Draft(key, path, "flat", md if md.is_file() else None,
+                 domain=domain["name"], review=cfg["review"])
+
+
+def explicit_draft(path):
+    if path.name == "case.yaml":
+        return Draft(path.parent.name, path, "directory")
+    for domain in groom_domains():
+        if path.name.endswith(domain["groom"]["suffix"]):
+            return flat_draft(path, domain)
+    return Draft(path.name, path, "flat")
 
 
 def find_drafts(inbox: Path) -> list:
@@ -139,13 +177,10 @@ def find_drafts(inbox: Path) -> list:
     drafts = []
     if not inbox.is_dir():
         return drafts
-    for path in sorted(inbox.glob("*.case.yaml")):
-        if path.name.startswith("_"):
-            continue
-        stem = path.name[: -len(".case.yaml")]
-        md = inbox / f"{stem}.md"
-        drafts.append(Draft(key=stem, case_path=path, layout="flat",
-                            postmortem_path=md if md.exists() else None))
+    for domain in groom_domains():
+        for path in sorted(inbox.glob("*" + domain["groom"]["suffix"])):
+            if path.is_file() and not path.name.startswith("_"):
+                drafts.append(flat_draft(path, domain))
     for child in sorted(inbox.iterdir()):
         if not child.is_dir() or child.name.startswith(".") or child.name.startswith("_"):
             continue
@@ -157,6 +192,14 @@ def find_drafts(inbox: Path) -> list:
         drafts.append(Draft(key=child.name, case_path=case, layout="directory",
                             postmortem_path=pm if pm.exists() else None,
                             sources_path=src if src.exists() else None))
+    # 不同软件编号也可能碰巧占用了条目的复盘文件名或保留键，禁止静默覆盖。
+    keys, reports = set(), set()
+    for d in sorted(drafts, key=lambda item: item.is_entry):
+        if d.is_entry and (d.key in keys or (d.postmortem_path and d.postmortem_path in reports)):
+            raise ValueError(f"草稿键或复盘路径冲突，请分开保存：{d.case_path} / {d.postmortem_path}")
+        keys.add(d.key)
+        if d.postmortem_path:
+            reports.add(d.postmortem_path)
     return drafts
 
 
@@ -257,7 +300,7 @@ def case_fingerprint(case: dict) -> str:
 CANONICAL_CONTENT_FIELDS = (
     "category", "tags", "symptoms", "root_cause", "fix", "compat", "platforms",
     "severity", "fix_side_effects", "fix_type",
-    "quickly_check", "diagnosis", "verification",
+    "quickly_check", "diagnosis", "verification", "related_entries",
 )
 #: 这些列表的顺序没有语义（集合），可以排序；其余列表（尤其 diagnosis）必须保序。
 SET_LIKE_FIELDS = {"tags", "platforms", "fix_side_effects"}
@@ -293,7 +336,7 @@ def canonical_case_content(case: dict) -> dict:
     out = {}
     for field in CANONICAL_CONTENT_FIELDS:
         if field in case:
-            out[field] = _canon_value(case[field], id_token,
+            out[field] = _canon_value(case[field], None if field == "related_entries" else id_token,
                                       sort_list=field in SET_LIKE_FIELDS)
     return out
 

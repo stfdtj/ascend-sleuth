@@ -43,12 +43,14 @@ case 与条目同一次沉淀产出时放**同一个 PR**；只有 case 时，`r
 `verified: true` 要求 `sample_log` 至少一个真实日志片段能命中签名；拿不到日志就标 `verified: false`，
 它进复核队列而不是被拒。
 
-校验与升格是确定性脚本，不走 groom 的 case 评估：
+Groom 按本文件和同版本的 `flow.md` 审核条目与来源，跳过软件候选检索和分类。单独检查或写入条目时可用以下命令。
 
 ```
 python3 scripts/promote_entry_draft.py postmortems/inbox/<id>.entry.yaml --check
 python3 scripts/promote_entry_draft.py postmortems/inbox/<id>.entry.yaml
 ```
 
-`--check` 只校验；去掉后写入 `knowledge/hardware/<层级>/<id>.yaml`。与既有条目同签名会被拒绝，先合并；
-目标已存在时加 `--update` 修订。写完按知识修改流程开 PR，索引由主干重建 job 生成。
+`--check` 只校验，去掉后写入 `knowledge/hardware/<层级>/<id>.yaml`。与既有条目主签名相同会被拒绝，先核对修订目标。
+脚本还用草案签名匹配在库样本，再用在库签名匹配草案样本。交叉命中时核对告警码和处置条件。不同告警码可能共用一段告警描述，不能据此自动合并。
+
+修订已有目标时加 `--update`，提供完整条目，保留其他平台的差异。通过 Groom 修订时，草案顶层用 `draft.update` 指明原编号。写完按知识修改流程开 PR，索引由主干重建。

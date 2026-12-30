@@ -234,16 +234,17 @@ def plan_marker(root: Path, inbox: Path, marker: dict, merge: str) -> dict:
         result["reason"] = "marker 无效：" + "；".join(errors)
         return result
     decision = str(marker.get("human_decision") or "")
-    if decision not in TARGET_STATE:
+    entry = marker.get("schema") == "groom-entry-pr/v1"
+    if not entry and decision not in TARGET_STATE:
         result["reason"] = f"不是终态决定（{decision}），不收尾"
         return result
     result["decision"] = decision
-    result["state"] = TARGET_STATE[decision]
+    result["state"] = "knowledge" if entry else TARGET_STATE[decision]
 
     drafts = {d.key: d for d in find_drafts(inbox)}
     draft = drafts.get(key)
     if draft is None:
-        if marker.get("files_sha256"):
+        if marker.get("files_sha256") and not marker.get("_archived"):
             result["reason"] = "登记核对后草稿已移出队列，请重新检查"
             return result
         result["status"] = "skipped"
@@ -269,6 +270,17 @@ def plan_marker(root: Path, inbox: Path, marker: dict, merge: str) -> dict:
         result["reason"] = "marker 与本地评估不一致：" + "、".join(mismatch)
         return result
 
+    if entry:
+        from groom_signature import content_sha
+        from groom_recheck import _show
+        rel = marker["target_path"]
+        merged = _show(root, merge, rel)
+        if not merged or content_sha(merged) != marker["assessed_content_sha256"]:
+            result["reason"] = "合入的条目或目标路径不符，请核对原稿"
+            return result
+        result.update(status="ready", target_path=rel, case_id=marker["case_id"],
+                      content_sha256=marker["assessed_content_sha256"], session=None)
+        return result
     if decision == "covered":
         path = promoted_postmortem(root, key=key, override=None)
         if path is None:
@@ -371,6 +383,13 @@ def _markers_from_sidecars(root: Path, inbox: Path, keys: list, merge: str = "")
             doc = load_assessment(inbox, key)
         except Exception as exc:
             return [], f"评估记录读不出：{key}：{exc}"
+        if doc.get("review") == "signature" or not doc:
+            logged = _closelog_last(inbox, key) or {}
+            if logged.get("entry_record") and merge and _same_commit(root, logged["merge"], merge):
+                markers.append(dict(logged["entry_record"], _archived=True))
+                continue
+            if doc.get("review") == "signature":
+                return [], f"{key} 需要按已登记的 PR 和提交号收尾"
         if not doc:
             # 收尾已成功、评估文件已被首轮清理删除：用收尾日志续跑，
             # 否则被引用而没有删掉的快照永远清不到。
@@ -497,7 +516,8 @@ def _archive_verified(inbox, marker):
                         dst = target / src.name
                         src.rename(dst)
                         moved.append((src, dst))
-            pm = target / ("postmortem.md" if draft.layout == "directory" else f"{key}.md")
+            pm = target / (draft.postmortem_path.name if draft.postmortem_path else
+                           "postmortem.md" if draft.layout == "directory" else f"{key}.md")
             src = target / "sources.yaml"
             archived = replace(draft, case_path=target / draft.case_path.name,
                                postmortem_path=pm if pm.exists() else None,
@@ -507,7 +527,11 @@ def _archive_verified(inbox, marker):
                     raise ValueError("草稿或评估已变化，请重新核对")
             elif _binding_mismatches(marker, load_assessment(inbox, key)):
                 raise ValueError("评估或批准已变化，请重新核对")
-            if draft.case_path.exists() or (draft.layout == "flat" and (inbox / f"{key}.md").exists()):
+            if draft.is_entry and not marker.get("files_sha256"):
+                from groom_common import draft_source_sha
+                if draft_source_sha(archived) != load_assessment(inbox, key).get("source_sha256"):
+                    raise ValueError("草案或复盘已变化，请重新核对")
+            if draft.case_path.exists() or (draft.layout == "flat" and (inbox / pm.name).exists()):
                 raise ValueError("隔离草稿时出现同名文件，请重新核对")
             yield [str(dst) for _, dst in moved]
         except Exception:
@@ -625,6 +649,7 @@ def run(args) -> int:
                             "category": marker.get("category"),
                             "review_required": marker.get("review_required"),
                             "candidate_case": marker.get("candidate_case"),
+                            **({"entry_record": marker} if marker.get("domain") else {}),
                         })
                         plan["moved"] = moved
                 except Exception as exc:

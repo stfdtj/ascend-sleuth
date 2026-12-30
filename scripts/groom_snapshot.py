@@ -186,12 +186,12 @@ def _is_generated_index(rel: str) -> bool:
     return rel == "knowledge/_index.yaml" or rel.startswith("knowledge/_index/")
 
 
-#: 快照只物化**索引的输入集**，不是整棵树（见 docs/mechanism/agent-groom.md 3.1）。
+#: 默认检出索引的输入集。有签名条目时另取域包和写入器需要的规范目录。
 #: 三项都是实测出来的最小依赖：knowledge（case 本体）、scripts（生成器与其 import 链）、
 #: metrics（`metrics/entry-activity/` 决定每行的 score）。缺 metrics 时生成器不报错，
-#: 但分数会退回先验值，索引与仓库那份不同；其余目录（docs/ 一家 23 MB）没有任何读者。
+#: 但分数会退回先验值，索引与仓库那份不同。
 #: 顺序即检出顺序；commit 里不存在的路径会被跳过（测试夹具的小仓库只有 knowledge/scripts），
-#: 缺项记进 meta 的 `checkout.missing`。**只放顶层目录**：cone 模式下 `sparse-checkout list`
+#: 缺项记进 meta 的 `checkout.missing`。避免同时选父子目录，cone 模式下 `sparse-checkout list`
 #: 会把 `knowledge` 与 `knowledge/common` 归一成 `knowledge`，嵌套项会让 `_sparse_ok` 的
 #: 集合相等恒假、每次 groom 都重建。
 #:
@@ -452,6 +452,14 @@ def build_snapshot(root: Path, remote="origin", branch="main", snapshot_dir=None
 
     worktree = _worktree_path(snapshot_dir, branch, commit)
     requested = list(SNAPSHOT_SPARSE_PATHS)
+    drafts = find_drafts(inbox)
+    if any(d.is_entry for d in drafts):
+        # cone 模式已包含顶层 domains.yaml。写入器也会校验默认域的 schema。
+        from groom_common import groom_domains
+        domains = groom_domains()
+        dirs = [d["pack"].rstrip("/") for d in domains if d.get("pack")]
+        dirs.extend(Path(d["entry_schema"]).parent.as_posix() for d in domains if d.get("entry_schema"))
+        requested.extend(dict.fromkeys(dirs))
     sparse_paths = _paths_in_commit(root, commit, requested)
     missing = [p for p in requested if p not in sparse_paths]
     if "knowledge" in missing:
@@ -478,7 +486,6 @@ def build_snapshot(root: Path, remote="origin", branch="main", snapshot_dir=None
 
     index = _ensure_index(worktree)
     dirty = _source_worktree_state(root)
-    drafts = find_drafts(inbox)
     authoritative = bool(fetched and index["state"] in ("verified", "rebuilt"))
 
     meta = {
@@ -512,7 +519,7 @@ def build_snapshot(root: Path, remote="origin", branch="main", snapshot_dir=None
         "notes": (
             "fresh=a fetch 成功；authoritative=fresh 且索引可用。"
             "非 authoritative 的评估会带 promotion_blocked=stale-snapshot，不得据此升格。"
-            "checkout.mode=sparse 时快照只物化索引的输入集，不是该 commit 的完整表示。"
+            "checkout.mode=sparse 时检出范围见 checkout.paths。"
         ),
     }
     meta_path = snapshot_dir / f"{branch.replace('/', '_')}-{short_sha(commit)}.json"

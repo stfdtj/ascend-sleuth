@@ -42,7 +42,7 @@ python3 scripts/groom_record.py --snapshot <snapshot.json> --work-orders <work-o
 | 概念 | 含义 | 存在哪 |
 |---|---|---|
 | 知识快照 | 一个确定的提交及其只读展开，带 `fresh` 与 `authoritative` 标记 | 共享 inbox 下 `.groom/snapshots/`，不进 git |
-| 工作单 | 一份草稿、有界候选摘录、返回格式 | 运行时 JSON，不进 git |
+| 工作单 | 软件案例带候选摘录，签名条目带原稿、复盘和域规则的位置 | 运行时 JSON，不进 git |
 | 评估状态 | `assessment`（agent 建议）、`human_decision`（人决定）、来源信息 | `postmortems/inbox/.groom/assessments/`，不进 git |
 
 ## 3 完整机制
@@ -60,7 +60,9 @@ groom 只在一个**抓取后解析出的提交**上比对；不 pull、不 merg
 3. 建快照目录：有稀疏清单时用 `git worktree add --no-checkout --detach` 加 `git sparse-checkout` 三步展开；没有清单时退回整树 worktree。`git worktree` 或稀疏三步失败时，用 `git archive [<清单>]` 展开；archive 没有 `.git`，永远不满足复用条件，每次都会重铺。
 4. 在快照里跑 `scripts/build_index.py --check`；不通过就重建，再校验一次。索引状态写进 meta：`verified`、`rebuilt`、`unavailable`。
 
-快照只物化索引的输入集，不物化整棵树。默认清单是 `knowledge`（case 本体）、`scripts`（生成器与它的 import 链）、`metrics`（`metrics/entry-activity/` 决定每行的 `score`）。三项都是实测出来的最小依赖：去掉 `metrics` 后生成器不报错，但分数退回先验值、索引与仓库那份不再逐字节相同。`references/` 当前不在清单里：生成索引不需要它，但 `build_index.py --check` 的「先验 id 唯一性」一段会因目录缺失而静默跳过。
+快照默认检出 `knowledge`（案例和条目）、`scripts`（索引生成器及其依赖）、`metrics`（`metrics/entry-activity/` 决定每行的 `score`）。去掉 `metrics` 后生成器不报错，但分数退回先验值，索引与仓库那份不再逐字节相同。生成索引不需要 `references/`，但 `build_index.py --check` 会因该目录缺失跳过先验编号唯一性检查。
+
+队列里有签名条目时，还要检出 `domains.yaml` 指向的域包和软件案例规范目录。这样条目试检读取的规则与知识来自同一提交。
 
 清单里在该提交不存在的路径会被跳过；缺了哪几项记在 meta 的 `checkout.missing` 里，`knowledge` 缺失直接失败。稀疏模式有一条固有规则：仓库根目录下的文件总是被包含，快照因此仍有约 1 MB 的根文件；清单外的目录则不落盘。复用前除了比 `HEAD` 与工作区改动，还要比对检出范围，否则稀疏下「没检出」与「没改」长得一样，范围会悄悄漂移。
 
@@ -78,7 +80,11 @@ PR 合入后跑 `groom_sweep.py --fetch` 预览，确认后加 `--apply` 执行�
 
 `sedimented` 描述知识沉淀到哪一步，清理状态描述本地产物还能不能删；两者相关但不等同。`fresh` 表示抓取成功，`authoritative` 表示 fresh 且索引可用；两者分开记录，因为「抓到了但索引坏了」和「没抓到」的处置不同。
 
-### 3.2 候选工作单：把阅读面缩到有界
+### 3.2 按草稿类型生成工作单
+
+脚本按 `domains.yaml` 的 `groom` 配置识别草稿。软件案例保留原键，硬件条目用 `hardware@<id>`，各自读取配套复盘。条目跳过软件候选检索和分类，按[条目审核流程](../../skills/knowledge-groom/SKILL.md#非默认域条目按域包)核对证据并试检。审核通过后，批准绑定原稿、复盘、目标路径和去掉本地 `draft` 的完整条目。交叉回放只提示需要核对的样本。
+
+以下候选检索和语义比对适用于软件案例。
 
 候选由词法信号从快照索引里选，最多 8 条；agent 不读全库。
 

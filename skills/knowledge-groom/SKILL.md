@@ -53,7 +53,7 @@ disable-model-invocation: true
    to-postmortem/issue-ingest 产出的分诊建议 → 复核证据是否成立，不重判。
 4. 变更摘要 = 各脚本输出摘要 + agent 判断行；审计链在演进卡（EV 卡）/PR，不靠每次重读全库。
 
-## Agent 语义比对（Groom 的强制前置，先于 intake）
+## 同步与审核草稿
 
 目标：把"这份草稿与现有知识是什么关系"从"读本地旧索引猜"变成"对**确定的远端 commit** 做有界语义比对"。
 确定性脚本负责取数、校验、聚合与落状态；子 agent 只负责读草稿与候选并返回结构化判断。
@@ -128,10 +128,12 @@ python3 scripts/groom_candidates.py --snapshot <snapshot.json> --all --out <work
 
 用户或 Copilot 指定草稿时，只处理指定项。用 `python3 scripts/shared_dir.py inbox` 定位共享目录，按草稿键或来源诊断核对文件。把上面的 `--all` 换成可重复的 `--draft <草稿绝对路径>`，后续提问、记录和提交沿用同一范围。找不到或匹配不唯一时，先核对对应项，不扩大范围。
 
-每份草稿一张工作单：草稿本体 + 候选（默认 6 条，硬上限 8 条）的 root_cause / fix / 症状 / 诊断摘录。
+按工作单的 `schema` 分流。`groom-entry-order/v1` 按[条目审核](#非默认域条目按域包)处理，跳过候选检索和第 2 步的语义比对。结果与软件案例放在同一目录，走第 3 步记录和第 4 步人工确认。纯条目批次也要同步快照。
+
+每份软件草稿一张工作单，含草稿本体与候选（默认 6 条，硬上限 8 条）的 root_cause / fix / 症状 / 诊断摘录。
 候选不足时用同分类/全库最高分补位，池大小与省略数写在工作单里。**不要把整个 knowledge/ 塞给子 agent。**
 
-### 2. 子 agent 比对（有界、只读、逐条覆盖）
+### 2. 软件案例的子 agent 比对（有界、只读、逐条覆盖）
 
 - 有 subagent / Task 工具时：**每份草稿一个子 agent**；同时最多 3 个（硬上限 4）。提示词与返回 schema
   见 [references/subagent-prompts.md](references/subagent-prompts.md)。
@@ -161,7 +163,7 @@ python3 scripts/groom_record.py --snapshot <snapshot.json> --work-orders <work-o
 
 ### 4. 人审与决定
 
-人工整理时先跑 `python3 scripts/groom_status.py --decision-prompt`，只看本次范围内的草稿。命令行保留逐条选择的方式，聊天里让用户直接采纳推荐或自行改判。
+人工整理时先跑 `python3 scripts/groom_status.py --decision-prompt`，只看本次范围内的草稿。命令行保留逐条选择的方式，聊天里让用户直接采纳推荐或自行改判。两类草稿放在同一份清单里，每份单独记决定。条目只给 `entry_review.choices` 中的选项，后文的软件分类和季度复盘要求只适用于软件案例。
 
 **每份草稿给一条推荐和理由。** 先查草稿、配套复盘、来源诊断和日志。按下文批审要求，写明题号、故障标题、推荐操作、执行后果和一句能核实的理由。涉及已有案例时给完整编号和标题。记下题号对应的草稿键和评估文件中的 `assessment_id`。推荐有变化时说明原因。
 
@@ -380,7 +382,40 @@ python3 scripts/groom_close_after_merge.py --draft-key <key> --pr-url <PR链接>
 
 ## 非默认域条目（按域包）
 
-非默认域的条目草案升格与健康检查按 `domains.yaml` 的 `pack` 读域规则：升格走 `promote_entry_draft.py`（校验域 schema、样本回放与同签名冲突），健康检查与处置见域包里的 `health.md`。具体判据不在 groom 正文复述。
+按工作单中的 `snapshot.worktree` 和 `rules` 读取同一版本域包，依据 `sedimentation.md` 判断归属，按 `flow.md` 核对处置前提。只读本条原稿、配套复盘与可用的来源记录。逐项核对观察、根因和处置，给原文位置，说明缺什么以及会改变哪项判断。样本回放只验证签名能匹配样本。现场结单、脚本通过、人工批准都不能替代因果证据。
+
+每份条目返回一个 `<draft_key>.result.json`。以下为字段示例。前四项从工作单的 `draft.draft_key`、`work_order_id`、`snapshot.commit`、`draft.case_sha256` 原样复制。
+
+```json
+{
+  "draft_key": "hardware@hw-link",
+  "work_order_id": "<工作单指纹>",
+  "snapshot_commit": "<提交号>",
+  "draft_sha256": "<草案和复盘指纹>",
+  "verdict": "software",
+  "reason": "只记录了 HCCL 超时和换件后恢复，缺故障时段的设备日志，建议转软件案例。",
+  "evidence": ["复盘第 2 至 4 行"]
+}
+```
+
+证据支持当前写法用 `supported`，不足用 `insufficient`，矛盾用 `contradicted`。按域规则应转软件案例用 `software`，设备面缺签名用 `missing_entry`，后者还要提供可核对且已脱敏的工单或复盘 `url` 和签名关键词 `keyword`。不要把处置命令当成观测结果。涉及数据丢失风险只给停训练、保留现场、通知负责人三项建议。
+
+第 3 步调用域写入器试检。修订须以目标原文为基础准备完整版本，文件名和编号保持一致，草稿顶层加 `draft: {update: <已有条目编号>}`。给用户看目标路径和改动字段的旧值、新值及影响。改目标或补证后重审。交叉回放命中时展示双方编号、样本编号和签名分支，请用户核对，单独确认保留理由，不能批量代答。主签名相同或试检失败时先纠正，不加 `--allow-duplicate`。
+
+用户确认后执行以下命令。条目键以工作单为准。第一次预览，核对结果后加 `--apply` 执行。
+
+```bash
+python3 scripts/groom_decide.py --draft-key <键> --decision <决定> --by <确认人> --note "<核对依据>"
+python3 scripts/groom_entry.py --draft-key <键>
+python3 scripts/groom_entry.py --draft-key <键> --apply
+```
+
+- `add`、`update` 在本次知识 PR 的独立工作目录执行，只写已批准的条目。复盘留在本地，提交前按第 5 步核对实际改动，合入后按第 6 步收尾。
+- `defer` 只记决定，保留待审。回顾现场、补证和未回答不记批准。`unchanged` 和 `reject` 确认后只在本地归档，不提空 PR。
+- `software` 先按软件流程准备草稿，`--note` 填写软件草稿键。软件草稿须独立审核。`missing_entry` 通过现有演进记录脚本登记，配置关闭或登记失败时保留原稿。
+- 先核对软件案例的 `related_entries`。引用已在库的条目可独立提交。同一次故障配套新增的两份草稿都获批后，先写条目，再在同一工作目录验证软件引用，放入同一个 PR。缺少依赖时只暂缓相关改动。独立事项分别提 PR，批量采纳不授权推送。
+
+条目健康检查与处置仍按域包里的 `health.md` 执行。
 
 ## 先验知识层（`references/`——与 case 流程并行）
 

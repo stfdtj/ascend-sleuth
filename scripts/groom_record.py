@@ -666,6 +666,9 @@ def stable_view(doc):
 
 def print_report(doc, path):
     a = doc.get("assessment") or {}
+    if doc.get("review") == "signature":
+        from groom_signature import prompt
+        return prompt(doc["draft"], a)
     human = doc.get("human_decision") or {}
     gate = doc.get("promotion_gate") or {}
     print(f"\n案例草稿: {doc.get('draft')}（建议编号 {doc.get('draft_case_id') or '未填'}）")
@@ -781,11 +784,38 @@ def main():
     summaries, written, unchanged = [], [], []
     any_failure = False
     drafts = {d.key: d for d in find_drafts(inbox)}
+    from groom_signature import batch_conflicts, build_assessment as assess_entry
+    conflicts, warnings = batch_conflicts([d for k, d in drafts.items() if k in by_key])
+    if len(by_key) != len(orders):
+        ap.error("工作单包含重复的草稿键，请核对")
     for key, order in by_key.items():
         doc = prim.get(key)
         # 只把与本草稿有关的读取错误带进来：结果目录里别的草稿坏了，不应污染这一份。
         input_errors = load_errors.get(key, [])
         errors = list(input_errors)
+        draft = drafts.get(key)
+        if order.get("schema") == "groom-entry-order/v1" or (draft and draft.is_entry):
+            if not draft or not draft.is_entry:
+                print(f"{key} 找不到对应条目草案，请重新扫描", file=sys.stderr)
+                any_failure = True
+                continue
+            if revs.get(key):
+                errors.append("条目只接受一份因果审核结果")
+            existing = load_assessment(inbox, key)
+            new_doc = assess_entry(order, doc or {}, meta, draft, existing, errors,
+                                   conflicts[key], warnings[key])
+            any_failure |= bool(errors)
+            if existing and stable_view(existing) == stable_view(new_doc):
+                unchanged.append(key)
+            else:
+                write_assessment(inbox, key, new_doc)
+                written.append(key)
+            summaries.append({"draft": key, "state": "written" if key in written else "unchanged",
+                              "assessment": new_doc["assessment"], "human_decision": new_doc["human_decision"],
+                              "gate": new_doc["promotion_gate"]})
+            if args.report:
+                print_report(new_doc, assessment_path(inbox, key))
+            continue
         if doc is None:
             errors = errors or ["没有收到该草稿的比对结果"]
         else:
@@ -862,7 +892,7 @@ def main():
               f"（快照 {meta.get('short')}）")
         for s in summaries:
             a = s["assessment"]
-            print(f"  - {s['draft']}: {a.get('proposed_novelty')}"
+            print(f"  - {s['draft']}: {a.get('recommendation') or a.get('proposed_novelty')}"
                   + (f" → {a.get('candidate_case')}" if a.get("candidate_case") else "")
                   + ("（需复核）" if a.get("review_required") else "")
                   + ("" if s["state"] == "written" else "（未变）"))

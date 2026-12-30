@@ -44,7 +44,7 @@ from groom_recheck import check as recheck_check
 from groom_snapshot import cleanup_snapshot
 from _cli import main_entry
 
-TERMINAL_DECISIONS = ("new_pattern", "variant", "covered")
+TERMINAL_DECISIONS = ("new_pattern", "variant", "covered", "add", "update")
 SNAPSHOT_IN_USE_MINUTES = 30
 RUNS_KEEP_DAYS = 1          # 工作单可重生成；超过一天视作上一轮的残留（避开在途 run）
 LOCK_KEEP_DAYS = 7          # 只清「对应 sidecar 已不存在」的旧锁；持有中的锁 mtime 会变

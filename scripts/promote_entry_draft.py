@@ -30,6 +30,7 @@ import yaml
 from _cli import main_entry
 import _domains
 from check_signature_entry import check
+from _fs import atomic_write_text
 
 DRAFT_SUFFIX = ".entry.yaml"
 
@@ -69,8 +70,23 @@ def _prepare_temp(root: Path, domain_name: str, draft_doc: dict, target_rel: str
     return tmp
 
 
+def replay_pairs(left, right):
+    """每个方向、每个分支只报告首个命中的样本编号，不输出现场日志。"""
+    for matcher, sampled in ((left, right), (right, left)):
+        for branch in ("primary", "fallback"):
+            pattern = matcher["signature"].get(branch)
+            if not pattern:
+                continue
+            rx = re.compile(pattern)
+            for i, sample in enumerate(sampled["sample_log"], 1):
+                if rx.search(sample):
+                    yield f"{matcher['id']}.{branch} 命中 {sampled['id']} 的样本 {i}"
+                    break
+
+
 def promote(draft_path: Path, root: Path, domain_name: str, *, check_only=False,
-            update=False, allow_duplicate=False):
+            update=False, allow_duplicate=False, expected=None, expected_target=None,
+            report=None, reviewed_hits=None):
     if not draft_path.is_file():
         return _fail(f"草案不存在：{draft_path}")
     name = draft_path.name
@@ -85,12 +101,12 @@ def promote(draft_path: Path, root: Path, domain_name: str, *, check_only=False,
         return _fail("草案顶层不是映射")
     doc.pop("draft", None)
     cases = doc.get("cases")
-    if not isinstance(cases, list) or not cases or not isinstance(cases[0], dict):
-        return _fail("草案缺 `cases` 列表")
+    if not isinstance(cases, list) or len(cases) != 1 or not isinstance(cases[0], dict):
+        return _fail("草案的 cases 必须恰有一条记录")
     case = cases[0]
     cid = str(case.get("id") or "")
     layer = str(case.get("category") or "")
-    if cid != expected_id:
+    if not cid or cid != expected_id or Path(cid).name != cid or cid in (".", ".."):
         return _fail(f"条目 id {cid!r} 与草案文件名 {expected_id!r} 不一致")
     domains = _domains.load_registry(root)
     dom = _domains.lookup(domains, domain_name)
@@ -98,16 +114,23 @@ def promote(draft_path: Path, root: Path, domain_name: str, *, check_only=False,
         return _fail(f"domains.yaml 里没有域 {domain_name!r}")
     schema = _domains.load_entry_schema(root, dom)
     layers = (schema.get("category") or {}).get("values") or []
-    if layers and layer not in layers:
+    if not layers or layer not in layers:
         return _fail(f"层级 {layer!r} 不在域声明的取值里：{layers}")
     target_rel = f"{domain_name}/{layer}/{cid}.yaml"
     target = root / "knowledge" / target_rel
+    if not target.resolve().is_relative_to((root / "knowledge" / domain_name).resolve()):
+        return _fail("目标不在本域知识目录")
     if target.exists() and not update:
         return _fail(f"目标已存在：knowledge/{target_rel}（修订请加 --update）")
+    if update and not target.is_file():
+        return _fail(f"修订目标不存在：knowledge/{target_rel}")
+    if expected is not None and doc != expected:
+        return _fail("草案与已批准的版本不同，请重评")
 
     tmp = _prepare_temp(root, domain_name, doc, target_rel)
     try:
-        problems, warnings = check(tmp)
+        entries = []
+        problems, warnings = check(tmp, entries=entries)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if problems:
@@ -117,6 +140,8 @@ def promote(draft_path: Path, root: Path, domain_name: str, *, check_only=False,
         return 1
     dup = [w for w in warnings if "signature.primary 相同" in w]
     if dup and not allow_duplicate:
+        if report is not None:
+            report["duplicates"] = dup
         print("草案与既有条目签名相同：", file=sys.stderr)
         for w in dup:
             print(f"  ✗ {w}", file=sys.stderr)
@@ -125,11 +150,31 @@ def promote(draft_path: Path, root: Path, domain_name: str, *, check_only=False,
     for w in warnings:
         if w not in dup:
             print(f"  ⚠ {w}")
+    hits = []
+    for where, other in entries:
+        if where == f"knowledge/{target_rel}":
+            continue
+        if other["id"] == cid:
+            return _fail(f"编号 {cid} 已用于其他层级：{where}")
+        for hit in replay_pairs(case, other):
+            hits.append(hit)
+            print(f"  ⚠ 核对冲突：{hit}（{where}）。请核对告警码和处置条件。")
+    if report is not None:
+        report.update(hits=hits, warnings=[w for w in warnings if f"knowledge/{target_rel}#" in w])
+    if reviewed_hits is not None and set(hits) - set(reviewed_hits):
+        return _fail("出现尚未人工核对的交叉命中，请重新审核")
+    if expected_target is not None and (not target.exists() or target.read_bytes() != expected_target):
+        return _fail("修订目标在审核后有变化，请重评")
     if check_only:
         print(f"草案通过校验；目标将是 knowledge/{target_rel}")
         return 0
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    text = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+    if update:
+        atomic_write_text(target, text)
+    else:
+        with target.open("x", encoding="utf-8") as stream:
+            stream.write(text)
     action = "已更新" if update else "已写入"
     print(f"{action} knowledge/{target_rel}")
     print("下一步：git add 该文件并开 PR；索引由主干重建 job 生成，本地预览跑 "

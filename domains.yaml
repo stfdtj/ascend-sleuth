@@ -5,7 +5,8 @@
 #
 # **判域签名不写在这份文件里**：它是条目 `signature` 的派生值，写两处就会漂移
 # （实现时链路的 fallback 签名就漏在旧的一份 dispatch 清单外）。加一条知识只改条目文件。
-# 沉淀模板与退化提醒在第二阶段接入，届时再加字段；字段含义见 docs/adr/0014-hardware-domain-pack.md。
+# groom 声明草稿命名和处理方式。writer 只选择内置写入器，不执行配置中的命令。
+# rules 相对 pack 解析。复盘策略分别为已覆盖时交季度复盘、仅供本地核对。
 #
 # 读这份文件的：skills/diagnose/references/steps/2-route.md（判断归属）、
 # scripts/build_index.py（按域分支出索引行）、scripts/verify_case_draft.py（跳过非默认域）、
@@ -18,8 +19,21 @@ domains:
       - knowledge/inference/
       - knowledge/common/
     entry_schema: docs/spec/case-schema.md
+    groom:
+      suffix: .case.yaml
+      report_suffix: .md
+      review: semantic
+      writer: case
+      report: covered
 
   - name: hardware
     knowledge_roots:
       - knowledge/hardware/
     pack: domain-packs/hardware/
+    groom:
+      suffix: .entry.yaml
+      report_suffix: -postmortem.md
+      review: signature
+      rules: [sedimentation.md, flow.md, entry-schema.yaml]
+      writer: promote_entry_draft
+      report: local

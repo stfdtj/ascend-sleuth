@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 from groom_common import (
-    VALID_HUMAN_DECISIONS, case_fingerprint, draft_cases, find_drafts, load_assessment,
+    ENTRY_DECISIONS, ENTRY_WRITES, VALID_HUMAN_DECISIONS, case_fingerprint, draft_cases, find_drafts, load_assessment,
     load_json, now_iso, repo_root, shared_inbox, write_assessment,
 )
 from _cli import main_entry
@@ -29,6 +29,15 @@ MERGE_DECISIONS = ("covered", "variant")
 
 def apply_decision(doc, decision, candidate, by, note, *, recommendation=None, override_reason=""):
     a = doc.get("assessment") or {}
+    entry = doc.get("review") == "signature"
+    if entry:
+        if decision not in a["choices"] or candidate:
+            raise ValueError("该条目没有此可执行选项，修正目标或补证后请重审")
+        if decision in ENTRY_WRITES and a["check"]["hits"] and not note.strip():
+            raise ValueError("请核对交叉命中的样本，--note 写明为何仍可写入")
+        recommendation = {"decision": a["recommendation"], "reason": a["rationale"]}
+    elif decision not in VALID_HUMAN_DECISIONS:
+        raise ValueError("软件案例不接受条目决定")
     existing = doc.get("human_decision") or {}
     now = now_iso()
     assessment_id = doc.get("assessment_id")
@@ -47,6 +56,7 @@ def apply_decision(doc, decision, candidate, by, note, *, recommendation=None, o
     if (doc.get("human_decision_valid") and existing.get("decision") == decision
             and str(existing.get("candidate_case") or "") == str(candidate or "")
             and existing.get("assessment_id") == assessment_id
+            and (not entry or existing.get("note") == note)
             and (not recommendation or same_recommendation)):
         return doc, False
     history = list(doc.get("human_decision_history") or [])
@@ -70,6 +80,8 @@ def apply_decision(doc, decision, candidate, by, note, *, recommendation=None, o
         },
         "overrides_agent": overrides,
     }
+    if entry:
+        doc["human_decision"]["agent_proposal"] = recommendation
     if recommendation:
         doc["human_decision"]["recommendation"] = recommendation
         if overrides and override_reason:
@@ -86,6 +98,8 @@ def apply_decision(doc, decision, candidate, by, note, *, recommendation=None, o
         gate = {"allowed": False, "blocked_reason": "human-rejected"}
     elif decision == "defer":
         gate = {"allowed": False, "blocked_reason": "deferred"}
+    elif entry and decision not in ENTRY_WRITES:
+        gate = {"allowed": False, "blocked_reason": "local-only"}
     doc["promotion_gate"] = gate
     history = list(doc.get("history") or [])
     history.append({
@@ -106,7 +120,7 @@ def apply_decision(doc, decision, candidate, by, note, *, recommendation=None, o
 def main():
     ap = argparse.ArgumentParser(description="记录 Groom 的人决定（agent 建议与之分家）")
     ap.add_argument("--draft-key", required=True)
-    ap.add_argument("--decision", required=True, choices=VALID_HUMAN_DECISIONS)
+    ap.add_argument("--decision", required=True, choices=(*VALID_HUMAN_DECISIONS, *ENTRY_DECISIONS))
     ap.add_argument("--candidate", default=None, help="variant / covered 时必填")
     ap.add_argument("--by", default="owner", help="决定人（写自己名字）")
     ap.add_argument("--note", default="", help="为什么这样定（半年后还看得懂）")
@@ -128,7 +142,7 @@ def main():
         if (args.recommended in (*MERGE_DECISIONS, "duplicate")) != bool(target):
             ap.error("仅推荐重复、覆盖或变体时必须提供 --recommended-candidate")
         recommendation = {"decision": args.recommended, "candidate_case": target, "reason": reason}
-    elif args.recommended_candidate or args.recommendation_reason or args.override_reason:
+    elif args.recommended_candidate or args.recommendation_reason:
         ap.error("记录推荐目标、理由或改判依据需要 --recommended")
 
     if args.snapshot:
@@ -164,7 +178,18 @@ def main():
             },
             "history": [],
         }
-    if doc.get("assessment_id") and args.decision in ("new_pattern", "variant", "covered"):
+    entry = doc.get("review") == "signature"
+    if entry:
+        from groom_status import require_current
+        if args.recommended or args.candidate:
+            ap.error("条目推荐和目标取自审核结果，改选目标请重新审核")
+        try:
+            require_current(root, inbox, args.draft_key)
+        except ValueError as exc:
+            ap.error(str(exc))
+    elif args.decision in ENTRY_DECISIONS or (args.override_reason and not args.recommended):
+        ap.error("请先审核条目。软件案例记录改判理由需要 --recommended")
+    if not entry and doc.get("assessment_id") and args.decision in ("new_pattern", "variant", "covered"):
         from groom_status import _configured_target, _fallback_target, status_rows
         target = _configured_target(root) or {}
         rows = status_rows(root, _fallback_target(root)[0], inbox, draft_keys={args.draft_key},
@@ -187,7 +212,7 @@ def main():
         if not args.allow_unassessed:
             print(f"inbox 里找不到草稿 {args.draft_key}——不能把批准绑到不存在的草稿", file=sys.stderr)
             return 3
-    else:
+    elif not entry:
         try:
             cases = draft_cases(draft)
             current = case_fingerprint(cases[0]) if cases else None
@@ -198,9 +223,12 @@ def main():
             print(f"{args.draft_key} 的草稿在评估后被改过——先重跑 groom，"
                   f"旧评估不能批准新内容", file=sys.stderr)
             return 3
-    new_doc, changed = apply_decision(doc, args.decision, args.candidate, args.by, args.note,
-                                      recommendation=recommendation,
-                                      override_reason=(args.override_reason or "").strip())
+    try:
+        new_doc, changed = apply_decision(doc, args.decision, args.candidate, args.by, args.note,
+                                          recommendation=recommendation,
+                                          override_reason=(args.override_reason or "").strip())
+    except ValueError as exc:
+        ap.error(str(exc))
     if not changed:
         print(f"未变：{args.draft_key} 已是 {args.decision}"
               + (f"（{args.candidate}）" if args.candidate else ""))

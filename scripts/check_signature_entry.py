@@ -263,7 +263,7 @@ def _check_entry(case, path, where, doc, schema, problems, warnings, seen):
             seen[key] = f"{where}#{cid}"
 
 
-def entry_problems(root: Path, domains, warnings) -> list:
+def entry_problems(root: Path, domains, warnings, entries=None) -> list:
     problems = []
     prefixes = root_prefixes(domains)
     default = default_domain(domains)
@@ -309,15 +309,17 @@ def entry_problems(root: Path, domains, warnings) -> list:
                 problems.append(f"{where}: cases 条目不是映射")
                 continue
             _check_entry(case, path, where, doc, schema, problems, warnings, seen)
+            if entries is not None:
+                entries.append((where, case))
     return problems
 
 
-def check(root: Path):
+def check(root: Path, *, entries=None):
     domains = load_registry(root)
     problems = registry_problems(root, domains)
     warnings = []
     if domains:
-        problems.extend(entry_problems(root, domains, warnings))
+        problems.extend(entry_problems(root, domains, warnings, entries))
     return problems, warnings
 
 

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from _lexical import tokens_of
 from groom_common import (
-    SCHEMA_WORK_ORDER, Draft, canonical_content_sha, case_fingerprint, draft_cases,
+    SCHEMA_WORK_ORDER, Draft, canonical_content_sha, case_fingerprint, draft_cases, explicit_draft,
     draft_text_of, dump_json, find_drafts, load_assessment, load_json, load_yaml, now_iso,
     sanitize_key, shared_inbox, short_sha, work_order_id,
 )
@@ -227,6 +227,7 @@ def draft_payload(draft: Draft, case: dict):
         "quickly_check": case.get("quickly_check") or {},
         "diagnosis": case.get("diagnosis") or [],
         "source_session": case.get("source_session"),
+        "related_entries": case.get("related_entries") or [],
         "case_sha256": case_fingerprint(case),
     }
 
@@ -326,17 +327,18 @@ def main():
             path = Path(p)
             if not path.is_absolute():
                 path = (Path.cwd() / path).resolve()
-            # 两种命名都要认：<id>.case.yaml 与 <uuid>/case.yaml
-            drafts.append(Draft(key=path.parent.name if path.name == "case.yaml" else path.name.replace(".case.yaml", ""),
-                                case_path=path, layout="directory" if path.name == "case.yaml" else "flat"))
+            drafts.append(explicit_draft(path))
     else:
         drafts = find_drafts(inbox)
     if not drafts:
         print("inbox 中没有草稿——本轮无需语义比对。")
         return 0
 
-    rows = load_rows(snapshot)
-    if not rows:
+    if any(d.is_entry for d in drafts) and len({d.key for d in drafts}) != len(drafts):
+        ap.error("草稿键重复，请核对同批目标")
+    software = any(not d.is_entry for d in drafts)
+    rows = load_rows(snapshot) if software else []
+    if software and not rows:
         print("快照索引为空——无法生成候选。", file=sys.stderr)
         return 2
 
@@ -365,6 +367,15 @@ def main():
             human = doc.get("human_decision") or {}
             if not doc.get("human_decision_valid"):
                 continue
+            if draft.is_entry:
+                from groom_signature import local_record
+                try:
+                    local_record(doc, draft)
+                except (OSError, ValueError, KeyError):
+                    continue
+                if doc["provenance"]["compared_against_commit"] == meta["commit"]:
+                    skip_keys[draft.key] = f"PR {state}，条目和批准未变化"
+                continue
             if str(human.get("decision") or "") not in ("new_pattern", "variant", "covered"):
                 continue
             binding = doc.get("content_binding") or {}
@@ -381,6 +392,10 @@ def main():
     for draft in drafts:
         if draft.key in skip_keys:
             skipped.append({"draft": draft.key, "reason": skip_keys[draft.key]})
+            continue
+        if draft.is_entry:
+            from groom_signature import make_order
+            orders.append(make_order(draft, meta))
             continue
         cases = draft_cases(draft)
         if not cases:
@@ -436,6 +451,9 @@ def main():
     for item in skipped:
         print(f"  - {item['draft']}: 跳过（{item['reason']}）")
     for order in orders:
+        if order.get("domain"):
+            print(f"  - {order['draft']['draft_key']}：按域包审核本条与来源")
+            continue
         cands = ", ".join(c["id"] for c in order["candidates"]) or "（无）"
         print(f"  - {order['draft']['draft_key']}: {len(order['candidates'])} 候选"
               f"（池 {order['pool_size']}，省略 {order['omitted_candidates']}）→ {cands}")
