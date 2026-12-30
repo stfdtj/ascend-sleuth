@@ -21,6 +21,7 @@
 # 退出码：0 = 生成了工作单（可含 0 份草稿）；2 = 快照/索引不可用或参数不满足。
 
 import argparse
+import json
 import math
 import re
 import sys
@@ -29,7 +30,7 @@ from pathlib import Path
 from _lexical import tokens_of
 from groom_common import (
     SCHEMA_WORK_ORDER, Draft, canonical_content_sha, case_fingerprint, draft_cases,
-    draft_text_of, dump_json, find_drafts, load_assessment, load_json, load_yaml, now_iso,
+    draft_text_of, find_drafts, load_assessment, load_json, load_yaml, now_iso,
     sanitize_key, shared_inbox, short_sha, work_order_id,
 )
 import pr_status
@@ -429,7 +430,7 @@ def main():
         "skipped": skipped,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(dump_json(doc), encoding="utf-8")
+    out_path.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"工作单：{out_path}")
     print(f"  草稿 {len(orders)} 份 · 快照 {meta.get('short')} · 候选上限 {top}")
     for item in skipped:

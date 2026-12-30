@@ -57,8 +57,12 @@ class CandidateTest(unittest.TestCase):
     def test_finds_paraphrase_and_excludes_unrelated(self):
         p = self._run("--top", "3")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        doc = json.loads(self.out.read_text(encoding="utf-8"))
+        raw = self.out.read_text(encoding="utf-8")
+        doc = json.loads(raw)
+        self.assertEqual(raw, json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
         order = doc["orders"][0]
+        self.assertEqual(order["draft"]["title"], "网络链路中断导致集合通信卡住")
+        self.assertEqual(order["draft"]["symptoms"][0], "HCCL timeout during allreduce")
         ids = [c["id"] for c in order["candidates"]]
         self.assertLessEqual(len(ids), 3)
         self.assertIn("CASE-LINK", ids)
