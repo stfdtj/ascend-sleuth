@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -177,6 +178,28 @@ class SedimentUndoTest(unittest.TestCase):
             "postmortems/inbox/.groom/assessments/" + sanitize_key(key) + ".yaml"),
             entry["assessment"]["path"])
         self.assertEqual(entry["note"], "重复草稿")
+
+    def test_apply_cleans_old_orphan_snapshot_after_assessment_deleted(self):
+        key = "draft-a"
+        write_flat_draft(self.repo, key, source_session="2026-11-01-demo")
+        write_sidecar(self.repo, key)
+        write_trace(self.repo, "2026-11-01-demo")
+        commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        short = commit[:12]
+        snap_dir = self.inbox / ".groom" / "snapshots"
+        wt = snap_dir / f"main-{short}"
+        wt.mkdir(parents=True, exist_ok=True)
+        meta = snap_dir / f"main-{short}.json"
+        meta.write_text(json.dumps({"commit": commit}), encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(wt, (stamp, stamp))
+
+        proc, payload = self.run_undo("--draft-key", key, "--apply", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(wt.exists())
+        self.assertFalse(meta.exists())
+        self.assertIn(short, payload["snapshotCleanup"]["deleted"]["orphan_snapshots"])
 
     def test_refuses_when_pr_exists(self):
         key = "draft-a"

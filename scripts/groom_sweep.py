@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 from _cli import main_entry
-from groom_common import dump_json, now_iso, repo_root, shared_inbox
+from groom_common import dump_json, find_drafts, now_iso, repo_root, shared_inbox
 import pr_status
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -306,6 +306,18 @@ def _git_merge(root: Path, entry: dict) -> tuple:
         # 无 repo 的调用方明确要求本地或其他 ref：保留原值。
         ref = str(entry.get("base") or "").strip()
     base = ref
+    groom = entry.get("groom") if isinstance(entry.get("groom"), dict) else {}
+    head = str(entry.get("head") or groom.get("head") or "")
+    if head:
+        proc = _run(["git", "merge-base", "--is-ancestor", head, base], root)
+        if proc.returncode == 0:
+            # 只取合并提交：登记分支头之后又加的提交不能当成合入点。
+            proc = _run(["git", "rev-list", "--ancestry-path", f"{head}..{base}",
+                         "--merges"], root)
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip().splitlines()[-1], ""
+            # fast-forward：没有合并提交时，head 本身就是合入点。
+            return head, ""
     number = str(entry.get("number") or "")
     if number:
         # --grep 会命中正文；这里只认提交标题，且标题必须以 (#N) / !N 结尾，
@@ -319,17 +331,22 @@ def _git_merge(root: Path, entry: dict) -> tuple:
                 sha, _, subject = line.partition("\x00")
                 if re.search(rf"\(#{number}\)\s*$|!{number}\s*$", subject):
                     return sha.strip(), ""
-    head = str(entry.get("head") or "")
-    if head:
-        proc = _run(["git", "merge-base", "--is-ancestor", head, base], root)
+    # CodeHub 的 merge 提交可能没有编号后缀，标题是
+    # `merge <source-branch> into <target-branch>`。登记里有源分支时才按标题匹配；
+    # 有登记 head 的旧记录已经在上面的祖先检查里按提交关系确认，不靠标题猜。
+    source_branch = str(entry.get("source_branch") or entry.get("head_ref")
+                        or entry.get("head_branch") or "").strip()
+    if source_branch:
+        proc = _run(["git", "log", base, "--format=%H%x00%s",
+                     "--fixed-strings", "--grep", source_branch], root)
         if proc.returncode == 0:
-            # 只取合并提交：登记分支头之后又加的提交不能当成合入点。
-            proc = _run(["git", "rev-list", "--ancestry-path", f"{head}..{base}",
-                         "--merges"], root)
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip().splitlines()[-1], ""
-            # fast-forward：没有合并提交时，head 本身就是合入点。
-            return head, ""
+            pattern = re.compile(
+                rf"^merge\s+(?:branch\s+)?['\"]?{re.escape(source_branch)}['\"]?"
+                rf"\s+into\s+\S+\s*$", re.IGNORECASE)
+            for line in proc.stdout.splitlines():
+                sha, _, subject = line.partition("\x00")
+                if pattern.match(subject.strip()):
+                    return sha.strip(), ""
     return "", "git 里找不到合入提交（可能还没 fetch，或 PR 号匹配不到）"
 
 
@@ -339,11 +356,39 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
     来源决定能否自动写：ledger（记录已有 SHA）与 platform（适配器确认 merged 并返回
     SHA）可信；git 只能推断，默认停在疑似状态。
     """
-    if "groom" in entry:
+    identity = _identity_error(entry)
+    if identity:
+        # 身份不一致在记录 SHA、平台、git 三个分支之前拦下。
+        return "", "", identity, ""
+    groom_entry = isinstance(entry.get("groom"), dict)
+    body = ""
+    if not groom_entry:
+        body = str(entry.get("body") or "")
+        body_path = entry.get("body_path")
+        if body_path:
+            path = Path(str(body_path))
+            if path.is_file():
+                body = path.read_text(encoding="utf-8-sig", errors="replace")
+    merge = ""
+    if str(entry.get("state") or "").lower() == "merged":
+        merge = str(entry.get("merge_commit") or "")
+    if merge:
+        return ("" if groom_entry else body), merge, None, "ledger"
+    if groom_entry:
         fetched, why = _adapter_fetch(entry)
-        if not fetched or not fetched.get("ok") or fetched.get("state") != "merged":
+        if not fetched or not fetched.get("ok"):
+            merge, git_why = _git_merge(root, entry)
+            if merge:
+                return "", merge, None, "git"
+            return "", "", why or git_why or "平台未确认合入，保留草稿", ""
+        if fetched.get("state") != "merged":
             return "", "", why or "平台未确认合入，保留草稿", ""
         merge = fetched.get("merge_commit")
+        if not merge:
+            merge, git_why = _git_merge(root, entry)
+            if merge:
+                return "", merge, None, "git"
+            return "", "", git_why or "平台缺少合入提交", ""
         head = fetched.get("head")
         if not head or head != entry["groom"].get("head"):
             reason = "PR 最新提交与本地记录不一致"
@@ -363,22 +408,7 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
                 return "", "", f"{reason}，补登记失败：{exc}", ""
             for key, item in updated.items():
                 refresh_batch[key].update(item)
-        return "", merge, None if merge else "平台缺少合入提交", "platform"
-    body = str(entry.get("body") or "")
-    body_path = entry.get("body_path")
-    if body_path:
-        path = Path(str(body_path))
-        if path.is_file():
-            body = path.read_text(encoding="utf-8-sig", errors="replace")
-    identity = _identity_error(entry)
-    if identity:
-        # 身份不一致在记录 SHA、平台、git 三个分支之前拦下。
-        return "", "", identity, ""
-    merge = ""
-    if str(entry.get("state") or "").lower() == "merged":
-        merge = str(entry.get("merge_commit") or "")
-    if merge:
-        return body, merge, None, "ledger"
+        return "", merge, None, "platform"
     fetched, why = _adapter_fetch(entry)
     if fetched and fetched.get("ok"):
         state = str(fetched.get("state") or "").lower()
@@ -403,6 +433,14 @@ def _append_log(inbox: Path, payload: dict, source: str) -> None:
         entry = {"at": now_iso(), "source": source, "ok": payload.get("ok"),
                  "merged": payload.get("merged"), "results": payload.get("results") or [],
                  "note": payload.get("note")}
+        orphan = payload.get("orphanCleanup")
+        if isinstance(orphan, dict):
+            entry["orphanCleanup"] = {
+                "ok": orphan.get("ok"),
+                "applied": orphan.get("applied"),
+                "deleted": (orphan.get("deleted") or {}).get("orphan_snapshots") or [],
+                "findings": orphan.get("findings") or [],
+            }
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
@@ -432,6 +470,7 @@ def run(args) -> dict:
 
     ledger = pr_status.load_ledger(root)
     prs = ledger.get("prs") if isinstance(ledger.get("prs"), dict) else {}
+    local_keys = {draft.key for draft in find_drafts(inbox)}
     merged = {key: entry for key, entry in prs.items()
               if isinstance(entry, dict) and str(entry.get("state") or "").lower() == "merged"}
     # 按每条 PR 的查询结果决定能否回退：整轮 E_CHECK_PARTIAL 里已经确认
@@ -477,6 +516,7 @@ def run(args) -> dict:
 
     def report(keys, status, **details):
         # 面板按提交标识过滤旧结果。待核对、失败和成功都要带上同一份标识。
+        details["hasDraft"] = any(key in local_keys for key in keys)
         if any("groom" in prs[k] for k in keys):
             results.extend({"draft": k, "status": status, "submission_id": prs[k].get("submission_id"),
                             **details} for k in keys)
@@ -586,9 +626,29 @@ def run(args) -> dict:
                 reason = cleanup.get("error")
         report(keys, status, merge=merge[:12], reason=reason)
     failed = [r for r in results if r["status"] in ("failed", "cleanup-failed")]
-    payload = {"ok": not failed, "applied": bool(args.apply), "checked": check,
+    orphan = None
+    if not args.no_cleanup:
+        try:
+            from groom_cleanup import cleanup_orphan_snapshots
+            orphan = cleanup_orphan_snapshots(root, apply=bool(args.apply))
+        except Exception as exc:
+            orphan = {
+                "ok": False, "applied": bool(args.apply),
+                "findings": [{"severity": "error", "code": "orphan-cleanup-error",
+                              "message": f"{exc.__class__.__name__}: {exc}"}],
+                "deleted": {"orphan_snapshots": []},
+            }
+    note = None
+    if not merged:
+        note = "无事可做：记录里没有已合入待收尾的 PR"
+        orphan_deleted = ((orphan or {}).get("deleted") or {}).get("orphan_snapshots") or []
+        if orphan_deleted:
+            note += ("；已清理无主快照 " if (orphan or {}).get("applied")
+                     else "；有无主快照待清理 ") + "、".join(orphan_deleted)
+    payload = {"ok": not failed and (orphan is None or bool(orphan.get("ok"))),
+               "applied": bool(args.apply), "checked": check,
                "merged": len(groups), "results": results,
-               "note": "无事可做：记录里没有已合入待收尾的 PR" if not merged else None}
+               "orphanCleanup": orphan, "note": note}
     _append_log(inbox, payload, args.source)
     return payload
 
@@ -622,6 +682,13 @@ def main(argv=None) -> int:
                   + (f" · {item['reason']}" if item.get("reason") else ""))
         if payload["checked"] and not payload["checked"].get("ok"):
             print(f"查合入未完成：{payload['checked'].get('detail')}")
+        orphan = payload.get("orphanCleanup")
+        if orphan:
+            deleted = ((orphan.get("deleted") or {}).get("orphan_snapshots") or [])
+            print(f"无主快照{'清理' if orphan.get('applied') else '预览'}："
+                  f"{', '.join(deleted) or '（无）'}")
+            for finding in orphan.get("findings") or []:
+                print(f"  [{finding.get('code')}] {finding.get('message')}")
     return 0 if payload["ok"] else 2
 
 

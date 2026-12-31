@@ -24,8 +24,11 @@
 #   python3 scripts/groom_cleanup.py --pr-body-file <body> --post-merge \
 #       --base <合并前 base> --head <合入提交>      # 合入后清理：跳过过期判定
 #   python3 scripts/groom_cleanup.py --pr-body-file <body> --dry-run    # 只看计划
+#   python3 scripts/groom_cleanup.py --orphan-snapshots                  # 只检查无主快照，默认 dry-run
+#   python3 scripts/groom_cleanup.py --orphan-snapshots --apply          # 删除无主快照
 #
-# 退出码：0 = 复核通过且清理完成；2 = 复核不通过 / 引用未知 / 部分失败；3 = 参数错。
+# 退出码：0 = 复核通过且清理完成（无主快照模式为未遇到错误）；
+#         2 = 复核不通过 / 引用未知 / 部分失败；3 = 参数错。
 
 import argparse
 import json
@@ -97,6 +100,40 @@ def _scan_references(inbox: Path, repo: Path, exclude_paths=()):
         if normalized:
             commits.add(normalized)
     return commits, unreadable
+
+
+def _new_report(apply: bool) -> dict:
+    """一次清理的报告骨架；PR 清理与独立的无主快照清理共用同一套字段。"""
+    return {
+        "schema": "groom-cleanup/v1",
+        "checked_at": now_iso(),
+        "base": "",
+        "head": "",
+        "pr": None,
+        "ok": True,
+        "applied": bool(apply),
+        "markers": [],
+        "deleted": {"assessments": [], "snapshots": [], "kept": [],
+                    "assessment_records": [], "snapshot_records": [],
+                    "orphan_snapshots": [], "temp_files": [], "runs": [], "locks": []},
+        "already_deleted": {"assessments": [], "snapshots": []},
+        "skipped_snapshots": [],
+        "kept_reasons": {},
+        "findings": [],
+        "complete": False,
+    }
+
+
+def _append_cleanup_log(inbox: Path, entry: dict) -> Path:
+    """追加一行 cleanup-log；写锁拿不到或写盘失败时抛错，由调用方记 finding。"""
+    log_path = inbox / ".groom" / "cleanup-log.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_lock(log_path) as locked:
+        if not locked:
+            raise OSError("cleanup-log 写锁不可用")
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return log_path
 
 
 def _snapshot_paths(inbox: Path, snapshot_dir, commit: str, branch: str):
@@ -565,25 +602,16 @@ def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
         selected = set(draft_keys)
         partial = any(m["draft"] not in selected for m in markers)
         markers = [m for m in markers if m["draft"] in selected]
-    report = {
-        "schema": "groom-cleanup/v1",
-        "checked_at": now_iso(),
+    report = _new_report(apply)
+    report.update({
         "base": ctx.get("base") or base,
         "head": ctx.get("head") or head,
         "pr": pr_label,
         "ok": not blocking,
-        "applied": bool(apply),
         "markers": [{k: m.get(k) for k in ("draft", "human_decision", "approval_stale",
                                            "assessed_commit", "assessment_id")} for m in markers],
-        "deleted": {"assessments": [], "snapshots": [], "kept": [],
-                    "assessment_records": [], "snapshot_records": [],
-                    "orphan_snapshots": [], "temp_files": [], "runs": [], "locks": []},
-        "already_deleted": {"assessments": [], "snapshots": []},
-        "skipped_snapshots": [],
-        "kept_reasons": {},
         "findings": blocking,
-        "complete": False,
-    }
+    })
     if blocking:
         return report
     if not markers:
@@ -676,18 +704,91 @@ def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
                 "human_decision_content_sha256": m.get("human_decision_content_sha256"),
             } for m in markers],
         }
-        log_path = inbox / ".groom" / "cleanup-log.jsonl"
         try:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            with log_lock(log_path) as locked:
-                if not locked:
-                    raise OSError("cleanup-log 写锁不可用")
-                with log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            _append_cleanup_log(inbox, entry)
         except Exception as exc:
             report["ok"] = False
             report["findings"].append({"severity": "error", "code": "log-write-failed",
-                                       "message": f"{log_path}: {exc}"})
+                                       "message": f"{inbox / '.groom' / 'cleanup-log.jsonl'}: {exc}"})
+    return report
+
+
+def cleanup_orphan_snapshots(repo: Path, apply: bool = False, snapshot_dir=None,
+                             branch: str = "main",
+                             cleanup_snapshot_fn=cleanup_snapshot,
+                             keep_hours: float = SNAPSHOT_ORPHAN_HOURS):
+    """只清没有任何评估或工作单引用的旧快照，不要求 PR 标记。
+
+    默认只报告（dry-run），`apply=True` 才删除；删除时与合入后的清理共用目录级锁。
+    关闭的 PR、撤销后的评估删除以及长时间没有 PR 合入的部署都可以单独调用。
+    """
+    repo = Path(repo).resolve()
+    inbox = shared_inbox(repo)
+    report = _new_report(apply)
+    report.update({"mode": "orphan-snapshots", "branch": branch,
+                   "keep_hours": keep_hours})
+
+    def _phase():
+        _clean_orphan_snapshots(inbox, repo, apply, report, snapshot_dir, branch,
+                                cleanup_snapshot_fn, keep_hours)
+        report["complete"] = bool(report["ok"] and not report["findings"])
+
+    if apply:
+        try:
+            guard = log_lock(assessment_guard(inbox))
+            locked = guard.__enter__()
+        except Exception as exc:
+            report["ok"] = False
+            report["findings"].append({
+                "severity": "error", "code": "lock-error",
+                "message": f"清理锁打不开（{exc}），未删任何文件"})
+            return report
+        if not locked:
+            guard.__exit__(None, None, None)
+            report["ok"] = False
+            report["findings"].append({
+                "severity": "error", "code": "lock-unavailable",
+                "message": "没拿到清理锁（平台无原语或争用超时），未删任何文件"})
+            return report
+        try:
+            _phase()
+        except Exception as exc:
+            report["ok"] = False
+            report["findings"].append({
+                "severity": "error", "code": "internal-error",
+                "message": f"{exc.__class__.__name__}: {exc}"})
+        finally:
+            guard.__exit__(None, None, None)
+    else:
+        try:
+            _phase()
+        except Exception as exc:
+            report["ok"] = False
+            report["findings"].append({
+                "severity": "error", "code": "internal-error",
+                "message": f"{exc.__class__.__name__}: {exc}"})
+
+    if apply and (report["deleted"]["orphan_snapshots"] or report["findings"]):
+        entry = {
+            "at": report["checked_at"],
+            "mode": "orphan-snapshots",
+            "pr": None,
+            "applied": True,
+            "deleted": report["deleted"],
+            "already_deleted": report["already_deleted"],
+            "skipped_snapshots": report["skipped_snapshots"],
+            "kept_reasons": report["kept_reasons"],
+            "findings": report["findings"],
+            "ok": report["ok"],
+            "complete": report["complete"],
+        }
+        try:
+            _append_cleanup_log(inbox, entry)
+        except Exception as exc:
+            report["ok"] = False
+            report["findings"].append({
+                "severity": "error", "code": "log-write-failed",
+                "message": f"{inbox / '.groom' / 'cleanup-log.jsonl'}: {exc}"})
     return report
 
 
@@ -703,7 +804,12 @@ class _Parser(argparse.ArgumentParser):
 def main():
     ap = _Parser(description="Groom 收尾清理（复核通过后按草稿删产物）")
     ap.add_argument("--repo", default=None)
-    ap.add_argument("--pr-body-file", required=True)
+    ap.add_argument("--pr-body-file", default=None,
+                    help="PR 正文文件；普通清理必填")
+    ap.add_argument("--orphan-snapshots", action="store_true",
+                    help="只清没有任何评估或工作单引用的旧快照（默认 dry-run，加 --apply 才删）")
+    ap.add_argument("--apply", action="store_true",
+                    help="配合 --orphan-snapshots：真正删除（单独使用时不会改动普通清理的默认行为）")
     ap.add_argument("--base", default=None,
                     help="比较基准 ref（默认按 settings 的 target，未配置用归属仓默认分支，"
                          "解析不到用 origin/main）")
@@ -726,11 +832,37 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
+    root = repo_root(Path(args.repo).resolve() if args.repo else Path.cwd())
+    if args.orphan_snapshots:
+        if args.pr_body_file:
+            print("groom_cleanup: --orphan-snapshots 不能与 --pr-body-file 同用", file=sys.stderr)
+            return 3
+        if args.apply and args.dry_run:
+            print("groom_cleanup: --apply 与 --dry-run 不能同时给", file=sys.stderr)
+            return 3
+        report = cleanup_orphan_snapshots(
+            root, apply=bool(args.apply and not args.dry_run),
+            snapshot_dir=args.snapshot_dir, branch=args.branch,
+            keep_hours=args.keep_snapshot_hours)
+        if args.json:
+            print(dump_json(report), end="")
+        else:
+            print(f"Groom 无主快照清理：{'APPLY' if report['applied'] else 'dry-run'}")
+            if report["findings"]:
+                print("  未完成/未删的项：")
+                for f in report["findings"]:
+                    print(f"    - [{f.get('code')}] {f.get('message')}")
+            deleted = report["deleted"]["orphan_snapshots"]
+            print("  无主快照: " + (", ".join(deleted) or "（无）"))
+            if not report["applied"]:
+                print("  （dry-run：未删任何文件；加 --apply 执行）")
+        return 0 if report["ok"] else 2
+    if not args.pr_body_file:
+        ap.error("需要 --pr-body-file，或用 --orphan-snapshots")
     body_path = Path(args.pr_body_file)
     if not body_path.exists():
         print(f"groom_cleanup: 找不到 PR body：{body_path}", file=sys.stderr)
         return 3
-    root = repo_root(Path(args.repo).resolve() if args.repo else Path.cwd())
     base = args.base
     if base is None:
         try:

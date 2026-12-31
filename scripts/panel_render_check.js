@@ -5191,6 +5191,11 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     expect('自动收尾有首跑确认/立即运行/删除清单/数据来源',
       /confirmFirstRun/.test(ascSrc) && /runNowPlugin/.test(ascSrc)
       && /lastCleanup/.test(ascSrc) && /数据来源/.test(ascSrc))
+    expect('自动收尾空态指向存在的「待合入」筛选',
+      /手动收尾在 Copilot 沉淀队列的「待合入」筛选里找「已合入 · 待收尾」的行/.test(ascSrc)
+      && !/手动收尾入口在 Copilot 的「已合入 · 待收尾」/.test(ascSrc))
+    expect('自动收尾列出已关闭 PR，且不与待处理混在一起',
+      /已关闭的 PR/.test(ascSrc) && /closedPrs/.test(ascSrc))
 
     // 缺视图的那一页要显式点名：默认子页由整页自己登记，拿它验不出「没接上」。
     const empty = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'metrics' }, pageHost, { views: {} })

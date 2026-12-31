@@ -498,10 +498,14 @@ export function apply(ctx, config = {}) {
     if (payload.note) return payload.note
     const items = Array.isArray(payload.results) ? payload.results : []
     const closed = items.filter((item) => item.status === 'closed').length
-    const missing = items.filter((item) => item.status === 'missing-evidence').length
+    const missing = items.filter((item) => item.status === 'missing-evidence'
+      && item.hasDraft !== false).length
+    const noLocal = items.filter((item) => item.status === 'missing-evidence'
+      && item.hasDraft === false).length
     const failed = items.filter((item) => item.status === 'failed'
       || item.status === 'cleanup-failed').length
-    return `收尾 ${closed} · 缺合入信息 ${missing} · 失败 ${failed}`
+    return `收尾 ${closed} · 缺合入信息 ${missing}`
+      + (noLocal ? ` · 无本地草稿 ${noLocal}` : '') + ` · 失败 ${failed}`
   }
 
   // 失败不是只有一句 JSON 尾巴：优先取具体草稿的 status/reason，其次 cleanup，最后才是

@@ -110,7 +110,7 @@ plugin_manager remove_bundle(target: 'dsh-sleuth-autoclose')
 - DSH 关闭时不跑；需要 7×24 得用系统计划任务，不在本插件范围。
 - 只做收尾，不自动合入、不自动开 PR、不替人做决定。
 - 不注册 tab、不 import Copilot、不改其他面板；面板读的是 sweep-log 与状态文件。
-- 手动兜底始终在：Copilot 的「已合入 · 待收尾」指令与 groom 开场照旧。
+- 手动兜底始终在：Copilot 沉淀队列的「待合入」筛选里仍可对「已合入 · 待收尾」行点「合入后收尾」，groom 开场照旧。
 
 ## 自测
 

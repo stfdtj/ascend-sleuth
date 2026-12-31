@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:01e06cb5f1cc)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:9c0155539d99)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:e5adac1e7d22)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:c97c1635d31c)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:01e06cb5f1cc) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:9c0155539d99) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -5363,6 +5363,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const pending = Array.isArray(data.pending) ? data.pending : []
       const noDraft = Array.isArray(data.noDraft) ? data.noDraft : []
       const closed = Array.isArray(data.closed) ? data.closed : []
+      const closedPrs = Array.isArray(data.closedPrs) ? data.closedPrs : []
       const log = Array.isArray(data.log) ? data.log : []
       const manualErrors = Array.isArray(data.manualErrors) ? data.manualErrors : []
       const last = data.last || null
@@ -5373,6 +5374,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
       const mergedCount = Number.isFinite(Number(counts.merged)) ? Number(counts.merged) : merged.length
       const pendingCount = Number.isFinite(Number(counts.pending)) ? Number(counts.pending) : pending.length
       const closedCount = Number.isFinite(Number(counts.closed)) ? Number(counts.closed) : closed.length
+      const closedPrCount = Number.isFinite(Number(counts.prClosed))
+        ? Number(counts.prClosed) : closedPrs.length
       const noDraftCount = Number.isFinite(Number(counts.noDraft)) ? Number(counts.noDraft) : noDraft.length
       const cleanupPending = Number.isFinite(Number(counts.cleanupPending)) ? Number(counts.cleanupPending) : 0
       const doneOnly = Number.isFinite(Number(counts.doneOnly)) ? Number(counts.doneOnly) : 0
@@ -5667,13 +5670,18 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             React.createElement('div', { style: statValue, title: exactCount(closedCount) }, formatCount(closedCount)),
             React.createElement('div', { style: { ...statLabel, marginTop: 4 } },
               '本地已收尾区数' + (doneOnly ? '（其中记录外 ' + formatCount(doneOnly) + '）' : '')
-              + (cleanupPending ? ' · 清理未完成 ' + formatCount(cleanupPending) : '')))),
+              + (cleanupPending ? ' · 清理未完成 ' + formatCount(cleanupPending) : ''))),
+          React.createElement('div', { style: statCard },
+            React.createElement('div', { style: statLabel }, '已关闭 PR'),
+            React.createElement('div', { style: statValue, title: exactCount(closedPrCount) }, formatCount(closedPrCount)),
+            React.createElement('div', { style: { ...statLabel, marginTop: 4 } },
+              '不计入待处理；关闭不删除本地评估与快照'))),
         React.createElement('div', { style: { marginTop: 8, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
           '待本地处理 = 有本地草稿且未出队；累计合入 = PR 记录已合入；累计出队 = 本地已收尾区；',
           '无本地草稿不计入待处理，也不会自动收尾。'),
         React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
           '数据来源：PR 记录 + 本地收件箱 + 自动检查/清理日志。待本地处理是其中「有本地草稿」的子集；',
-          'Copilot 的「已合入 · 待收尾」来自同一份 PR 记录，出队以本地已收尾区为准。'),
+          'Copilot 沉淀队列的「待合入」筛选里也能看到这些「已合入 · 待收尾」行，出队以本地已收尾区为准。'),
         noDraftCount ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
           '无本地草稿 ' + formatCount(noDraftCount) + '：'
           + noDraft.slice(0, 5).map(item => item.draft).filter(Boolean).join('、')
@@ -5694,6 +5702,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             React.createElement('div', null,
               '删除快照：' + (((lastCleanup.deleted && lastCleanup.deleted.snapshots) || []).join('、') || '无')),
             React.createElement('div', null,
+              '删除无主快照：' + (((lastCleanup.deleted && lastCleanup.deleted.orphan_snapshots) || []).join('、') || '无')),
+            React.createElement('div', null,
               '保留：' + (((lastCleanup.deleted && lastCleanup.deleted.kept) || []).map(item =>
                 item + (lastCleanup.kept_reasons && lastCleanup.kept_reasons[item]
                   ? '（' + lastCleanup.kept_reasons[item] + '）' : '')).join('、') || '无')))) : null,
@@ -5701,7 +5711,7 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '待本地处理'),
           pendingCount === 0
             ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
-                '没有待本地处理的已合入 PR。自动任务会重试；手动收尾入口在 Copilot 的「已合入 · 待收尾」。')
+                '没有待本地处理的已合入 PR。自动任务会重试；手动收尾在 Copilot 沉淀队列的「待合入」筛选里找「已合入 · 待收尾」的行，点「合入后收尾」。')
             : React.createElement('div', null,
                 pending.map(item => React.createElement('div', { key: item.draft, style: rowStyle },
                   React.createElement('div', { style: { fontWeight: 600 } }, item.draft),
@@ -5719,6 +5729,21 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
                   ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
                       '显示前 ' + pending.length + ' 条，共 ' + formatCount(pendingCount) + ' 条。')
                   : null)),
+        closedPrCount ? React.createElement('div', { style: card },
+          React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '已关闭的 PR'),
+          React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
+            '关闭不会删除评估或快照；评估仍引用快照时保留。撤销草稿并删除评估后，下一次自动清理会删除超过 24 小时的无主快照。'),
+          closedPrs.slice(0, 5).map(item => React.createElement('div', { key: item.draft, style: rowStyle },
+            React.createElement('div', { style: { fontWeight: 600 } }, item.draft),
+            React.createElement('div', { style: { marginTop: 2, fontSize: 'var(--t-sm)', color: T.text2 } },
+              (/^https?:\/\//i.test(String(item.url || ''))
+                ? React.createElement('a', { href: item.url, target: '_blank', rel: 'noreferrer', style: linkStyle }, item.url)
+                : (item.url || '（缺 PR 链接）'))
+              + ' · ' + (item.hasDraft ? '草稿仍在 inbox' : '本地无草稿')))),
+          closedPrCount > 5
+            ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
+                '显示前 5 条，共 ' + formatCount(closedPrCount) + ' 条。')
+            : null) : null,
         React.createElement('div', { style: card },
           React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '运行状态'),
           React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },

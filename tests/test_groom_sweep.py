@@ -9,9 +9,11 @@
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,7 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from tests.groom_fixtures import (  # noqa: E402
     commit_all, git, init_repo, run_py, write_case, write_draft,
 )
-from groom_common import assessment_path, canonical_content_sha, case_fingerprint  # noqa: E402
+from groom_common import (  # noqa: E402
+    assessment_path, canonical_content_sha, case_fingerprint, short_sha,
+)
 import groom_sweep  # noqa: E402
 import pr_status  # noqa: E402
 
@@ -581,12 +585,52 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.trace_state(), "submitted")
         self.assertTrue((self.inbox / f"{KEY}.case.yaml").exists())
 
+    def test_missing_evidence_reports_whether_local_draft_exists(self):
+        self.write_ledger(body="", merge_commit="")
+        p = self.sweep("--apply", "--json", "--allow-git-only")
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload["results"][0]["hasDraft"])
+        (self.inbox / f"{KEY}.case.yaml").unlink()
+        p = self.sweep("--apply", "--json", "--allow-git-only")
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["results"][0]["status"], "missing-evidence")
+        self.assertFalse(payload["results"][0]["hasDraft"])
+
     def test_sweep_no_merged_is_noop(self):
         pr_status.save_ledger(self.repo, pr_status.empty_ledger())
         p = self.sweep("--apply")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("无事可做", p.stdout)
         self.assertEqual(self.trace_state(), "submitted")
+
+    def test_sweep_cleans_orphan_snapshots_without_merged_records(self):
+        pr_status.save_ledger(self.repo, pr_status.empty_ledger())
+        git(self.repo, "commit", "--allow-empty", "-m", "orphan snapshot commit")
+        orphan = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        snap_dir = self.inbox / ".groom" / "snapshots"
+        wt = snap_dir / f"main-{short_sha(orphan)}"
+        wt.mkdir(parents=True, exist_ok=True)
+        meta = snap_dir / f"main-{short_sha(orphan)}.json"
+        meta.write_text(json.dumps({"commit": orphan}), encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(wt, (stamp, stamp))
+
+        preview = run_py(self.repo, "scripts/groom_sweep.py", "--repo", str(self.repo),
+                         "--no-check", "--json")
+        payload = json.loads(preview.stdout)
+        self.assertFalse(payload["orphanCleanup"]["applied"])
+        self.assertIn(short_sha(orphan),
+                      payload["orphanCleanup"]["deleted"]["orphan_snapshots"])
+        self.assertTrue(wt.exists())
+
+        applied = run_py(self.repo, "scripts/groom_sweep.py", "--repo", str(self.repo),
+                         "--no-check", "--apply", "--json")
+        payload = json.loads(applied.stdout)
+        self.assertTrue(payload["ok"], payload)
+        self.assertIn(short_sha(orphan),
+                      payload["orphanCleanup"]["deleted"]["orphan_snapshots"])
+        self.assertFalse(wt.exists())
+        self.assertFalse(meta.exists())
 
     def test_dry_run_writes_nothing(self):
         self.write_ledger()
@@ -765,6 +809,30 @@ class SweepTest(unittest.TestCase):
         sha, _ = groom_sweep._git_merge(self.repo, {"head": feature, "base": "main"})
         self.assertEqual(sha, merge)
 
+    def test_git_merge_uses_registered_groom_head_for_codehub_merge(self):
+        git(self.repo, "checkout", "-b", "kb/groom-2026-11-06-inbox")
+        git(self.repo, "commit", "--allow-empty", "-m", "groom work")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "kb/groom-2026-11-06-inbox",
+            "-m", "merge kb/groom-2026-11-06-inbox into main")
+        merge = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        sha, why = groom_sweep._git_merge(
+            self.repo, {"number": 50, "base": "main", "groom": {"head": head}})
+        self.assertEqual(sha, merge, why)
+
+    def test_git_merge_accepts_codehub_merge_title_for_recorded_source_branch(self):
+        git(self.repo, "checkout", "-b", "kb/groom-2026-11-06-inbox")
+        git(self.repo, "commit", "--allow-empty", "-m", "groom work")
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "kb/groom-2026-11-06-inbox",
+            "-m", "merge kb/groom-2026-11-06-inbox into main")
+        merge = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        sha, why = groom_sweep._git_merge(
+            self.repo, {"number": 50, "base": "main",
+                        "source_branch": "kb/groom-2026-11-06-inbox"})
+        self.assertEqual(sha, merge, why)
+
 
     def test_evidence_accepts_platform_merged_sha(self):
         entry = {"platform": "github", "repo": "owner/repo", "number": 7,
@@ -774,6 +842,45 @@ class SweepTest(unittest.TestCase):
             _, merge, _, source = groom_sweep._evidence(self.repo, entry)
         self.assertEqual(source, "platform")
         self.assertEqual(merge, "a" * 40)
+
+    def test_groom_entry_uses_registered_merge_before_platform(self):
+        entry = {"platform": "github", "repo": "owner/repo", "number": 7,
+                 "url": "https://github.com/owner/repo/pull/7", "state": "merged",
+                 "merge_commit": "a" * 40, "groom": {"head": "b" * 40}}
+        with mock.patch.object(groom_sweep, "_adapter_fetch") as fetch:
+            body, merge, why, source = groom_sweep._evidence(self.repo, entry)
+        self.assertEqual(source, "ledger")
+        self.assertEqual(merge, "a" * 40)
+        self.assertEqual(body, "")
+        self.assertIsNone(why)
+        fetch.assert_not_called()
+
+    def test_groom_entry_falls_back_to_registered_head_when_platform_fails(self):
+        entry = {"platform": "github", "repo": "owner/repo", "number": 7,
+                 "url": "https://github.com/owner/repo/pull/7", "state": "merged",
+                 "groom": {"head": "b" * 40}}
+        with mock.patch.object(groom_sweep, "_adapter_fetch",
+                               return_value=(None, "network down")), \
+                mock.patch.object(groom_sweep, "_git_merge",
+                                  return_value=("c" * 40, "")) as git_merge:
+            _, merge, why, source = groom_sweep._evidence(self.repo, entry)
+        self.assertEqual(source, "git")
+        self.assertEqual(merge, "c" * 40)
+        self.assertIsNone(why)
+        self.assertEqual(git_merge.call_args[0][1], entry)
+
+    def test_groom_entry_platform_open_blocks_git_fallback(self):
+        entry = {"platform": "github", "repo": "owner/repo", "number": 7,
+                 "url": "https://github.com/owner/repo/pull/7", "state": "open",
+                 "groom": {"head": "b" * 40}}
+        with mock.patch.object(groom_sweep, "_adapter_fetch",
+                               return_value=({"ok": True, "state": "open"}, None)), \
+                mock.patch.object(groom_sweep, "_git_merge") as git_merge:
+            _, merge, why, source = groom_sweep._evidence(self.repo, entry)
+        self.assertEqual(merge, "")
+        self.assertIn("平台未确认合入", why)
+        self.assertEqual(source, "")
+        git_merge.assert_not_called()
 
     def test_evidence_platform_open_stops(self):
         entry = {"state": "open", "repo": "owner/repo", "number": 7,

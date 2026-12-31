@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:d7a6bfb207de)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:0b2a241090fd)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:d7a6bfb207de) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:0b2a241090fd) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -1097,7 +1097,7 @@ return {
 
     async function loadAutoClose(cwd) {
       const LIMIT = 100
-      const out = { ok: true, merged: [], pending: [], noDraft: [], closed: [],
+      const out = { ok: true, merged: [], pending: [], noDraft: [], closed: [], closedPrs: [],
                     last: null, failures: 0, log: [], counts: {}, manualErrors: [],
                     lastCleanup: null, cleanupEntries: [] }
       let doneKeys = new Set()
@@ -1116,13 +1116,25 @@ return {
           .map(name => name.slice(0, -'.case.yaml'.length)))
       } catch (e) { /* inbox 读不到：按没有本地草稿处理 */ }
       const mergedItems = []
+      const closedPrItems = []
       try {
         const ledgerTarget = await fs.resolve('postmortems/inbox/.groom/pr-state.json', { cwd })
         const ledger = JSON.parse(await fs.readText(ledgerTarget))
         const prs = ledger && ledger.prs && typeof ledger.prs === 'object' ? ledger.prs : {}
         for (const key of Object.keys(prs).sort()) {
           const entry = prs[key]
-          if (!entry || String(entry.state || '').toLowerCase() !== 'merged') continue
+          if (!entry) continue
+          const state = String(entry.state || '').toLowerCase()
+          if (state === 'closed') {
+            closedPrItems.push({
+              draft: key,
+              url: String(entry.url || ''),
+              hasDraft: draftKeys.has(key),
+              checkedAt: String(entry.checked_at || ''),
+            })
+            continue
+          }
+          if (state !== 'merged') continue
           mergedItems.push({
             draft: key,
             url: String(entry.url || ''),
@@ -1136,6 +1148,11 @@ return {
           })
         }
       } catch (e) { /* 记录不存在：按空处理 */ }
+      closedPrItems.sort((a, b) => {
+        const at = Date.parse(b.checkedAt) || 0
+        const bt = Date.parse(a.checkedAt) || 0
+        return at - bt || a.draft.localeCompare(b.draft)
+      })
       // 最近的排前面：待本地处理展示的应该是最近合入的，不是字母序。
       mergedItems.sort((a, b) => {
         const at = Date.parse(b.mergedAt || b.checkedAt) || 0
@@ -1226,6 +1243,9 @@ return {
               ? entry.deleted.snapshots : []
             const kept = entry && entry.deleted && Array.isArray(entry.deleted.kept)
               ? entry.deleted.kept : []
+            const orphanSnapshots = entry && entry.deleted
+              && Array.isArray(entry.deleted.orphan_snapshots)
+              ? entry.deleted.orphan_snapshots : []
             const decided = entry && Array.isArray(entry.decisions)
               ? entry.decisions.map(item => String(item && item.draft || '')) : []
             const drafts = new Set([...deleted, ...decided].filter(Boolean))
@@ -1240,7 +1260,7 @@ return {
               pr: entry && entry.pr !== undefined ? entry.pr : null,
               complete,
               ok: entry && entry.ok === true,
-              deleted: { assessments: deleted, snapshots, kept },
+              deleted: { assessments: deleted, snapshots, kept, orphan_snapshots: orphanSnapshots },
               kept_reasons: entry && entry.kept_reasons && typeof entry.kept_reasons === 'object'
                 ? entry.kept_reasons : {},
             })
@@ -1296,6 +1316,7 @@ return {
       out.pending = pending
       out.noDraft = noDraft
       out.closed = closed
+      out.closedPrs = closedPrItems.slice(0, LIMIT)
       out.manualErrors = manualErrors.slice(-5)
       out.lastCleanup = cleanupEntries.length ? cleanupEntries[cleanupEntries.length - 1] : null
       out.cleanupEntries = cleanupEntries.slice(-5)
@@ -1304,6 +1325,7 @@ return {
         pending: pendingItems.length,
         noDraft: noDraftItems.length,
         closed: doneKeys.size,
+        prClosed: closedPrItems.length,
         doneOnly: Math.max(0, doneKeys.size - closedMerged.length),
         cleanupPending,
       }

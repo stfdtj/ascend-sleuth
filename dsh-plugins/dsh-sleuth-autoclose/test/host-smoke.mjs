@@ -244,6 +244,27 @@ async function startBlocked(ctx, isBlocked, repo) {
   calls.length = 0
 }
 
+// 缺合入信息只统计有本地草稿的记录；无本地草稿的合入记录单独计数。
+{
+  const dir = await mkdtemp(join(tmpdir(), 'autoclose-'))
+  const plugin = await start(fakeCtx({
+    ok: true, merged: 2,
+    results: [
+      { draft: 'd1', drafts: ['d1'], status: 'missing-evidence', hasDraft: true },
+      { draft: 'd2', drafts: ['d2'], status: 'missing-evidence', hasDraft: false },
+      { draft: 'd3', drafts: ['d3'], status: 'missing-evidence', hasDraft: false },
+    ],
+  }), { enabled: true, repo: dir, checkOnStart: false })
+  plugin.state.firstRunConfirmed = true
+  plugin.state.firstRunPending = false
+  const result = await plugin.sweep()
+  assert.equal(result.ok, true)
+  assert.equal(plugin.state.lastSummary,
+    '收尾 0 · 缺合入信息 1 · 无本地草稿 2 · 失败 0')
+  cleanupTimers()
+  calls.length = 0
+}
+
 // 连续失败 3 次后暂停，暂停状态写进状态文件。
 {
   const dir = await mkdtemp(join(tmpdir(), 'autoclose-'))

@@ -17,7 +17,7 @@ import groom_cleanup  # noqa: E402
 import groom_common  # noqa: E402
 from groom_cleanup import cleanup  # noqa: E402
 from groom_common import assessment_path, atomic_write_text, dump_yaml, sanitize_key, short_sha  # noqa: E402
-from tests.groom_fixtures import git, init_repo  # noqa: E402
+from tests.groom_fixtures import git, init_repo, run_py  # noqa: E402
 
 
 def _sidecar(inbox: Path, key: str, commit: str, decision="new_pattern",
@@ -575,6 +575,58 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(report["deleted"]["orphan_snapshots"], [])
         codes = [f["code"] for f in report["findings"]]
         self.assertIn("orphan-snapshot-scan-skipped", codes)
+
+    def test_standalone_orphan_cleanup_defaults_to_dry_run_and_apply_deletes(self):
+        (self.repo / "knowledge" / "x.yaml").write_text("x", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "second")
+        other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        wt = self.snap_dir / f"main-{short_sha(other)}"
+        wt.mkdir(parents=True, exist_ok=True)
+        meta = self.snap_dir / f"main-{short_sha(other)}.json"
+        meta.write_text(json.dumps({"commit": other}), encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(wt, (stamp, stamp))
+
+        preview = run_py(self.repo, "scripts/groom_cleanup.py", "--repo", str(self.repo),
+                         "--orphan-snapshots", "--json")
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        payload = json.loads(preview.stdout)
+        self.assertFalse(payload["applied"])
+        self.assertIn(short_sha(other), payload["deleted"]["orphan_snapshots"])
+        self.assertTrue(wt.exists())
+        self.assertFalse((self.inbox / ".groom" / "cleanup-log.jsonl").exists())
+
+        applied = run_py(self.repo, "scripts/groom_cleanup.py", "--repo", str(self.repo),
+                         "--orphan-snapshots", "--apply", "--json")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        payload = json.loads(applied.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertIn(short_sha(other), payload["deleted"]["orphan_snapshots"])
+        self.assertFalse(wt.exists())
+        self.assertFalse(meta.exists())
+        log = (self.inbox / ".groom" / "cleanup-log.jsonl").read_text(encoding="utf-8")
+        entry = json.loads(log.strip().splitlines()[-1])
+        self.assertEqual(entry["mode"], "orphan-snapshots")
+        self.assertIn(short_sha(other), entry["deleted"]["orphan_snapshots"])
+
+    def test_standalone_orphan_cleanup_keeps_referenced_snapshot(self):
+        (self.repo / "knowledge" / "x.yaml").write_text("x", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "second")
+        other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        wt = self.snap_dir / f"main-{short_sha(other)}"
+        wt.mkdir(parents=True, exist_ok=True)
+        meta = self.snap_dir / f"main-{short_sha(other)}.json"
+        meta.write_text(json.dumps({"commit": other}), encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(wt, (stamp, stamp))
+        _sidecar(self.inbox, "draft-a", other)
+
+        report = groom_cleanup.cleanup_orphan_snapshots(self.repo, apply=True)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["deleted"]["orphan_snapshots"], [])
+        self.assertTrue(wt.exists())
 
     # —— 日志 ——
     def test_cleanup_log_is_jsonl_with_decision_details(self):
