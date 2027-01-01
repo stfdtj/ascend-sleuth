@@ -15,7 +15,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 import types
 import unittest
 from pathlib import Path
@@ -25,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from groom_common import sanitize_key  # noqa: E402
-from tests.groom_fixtures import git, init_repo, run_py  # noqa: E402
+from tests.groom_fixtures import aged_snapshot, git, init_repo, run_py  # noqa: E402
 import pr_status  # noqa: E402
 import sediment_undo as su  # noqa: E402
 
@@ -187,20 +186,10 @@ class SedimentUndoTest(unittest.TestCase):
         commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         write_sidecar(self.repo, key, commit=commit)
         short = commit[:12]
-        snap_dir = self.inbox / ".groom" / "snapshots"
-        wt = snap_dir / f"main-{short}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = snap_dir / f"main-{short}.json"
-        meta.write_text(json.dumps({"commit": commit}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, commit)
         git(self.repo, "commit", "--allow-empty", "-m", "unrelated commit")
         other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        other_wt = snap_dir / f"main-{other[:12]}"
-        other_wt.mkdir(parents=True, exist_ok=True)
-        (snap_dir / f"main-{other[:12]}.json").write_text(
-            json.dumps({"commit": other}), encoding="utf-8")
-        os.utime(other_wt, (stamp, stamp))
+        other_wt, _ = aged_snapshot(self.inbox, other)
 
         proc, payload = self.run_undo("--draft-key", key, "--apply", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -225,13 +214,7 @@ class SedimentUndoTest(unittest.TestCase):
         write_flat_draft(self.repo, key, source_session="2026-11-01-demo")
         write_trace(self.repo, "2026-11-01-demo")
         commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        snap_dir = self.inbox / ".groom" / "snapshots"
-        wt = snap_dir / f"main-{commit[:12]}"
-        wt.mkdir(parents=True, exist_ok=True)
-        (snap_dir / f"main-{commit[:12]}.json").write_text(
-            json.dumps({"commit": commit}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, _ = aged_snapshot(self.inbox, commit)
 
         proc, payload = self.run_undo("--draft-key", key, "--apply", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -243,6 +226,53 @@ class SedimentUndoTest(unittest.TestCase):
         entry = json.loads(log[-1])
         self.assertEqual(entry["snapshot"]["commit"], "")
         self.assertEqual(entry["snapshot"]["deleted"], [])
+
+    def test_undo_keeps_snapshot_referenced_by_work_order_or_unreadable_work_order(self):
+        commit_a = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        write_flat_draft(self.repo, "draft-a", source_session="2026-11-01-demo")
+        write_trace(self.repo, "2026-11-01-demo")
+        write_sidecar(self.repo, "draft-a", commit=commit_a)
+        wt_a, _ = aged_snapshot(self.inbox, commit_a)
+        work_order = self.inbox / ".groom" / "runs" / "active" / "work-orders.json"
+        work_order.parent.mkdir(parents=True, exist_ok=True)
+        work_order.write_text(json.dumps({"snapshot": {"commit": commit_a}}), encoding="utf-8")
+        proc, payload = self.run_undo("--draft-key", "draft-a", "--apply", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(wt_a.exists(), "工作单仍引用快照时撤销不能删除")
+        self.assertEqual(payload["snapshotCleanup"]["deleted"]["snapshots"], [])
+
+        git(self.repo, "commit", "--allow-empty", "-m", "second snapshot target")
+        commit_b = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        write_flat_draft(self.repo, "draft-b", cid="DRAFT-B", source_session="2026-11-02-demo")
+        write_trace(self.repo, "2026-11-02-demo", case_id="DRAFT-B")
+        write_sidecar(self.repo, "draft-b", commit=commit_b)
+        wt_b, _ = aged_snapshot(self.inbox, commit_b)
+        work_order.write_text("not json", encoding="utf-8")
+        proc, payload = self.run_undo("--draft-key", "draft-b", "--apply", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(wt_b.exists(), "工作单读不出时快照同样保留")
+        self.assertFalse(payload["snapshotCleanup"]["ok"])
+        self.assertEqual(payload["snapshotCleanup"]["deleted"]["snapshots"], [])
+
+    def test_undo_keeps_snapshot_referenced_by_closed_pr_assessment(self):
+        commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        write_flat_draft(self.repo, "draft-a", source_session="2026-11-01-demo")
+        write_trace(self.repo, "2026-11-01-demo")
+        write_sidecar(self.repo, "draft-a", commit=commit)
+        closed = write_sidecar(self.repo, "draft-closed", assessment_id="assess-2",
+                               commit=commit)
+        ledger = pr_status.empty_ledger()
+        ledger["prs"]["draft-closed"] = {
+            "platform": "github", "repo": "owner/repo", "number": 9,
+            "url": "https://github.com/owner/repo/pull/9", "state": "closed",
+            "source": "platform", "checked_at": "2026-11-07T10:00:00+08:00"}
+        pr_status.save_ledger(self.repo, ledger)
+        wt, _ = aged_snapshot(self.inbox, commit)
+        proc, payload = self.run_undo("--draft-key", "draft-a", "--apply", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(wt.exists(), "保留的关闭 PR 评估仍引用快照")
+        self.assertTrue(closed.exists())
+        self.assertEqual(payload["snapshotCleanup"]["deleted"]["snapshots"], [])
 
     def test_refuses_when_pr_exists(self):
         key = "draft-a"

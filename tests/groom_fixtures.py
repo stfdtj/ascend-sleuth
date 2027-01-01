@@ -5,9 +5,24 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def aged_snapshot(inbox: Path, commit: str):
+    """未被 Git 占用的旧快照目录与元数据，供清理和撤销用例共用。"""
+    base = inbox / ".groom" / "snapshots"
+    stem = f"main-{commit[:12]}"
+    worktree, meta = base / stem, base / f"{stem}.json"
+    worktree.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({"commit": commit}), encoding="utf-8")
+    stamp = time.time() - 2 * 86400
+    os.utime(worktree, (stamp, stamp))
+    return worktree, meta
+
+
 CASE_TMPL = """cases:
   - id: {cid}
     title: "{title}"

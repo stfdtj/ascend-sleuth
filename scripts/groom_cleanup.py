@@ -138,8 +138,13 @@ def _append_cleanup_log(inbox: Path, entry: dict) -> Path:
 
 def _snapshot_paths(inbox: Path, snapshot_dir, commit: str, branch: str):
     base = Path(snapshot_dir) if snapshot_dir else (inbox / ".groom" / "snapshots")
-    rel = f"{branch.replace('/', '_')}-{short_sha(commit)}"
+    rel = f"{_encode_branch(branch)}-{short_sha(commit)}"
     return base, base / rel, base / f"{rel}.json"
+
+
+def _encode_branch(branch: str) -> str:
+    """分支名到快照目录/元数据文件名的编码（与 groom_snapshot._worktree_path 一致）。"""
+    return str(branch).replace("/", "_").replace("\\", "_")
 
 
 def _find_snapshots(inbox: Path, snapshot_dir, commit: str) -> list:
@@ -186,7 +191,7 @@ def _snapshot_identity_mismatch(inbox: Path, snapshot_dir, repo: Path, commit: s
     if not isinstance(doc, dict):
         return f"{Path(meta).name}: 元数据不是对象"
     raw_branch = str(doc.get("branch") or "").strip()
-    if raw_branch and raw_branch != branch:
+    if raw_branch and _encode_branch(raw_branch) != _encode_branch(branch):
         return f"{Path(meta).name} 记录的分支 {raw_branch} 与目录 {Path(worktree).name} 不一致"
     raw_commit = str(doc.get("commit") or "").strip()
     if raw_commit:
@@ -357,12 +362,15 @@ def _delete_snapshots(inbox: Path, repo: Path, eligible, report: dict, apply: bo
     # 执行阶段已经删完 sidecar，扫描**全部现存**记录（不再排除被删路径：
     # 另一个进程可能刚在同一路径写回一份新评估，排除它就等于忽略新引用）。
     # 预览阶段那些文件还在，按「计划要删的」排除，才与执行结果一致。
-    still_used, unreadable = _scan_references(inbox, repo, () if apply else planned_paths)
+    base = Path(snapshot_dir) if snapshot_dir else (inbox / ".groom" / "snapshots")
+    still_used, unreadable = _referenced_snapshot_commits(
+        inbox, repo, base, exclude_paths=() if apply else planned_paths)
     if unreadable:
         report["ok"] = False
         report["findings"].append({
             "severity": "error", "code": "unreadable-assessment",
-            "message": f"有 {len(unreadable)} 份评估读不出来（{', '.join(unreadable)}），"
+            "message": f"有 {len(unreadable)} 份评估、工作单或 latest.json 读不出来"
+                       f"（{', '.join(unreadable)}），"
                        "无法判断快照是否仍被引用——本轮不删快照"})
         return
 
@@ -481,9 +489,10 @@ def _clean_temp_files(inbox: Path, apply: bool, report: dict, keep_hours: float)
             str(path.relative_to(inbox)).replace("\\", "/"))
 
 
-def _referenced_snapshot_commits(inbox: Path, repo: Path, base: Path) -> tuple:
+def _referenced_snapshot_commits(inbox: Path, repo: Path, base: Path,
+                                 exclude_paths=()) -> tuple:
     """所有还在被引用的快照 commit：评估记录、工作单、latest.json。"""
-    commits, unreadable = _scan_references(inbox, repo)
+    commits, unreadable = _scan_references(inbox, repo, exclude_paths)
     runs = inbox / ".groom" / "runs"
     if runs.is_dir():
         for path in sorted(runs.glob("*/work-orders.json")):
@@ -632,13 +641,55 @@ def _clean_stale_locks(inbox: Path, apply: bool, report: dict, keep_days: float)
         report["deleted"]["locks"].append(lock.name)
 
 
+def _cleanup_log_entry(report, **context):
+    return {
+        "at": report["checked_at"],
+        "applied": True,
+        **{key: report[key] for key in (
+            "deleted", "already_deleted", "skipped_snapshots", "kept_reasons",
+            "ok", "complete")},
+        **context,
+    }
+
+
+def _run_cleanup_phase(inbox, apply, report, phase):
+    """预览不加锁；执行持目录锁，异常写入报告，锁失败时由调用方提前返回。"""
+    if apply:
+        try:
+            guard = log_lock(assessment_guard(inbox))
+            locked = guard.__enter__()
+        except Exception as exc:
+            report["ok"] = False
+            report["findings"].append({"severity": "error", "code": "lock-error",
+                                       "message": f"清理锁打不开（{exc}），未删任何文件"})
+            return False
+        if not locked:
+            guard.__exit__(None, None, None)
+            report["ok"] = False
+            report["findings"].append({"severity": "error", "code": "lock-unavailable",
+                                       "message": "没拿到清理锁（平台无原语或争用超时），未删任何文件"})
+            return False
+    try:
+        phase()
+    except Exception as exc:
+        report["ok"] = False
+        report["findings"].append({
+            "severity": "error", "code": "internal-error",
+            "message": f"{exc.__class__.__name__}: {exc}"})
+    finally:
+        if apply:
+            guard.__exit__(None, None, None)
+    return True
+
+
 def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
             snapshot_dir=None, check_fn=recheck_check,
             cleanup_snapshot_fn=cleanup_snapshot, branch: str = "main",
             pr_label: str = None, runs_keep_days: float = RUNS_KEEP_DAYS,
             lock_keep_days: float = LOCK_KEEP_DAYS,
             snapshot_orphan_hours: float = SNAPSHOT_ORPHAN_HOURS,
-            temp_keep_hours: float = TEMP_KEEP_HOURS, post_merge: bool = False, draft_keys=None):
+            temp_keep_hours: float = TEMP_KEEP_HOURS, post_merge: bool = False, draft_keys=None,
+            global_cleanup: bool = True):
     repo = Path(repo).resolve()
     inbox = shared_inbox(repo)
     findings, ctx = check_fn(body, repo, base, head, False, post_merge=post_merge)
@@ -682,45 +733,15 @@ def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
             report.setdefault("decision_details", []).extend(details)
         _delete_snapshots(inbox, repo, eligible, report, apply, snapshot_dir, branch,
                           cleanup_snapshot_fn, planned_paths=removed)
-        _clean_runs(inbox, apply, report, runs_keep_days)
-        _clean_stale_locks(inbox, apply, report, lock_keep_days)
-        _clean_orphan_snapshots(inbox, repo, apply, report, snapshot_dir, branch,
-                                cleanup_snapshot_fn, snapshot_orphan_hours)
-        _clean_temp_files(inbox, apply, report, temp_keep_hours)
+        if global_cleanup:
+            _clean_runs(inbox, apply, report, runs_keep_days)
+            _clean_stale_locks(inbox, apply, report, lock_keep_days)
+            _clean_orphan_snapshots(inbox, repo, apply, report, snapshot_dir, branch,
+                                    cleanup_snapshot_fn, snapshot_orphan_hours)
+            _clean_temp_files(inbox, apply, report, temp_keep_hours)
 
-    if apply:
-        try:
-            guard = log_lock(assessment_guard(inbox))
-            locked = guard.__enter__()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({"severity": "error", "code": "lock-error",
-                                       "message": f"清理锁打不开（{exc}），未删任何文件"})
-            return report
-        if not locked:
-            guard.__exit__(None, None, None)
-            report["ok"] = False
-            report["findings"].append({"severity": "error", "code": "lock-unavailable",
-                                       "message": "没拿到清理锁（平台无原语或争用超时），未删任何文件"})
-            return report
-        try:
-            _phase()
-        except Exception as exc:
-            # 非预期异常（git 超时、权限、stat 失败）：折成 finding，不能让报告和日志一起消失
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "internal-error",
-                "message": f"{exc.__class__.__name__}: {exc}"})
-        finally:
-            guard.__exit__(None, None, None)
-    else:
-        try:
-            _phase()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "internal-error",
-                "message": f"{exc.__class__.__name__}: {exc}"})
+    if not _run_cleanup_phase(inbox, apply, report, _phase):
+        return report
 
     # 定时收尾按合入提交跳过已完成项，部分成功不能让其余草稿被跳过。
     report["complete"] = bool(not partial and report["ok"] and not report["findings"]
@@ -729,17 +750,9 @@ def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
 
     if apply:
         entry = {
-            "at": report["checked_at"],
             "pr": pr_label,
             "base": report["base"], "head": report["head"],
-            "applied": True,
-            "deleted": report["deleted"],
-            "already_deleted": report["already_deleted"],
-            "skipped_snapshots": report["skipped_snapshots"],
-            "kept_reasons": report["kept_reasons"],
             "decision_details": report.get("decision_details") or [],
-            "ok": report["ok"],
-            "complete": report["complete"],
             "decisions": [{
                 "draft": m.get("draft"),
                 "assessment_id": m.get("assessment_id"),
@@ -753,7 +766,7 @@ def cleanup(body: str, repo: Path, base: str, head: str, apply: bool = False,
             } for m in markers],
         }
         try:
-            _append_cleanup_log(inbox, entry)
+            _append_cleanup_log(inbox, _cleanup_log_entry(report, **entry))
         except Exception as exc:
             report["ok"] = False
             report["findings"].append({"severity": "error", "code": "log-write-failed",
@@ -781,57 +794,17 @@ def cleanup_orphan_snapshots(repo: Path, apply: bool = False, snapshot_dir=None,
                                 cleanup_snapshot_fn, keep_hours)
         report["complete"] = bool(report["ok"] and not report["findings"])
 
-    if apply:
-        try:
-            guard = log_lock(assessment_guard(inbox))
-            locked = guard.__enter__()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "lock-error",
-                "message": f"清理锁打不开（{exc}），未删任何文件"})
-            return report
-        if not locked:
-            guard.__exit__(None, None, None)
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "lock-unavailable",
-                "message": "没拿到清理锁（平台无原语或争用超时），未删任何文件"})
-            return report
-        try:
-            _phase()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "internal-error",
-                "message": f"{exc.__class__.__name__}: {exc}"})
-        finally:
-            guard.__exit__(None, None, None)
-    else:
-        try:
-            _phase()
-        except Exception as exc:
-            report["ok"] = False
-            report["findings"].append({
-                "severity": "error", "code": "internal-error",
-                "message": f"{exc.__class__.__name__}: {exc}"})
+    if not _run_cleanup_phase(inbox, apply, report, _phase):
+        return report
 
     if apply and (report["deleted"]["orphan_snapshots"] or report["findings"]):
         entry = {
-            "at": report["checked_at"],
             "mode": "orphan-snapshots",
             "pr": None,
-            "applied": True,
-            "deleted": report["deleted"],
-            "already_deleted": report["already_deleted"],
-            "skipped_snapshots": report["skipped_snapshots"],
-            "kept_reasons": report["kept_reasons"],
             "findings": report["findings"],
-            "ok": report["ok"],
-            "complete": report["complete"],
         }
         try:
-            _append_cleanup_log(inbox, entry)
+            _append_cleanup_log(inbox, _cleanup_log_entry(report, **entry))
         except Exception as exc:
             report["ok"] = False
             report["findings"].append({

@@ -639,7 +639,8 @@ def run(args) -> int:
                 from groom_cleanup import cleanup as cleanup_fn
                 cleanup_report = cleanup_fn(body or markers, content,
                                             args.base or f"{merge}^1", merge,
-                                            apply=True, post_merge=True, draft_keys=args.draft_key)
+                                            apply=True, post_merge=True, draft_keys=args.draft_key,
+                                            global_cleanup=not getattr(args, "no_global_cleanup", False))
             except Exception as exc:
                 cleanup_report = {"ok": False, "error": str(exc)}
             if isinstance(cleanup_report, dict) and cleanup_report.get("ok") is False:
@@ -687,6 +688,8 @@ def main(argv=None) -> int:
     ap.add_argument("--apply", action="store_true", help="真正执行；不给只打印计划")
     ap.add_argument("--no-cleanup", action="store_true",
                     help="收尾成功后不调用清理（留给下一轮 groom 补清）")
+    ap.add_argument("--no-global-cleanup", action="store_true",
+                    help="清理时只处理本 PR 的评估与快照，不清理无关的旧工作单、残锁、无主快照与临时文件")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     try:

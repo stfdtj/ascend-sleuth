@@ -984,7 +984,17 @@ return {
         const ledgerTarget = await fs.resolve('postmortems/inbox/.groom/pr-state.json', { cwd })
         const ledger = JSON.parse(await fs.readText(ledgerTarget))
         const prs = ledger && ledger.prs && typeof ledger.prs === 'object' ? ledger.prs : {}
-        for (const key of Object.keys(prs).sort()) {
+        const sortedKeys = Object.keys(prs).sort()
+        const keysByUrl = {}
+        for (const key of sortedKeys) {
+          const entry = prs[key]
+          if (!entry || typeof entry !== 'object') continue
+          const url = String(entry.url || '')
+          if (!url) continue
+          if (!keysByUrl[url]) keysByUrl[url] = []
+          keysByUrl[url].push(key)
+        }
+        for (const key of sortedKeys) {
           const entry = prs[key]
           if (!entry) continue
           const state = String(entry.state || '').toLowerCase()
@@ -1018,12 +1028,31 @@ return {
             continue
           }
           if (state !== 'merged') continue
+          const url = String(entry.url || '')
+          const groom = entry.groom && typeof entry.groom === 'object' ? entry.groom : null
+          const registered = Object.prototype.hasOwnProperty.call(entry, 'groom')
+          const drafts = keysByUrl[url] || [key]
+          const closeReady = !!entry.merge_commit && drafts.every(draft => {
+            const other = prs[draft]
+            if (String(other.state || '').toLowerCase() !== 'merged'
+                || other.merge_commit !== entry.merge_commit
+                || Object.prototype.hasOwnProperty.call(other, 'groom') !== registered) return false
+            if (!registered) return true
+            const saved = other.groom
+            return !!(url && groom && groom.head && groom.delta && saved && saved.case_id
+              && saved.head === groom.head && saved.delta === groom.delta && other.submission_id)
+          })
           mergedItems.push({
             draft: key,
-            url: String(entry.url || ''),
+            drafts: drafts.slice(),
+            url,
             hasBody: !!(entry.body || entry.body_path),
             hasMerge: !!entry.merge_commit,
             mergeCommit: String(entry.merge_commit || ''),
+            closeReady,
+            groom: registered,
+            prHead: groom ? String(groom.head || '') : '',
+            submissionIds: registered ? drafts.map(draft => String(prs[draft].submission_id || '')) : [],
             hasDraft: draftKeys.has(key),
             inDone: doneKeys.has(key),
             checkedAt: String(entry.checked_at || ''),

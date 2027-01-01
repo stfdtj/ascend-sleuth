@@ -5369,10 +5369,26 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         return ' · ' + (label || status) + (reason ? '：' + reason.slice(0, 200) : '')
       }
       const closeCommand = item => {
-        const repo = (plugin && plugin.repo) || '<主检出>'
-        const merge = item.mergeCommit || '<合入提交>'
-        return 'python scripts/groom_close_after_merge.py --repo "' + repo + '" --merge '
-          + merge + ' --draft-key ' + item.draft + ' --apply'
+        if (!item.closeReady) return ''
+        const quote = value => "'" + String(value).replace(/'/g, "''") + "'"
+        const repo = String((plugin && plugin.repo) || '').trim()
+        const merge = String(item.mergeCommit || '').trim()
+        const drafts = (Array.isArray(item.drafts) && item.drafts.length
+          ? item.drafts : [item.draft]).map(String).filter(Boolean)
+        if (!repo || !merge || !drafts.length) return ''
+        let cmd = 'python scripts/groom_close_after_merge.py --repo ' + quote(repo)
+          + ' --merge ' + quote(merge)
+        for (const key of drafts) cmd += ' --draft-key ' + quote(key)
+        if (item.groom) {
+          const url = String(item.url || '').trim()
+          const head = String(item.prHead || '').trim()
+          const ids = item.submissionIds
+          if (!url || !head || !Array.isArray(ids) || ids.length !== drafts.length
+              || ids.some(id => !id)) return ''
+          cmd += ' --pr-url ' + quote(url) + ' --pr-head ' + quote(head)
+          for (const id of ids) cmd += ' --submission-id ' + quote(id)
+        }
+        return cmd + ' --no-global-cleanup --apply'
       }
       const copyText = (text, key) => {
         try {
@@ -5650,19 +5666,25 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
             ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
                 '没有待本地处理的已合入 PR。自动任务会重试；手动收尾在 Copilot 沉淀队列的「待合入」筛选里找「已合入 · 待收尾」的行，点「合入后收尾」。')
             : React.createElement('div', null,
-                pending.map(item => React.createElement('div', { key: item.draft, style: rowStyle },
-                  React.createElement('div', { style: { fontWeight: 600 } }, item.draft),
-                  React.createElement('div', { style: { marginTop: 2, fontSize: 'var(--t-sm)', color: T.text2 } },
-                    (/^https?:\/\//i.test(String(item.url || ''))
-                      ? React.createElement('a', { href: item.url, target: '_blank', rel: 'noreferrer', style: linkStyle }, item.url)
-                      : (item.url || '（缺 PR 链接）')),
-                    statusText(item)),
-                  React.createElement('div', { style: { marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-                    React.createElement('button', { type: 'button', style: { ...btnGhost, fontSize: 'var(--t-tiny)' },
-                      onClick: () => copyText(closeCommand(item), item.draft) }, '复制收尾指令'),
-                    React.createElement('button', { type: 'button', disabled: saving,
-                      style: { ...btnGhost, fontSize: 'var(--t-tiny)' }, onClick: runNowPlugin }, '重试'),
-                    copied === item.draft ? React.createElement('span', { style: { fontSize: 'var(--t-tiny)', color: T.text2 } }, '已复制') : null))),
+                pending.map(item => {
+                  const closeCmd = closeCommand(item)
+                  return React.createElement('div', { key: item.draft, style: rowStyle },
+                    React.createElement('div', { style: { fontWeight: 600 } }, item.draft),
+                    React.createElement('div', { style: { marginTop: 2, fontSize: 'var(--t-sm)', color: T.text2 } },
+                      (/^https?:\/\//i.test(String(item.url || ''))
+                        ? React.createElement('a', { href: item.url, target: '_blank', rel: 'noreferrer', style: linkStyle }, item.url)
+                        : (item.url || '（缺 PR 链接）')),
+                      statusText(item)),
+                    React.createElement('div', { style: { marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                      closeCmd
+                        ? React.createElement('button', { type: 'button', style: { ...btnGhost, fontSize: 'var(--t-tiny)' },
+                            onClick: () => copyText(closeCmd, item.draft) }, '复制收尾指令')
+                        : React.createElement('span', { style: { fontSize: 'var(--t-tiny)', color: T.text2 } },
+                            '缺收尾信息或同一 PR 的状态、版本不一致，先核对登记再收尾'),
+                      React.createElement('button', { type: 'button', disabled: saving,
+                        style: { ...btnGhost, fontSize: 'var(--t-tiny)' }, onClick: runNowPlugin }, '重试'),
+                      copied === item.draft ? React.createElement('span', { style: { fontSize: 'var(--t-tiny)', color: T.text2 } }, '已复制') : null))
+                }),
                 pendingCount > pending.length
                   ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
                       '显示前 ' + pending.length + ' 条，共 ' + formatCount(pendingCount) + ' 条。')

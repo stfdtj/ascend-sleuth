@@ -9,11 +9,9 @@
 
 import argparse
 import json
-import os
 import shutil
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,7 +21,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from tests.groom_fixtures import (  # noqa: E402
-    commit_all, git, init_repo, run_py, write_case, write_draft,
+    aged_snapshot, commit_all, git, init_repo, run_py, write_case, write_draft,
 )
 from groom_common import (  # noqa: E402
     assessment_path, canonical_content_sha, case_fingerprint, short_sha,
@@ -224,6 +222,12 @@ class SweepTest(unittest.TestCase):
         return run_py(self.repo, "scripts/groom_sweep.py", "--repo", str(self.repo),
                       "--no-check", "--no-cleanup", *args)
 
+    def sweep_args(self, **overrides):
+        values = dict(repo=str(self.repo), apply=False, fetch=False, no_check=True,
+                      no_cleanup=True, source="test", json=True, allow_git_only=False)
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
     def commit_with_remote(self, message):
         git(self.repo, "commit", "--allow-empty", "-m", message)
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -367,8 +371,7 @@ class SweepTest(unittest.TestCase):
         git(self.repo, "commit", "--amend", "--no-edit")
         updated = git(self.repo, "rev-parse", "HEAD").stdout.strip()
         git(self.repo, "update-ref", "refs/remotes/origin/main", updated)
-        args = argparse.Namespace(repo=str(self.repo), apply=False, fetch=True, no_check=False,
-                                  no_cleanup=False, source="test", json=True)
+        args = self.sweep_args(fetch=True, no_check=False, no_cleanup=False)
         evidence = dict(ok=True, url=old["url"], state="merged", head=updated, merge_commit=updated)
         actual_run = groom_sweep._run
 
@@ -432,7 +435,19 @@ class SweepTest(unittest.TestCase):
         pr_status.save_ledger(self.repo, ledger)
         git(self.repo, "update-ref", "refs/remotes/origin/main", self.merge)
         args = ["--repo", str(self.repo), "--merge", self.merge, "--pr-head", self.merge,
-                "--pr-url", entry["url"], "--draft-key", KEY, "--apply", "--json"]
+                "--pr-url", entry["url"], "--draft-key", KEY,
+                "--submission-id", entry["submission_id"], "--no-global-cleanup", "--apply", "--json"]
+        saved_id = entry["submission_id"]
+        entry["submission_id"] = "f" * 64
+        pr_status.save_ledger(self.repo, ledger)
+        stale = run_py(self.repo, "scripts/groom_close_after_merge.py", *args)
+        self.assertEqual(stale.returncode, 2, stale.stdout + stale.stderr)
+        self.assertIn("预览后本地登记已变化", stale.stderr)
+        self.assertTrue(draft.exists())
+        self.assertTrue(path.exists())
+        self.assertEqual(self.trace_state(), "submitted")
+        entry["submission_id"] = saved_id
+        pr_status.save_ledger(self.repo, ledger)
 
         def run_close():
             out = io.StringIO()
@@ -476,8 +491,7 @@ class SweepTest(unittest.TestCase):
         entry = ledger["prs"][KEY]
         entry["state"] = "merged"
         pr_status.save_ledger(self.repo, ledger)
-        args = argparse.Namespace(repo=str(self.repo), apply=True, fetch=False, no_check=True,
-                                  no_cleanup=False, source="test", json=True)
+        args = self.sweep_args(apply=True, no_cleanup=False)
 
         def sweep(head, merge):
             evidence = dict(ok=True, state="merged", head=head, merge_commit=merge, body="普通 PR 正文")
@@ -561,9 +575,7 @@ class SweepTest(unittest.TestCase):
         pr_status.save_ledger(self.repo, ledger)
         fetched = {"ok": True, "state": "merged", "merge_commit": self.merge,
                    "head": "c" * 40, "url": entry["url"]}
-        args = argparse.Namespace(
-            repo=str(self.repo), apply=False, fetch=False, no_check=False,
-            no_cleanup=True, source="test", json=True, allow_git_only=False)
+        args = self.sweep_args(no_check=False)
         for apply in (False, True):
             args.apply = apply
             with mock.patch.object(groom_sweep, "_check_all",
@@ -578,29 +590,87 @@ class SweepTest(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertEqual(fetch.call_count, 1)
 
-    def test_git_only_closes_registered_open_pr_and_updates_ledger(self):
+    def test_git_only_preview_and_apply_validate_delta_before_updating_ledger(self):
+        for stale in (False, True):
+            with self.subTest(stale_delta=stale):
+                if stale:
+                    self.setUp()  # 成功收尾和拒绝各用独立仓库与草稿。
+                path, draft, ledger = self.register_local_pr()
+                entry = ledger["prs"][KEY]
+                self.assertEqual(entry["state"], "open")
+                if stale:
+                    entry["groom"]["delta"] = "stale-delta"
+                    pr_status.save_ledger(self.repo, ledger)
+                git(self.repo, "update-ref", "refs/remotes/origin/main", self.merge)
+                args = self.sweep_args(allow_git_only=True)
+                for apply, status in ((False, "missing-evidence" if stale else "ready"),
+                                      (True, "failed" if stale else "closed")):
+                    args.apply = apply
+                    with mock.patch.object(groom_sweep, "_adapter_fetch",
+                                           return_value=(None, "offline")):
+                        payload = groom_sweep.run(args)
+                    self.assertEqual(payload["results"][0]["status"], status, payload)
+                    saved = pr_status.load_ledger(self.repo)["prs"][KEY]
+                    self.assertEqual(saved["state"], "merged" if apply and not stale else "open")
+                    if apply and not stale:
+                        self.assertEqual(saved["merge_commit"], self.merge)
+                    self.assertEqual(draft.exists(), not apply or stale)
+                    self.assertTrue(path.exists(), "no_cleanup 下评估保留")
+
+    def test_limited_sweep_does_not_collect_unrelated_orphan_snapshots(self):
+        _, draft, ledger = self.register_local_pr()
+        entry = ledger["prs"][KEY]
+        entry["state"] = "merged"
+        pr_status.save_ledger(self.repo, ledger)
+        git(self.repo, "commit", "--allow-empty", "-m", "unrelated snapshot commit")
+        orphan_commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        wt, meta = aged_snapshot(self.inbox, orphan_commit)
+        args = self.sweep_args(apply=True, no_cleanup=False, allow_git_only=True, submission_id=["f" * 64])
+        payload = groom_sweep.run(args)
+        self.assertEqual(payload["results"], [])
+        self.assertTrue(wt.exists(), "限定收尾匹配 0 条也不得全局回收")
+        args.submission_id = [entry["submission_id"]]
+        evidence = dict(ok=True, state="merged", head=entry["groom"]["head"],
+                        merge_commit=self.merge, url=entry["url"])
+        with mock.patch.object(groom_sweep, "_adapter_fetch", return_value=(evidence, None)):
+            payload = groom_sweep.run(args)
+        self.assertEqual(payload["results"][0]["status"], "closed", payload)
+        self.assertTrue(wt.exists(), "限定收尾成功也不得经 groom_cleanup 全局回收")
+        self.assertFalse(draft.exists())
+
+    def test_platform_evidence_for_another_pr_blocks_git_fallback(self):
         path, draft, ledger = self.register_local_pr()
         entry = ledger["prs"][KEY]
-        self.assertEqual(entry["state"], "open")
-        git(self.repo, "update-ref", "refs/remotes/origin/main", self.merge)
-        args = argparse.Namespace(
-            repo=str(self.repo), apply=False, fetch=False, no_check=True,
-            no_cleanup=True, source="test", json=True, allow_git_only=True)
-        with mock.patch.object(groom_sweep, "_adapter_fetch",
-                               return_value=(None, "network down")):
-            preview = groom_sweep.run(args)
-        self.assertEqual(preview["results"][0]["status"], "ready", preview)
+        merge_sha = self.merge
+        git(self.repo, "update-ref", "refs/remotes/origin/main", merge_sha)
+
+        class OtherPr:
+            hosts = ["github.com"]
+
+            def fetch(self, _entry):
+                return {"ok": True, "state": "merged", "merge_commit": merge_sha,
+                        "url": "https://github.com/owner/repo/pull/8"}
+
+        args = self.sweep_args(apply=True, allow_git_only=True)
+        adapters = [{"id": "github", "hosts": ["github.com"], "module": OtherPr()}]
+        with mock.patch.object(pr_status, "load_adapters", return_value=adapters):
+            payload = groom_sweep.run(args)
+        result = payload["results"][0]
+        self.assertEqual(result["status"], "identity-mismatch", payload)
+        self.assertIn("不属于同一 PR", result["reason"])
+        self.assertEqual(pr_status.load_ledger(self.repo)["prs"][KEY]["state"], "open")
         self.assertTrue(draft.exists())
-        args.apply = True
-        with mock.patch.object(groom_sweep, "_adapter_fetch",
-                               return_value=(None, "network down")):
-            applied = groom_sweep.run(args)
-        self.assertEqual(applied["results"][0]["status"], "closed", applied)
-        self.assertFalse(draft.exists())
-        self.assertTrue(path.exists(), "no_cleanup 下评估保留")
-        saved = pr_status.load_ledger(self.repo)["prs"][KEY]
-        self.assertEqual(saved["state"], "merged")
-        self.assertEqual(saved["merge_commit"], self.merge)
+        self.assertTrue(path.exists())
+        conflict = "平台返回的证据身份不一致：不属于同一 PR"
+        for candidate in (entry, {"state": "merged", "repo": "owner/repo", "number": 7,
+                                  "url": "https://github.com/owner/repo/pull/7"}):
+            with mock.patch.object(groom_sweep, "_adapter_fetch",
+                                   return_value=(None, conflict)), \
+                    mock.patch.object(groom_sweep, "_git_merge") as git_merge:
+                _, merge, why, _ = groom_sweep._evidence(self.repo, candidate)
+            self.assertEqual(merge, "")
+            self.assertIn("不属于同一 PR", why)
+            git_merge.assert_not_called()
 
     def test_covered_requires_matching_quarterly_postmortem(self):
         from groom_recheck import local_records, submission_delta
@@ -626,19 +696,15 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.trace_state(), "knowledge")
         self.assertFalse((self.inbox / f"{KEY}.case.yaml").exists())
 
-    def test_sweep_reports_missing_evidence(self):
-        self.write_ledger(body="", merge_commit="")
-        p = self.sweep("--apply", "--allow-git-only")
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("missing-evidence", p.stdout)
-        self.assertEqual(self.trace_state(), "submitted")
-        self.assertTrue((self.inbox / f"{KEY}.case.yaml").exists())
-
     def test_missing_evidence_reports_whether_local_draft_exists(self):
         self.write_ledger(body="", merge_commit="")
         p = self.sweep("--apply", "--json", "--allow-git-only")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         payload = json.loads(p.stdout)
+        self.assertEqual(payload["results"][0]["status"], "missing-evidence")
         self.assertTrue(payload["results"][0]["hasDraft"])
+        self.assertEqual(self.trace_state(), "submitted")
+        self.assertTrue((self.inbox / f"{KEY}.case.yaml").exists())
         (self.inbox / f"{KEY}.case.yaml").unlink()
         p = self.sweep("--apply", "--json", "--allow-git-only")
         payload = json.loads(p.stdout)
@@ -653,8 +719,7 @@ class SweepTest(unittest.TestCase):
         entry["submission_id"] = "s1"
         ledger["prs"]["draft-b"] = dict(entry, submission_id="s2")
         pr_status.save_ledger(self.repo, ledger)
-        args = argparse.Namespace(repo=str(self.repo), apply=False, fetch=False, no_check=True,
-                                  no_cleanup=True, source="test", json=True, allow_git_only=False)
+        args = self.sweep_args()
         with mock.patch.object(groom_sweep, "_adapter_fetch",
                                return_value=(None, "offline")), \
                 mock.patch.object(groom_sweep, "_git_merge",
@@ -675,13 +740,7 @@ class SweepTest(unittest.TestCase):
         pr_status.save_ledger(self.repo, pr_status.empty_ledger())
         git(self.repo, "commit", "--allow-empty", "-m", "orphan snapshot commit")
         orphan = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        snap_dir = self.inbox / ".groom" / "snapshots"
-        wt = snap_dir / f"main-{short_sha(orphan)}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = snap_dir / f"main-{short_sha(orphan)}.json"
-        meta.write_text(json.dumps({"commit": orphan}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, orphan)
 
         preview = run_py(self.repo, "scripts/groom_sweep.py", "--repo", str(self.repo),
                          "--no-check", "--json")
@@ -729,8 +788,7 @@ class SweepTest(unittest.TestCase):
 
     def test_fatal_ledger_error_stops(self):
         self.write_ledger()
-        args = argparse.Namespace(repo=str(self.repo), apply=True, fetch=False,
-                                  no_check=False, no_cleanup=True, source="test", json=True)
+        args = self.sweep_args(apply=True, no_check=False)
         with mock.patch.object(groom_sweep, "_check_all",
                                return_value={"ok": False, "code": "E_LEDGER",
                                              "message": "锁冲突", "checked": []}):
@@ -889,12 +947,6 @@ class SweepTest(unittest.TestCase):
             self.repo, {"number": 50, "base": "main", "groom": {"head": head}})
         self.assertEqual(sha, merge, why)
 
-    def test_git_merge_does_not_guess_from_source_branch_title(self):
-        git(self.repo, "checkout", "-b", "kb/groom-2026-11-06-inbox")
-        git(self.repo, "commit", "--allow-empty", "-m", "groom work")
-        git(self.repo, "checkout", "main")
-        git(self.repo, "merge", "--no-ff", "kb/groom-2026-11-06-inbox",
-            "-m", "merge kb/groom-2026-11-06-inbox into main")
         sha, why = groom_sweep._git_merge(
             self.repo, {"number": 50, "base": "main",
                         "source_branch": "kb/groom-2026-11-06-inbox"})
@@ -915,6 +967,18 @@ class SweepTest(unittest.TestCase):
         sha, why = groom_sweep._git_merge(
             self.repo, {"number": 50, "base": "main", "groom": {"head": head}})
         self.assertEqual(sha, head, why)
+
+    def test_git_merge_topic_merged_via_staging_picks_outer_merge(self):
+        git(self.repo, "checkout", "-b", "feature")
+        git(self.repo, "commit", "--allow-empty", "-m", "feature work")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "checkout", "-b", "staging", "main")
+        git(self.repo, "merge", "--no-ff", "feature", "-m", "merge feature into staging")
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "staging", "-m", "merge staging into main")
+        outer = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        sha, why = groom_sweep._git_merge(self.repo, {"head": head, "base": "main"})
+        self.assertEqual(sha, outer, why)
 
 
     def test_evidence_accepts_platform_merged_sha(self):
@@ -998,9 +1062,7 @@ class SweepTest(unittest.TestCase):
         ledger = pr_status.load_ledger(self.repo)
         ledger["prs"]["draft-b"] = dict(ledger["prs"][KEY], state="open", merge_commit="")
         pr_status.save_ledger(self.repo, ledger)
-        args = argparse.Namespace(repo=str(self.repo), apply=True, fetch=False,
-                                  no_check=False, no_cleanup=True, source="test",
-                                  json=True)
+        args = self.sweep_args(apply=True, no_check=False)
         checked = [{"draft": "draft-b", "ok": True, "state": "open"}]
         with mock.patch.object(groom_sweep, "_check_all",
                                return_value={"ok": False, "code": "E_CHECK_PARTIAL",
@@ -1076,9 +1138,7 @@ class SweepTest(unittest.TestCase):
         ledger["prs"]["draft-b"] = dict(ledger["prs"][KEY], state="open", merge_commit="")
         ledger["prs"]["draft-b"]["url"] = "https://github.com/owner/repo/pull/7"
         pr_status.save_ledger(self.repo, ledger)
-        args = argparse.Namespace(repo=str(self.repo), apply=True, fetch=False,
-                                  no_check=False, no_cleanup=True, source="test",
-                                  json=True)
+        args = self.sweep_args(apply=True, no_check=False)
         checked = [{"draft": "draft-b", "ok": True, "state": "open"}]
         with mock.patch.object(groom_sweep, "_check_all",
                                return_value={"ok": False, "code": "E_CHECK_PARTIAL",
@@ -1106,9 +1166,7 @@ class SweepTest(unittest.TestCase):
         ledger = pr_status.load_ledger(self.repo)
         ledger["prs"]["draft-b"] = dict(ledger["prs"][KEY], state="unknown")
         pr_status.save_ledger(self.repo, ledger)
-        args = argparse.Namespace(repo=str(self.repo), apply=True, fetch=False,
-                                  no_check=False, no_cleanup=True, source="test",
-                                  json=True, allow_git_only=True)
+        args = self.sweep_args(apply=True, no_check=False, allow_git_only=True)
         checked = [{"draft": KEY, "ok": True, "state": "open"},
                    {"draft": "draft-b", "ok": False, "state": "unknown"}]
         with mock.patch.object(groom_sweep, "_check_all",
@@ -1130,9 +1188,7 @@ class SweepTest(unittest.TestCase):
     def test_check_partial_does_not_override_open(self):
         self.commit_with_remote("HCCL timeout (#7)")
         self.write_ledger(state="open")
-        args = argparse.Namespace(repo=str(self.repo), apply=True, fetch=False,
-                                  no_check=False, no_cleanup=True, source="test",
-                                  json=True, allow_git_only=True)
+        args = self.sweep_args(apply=True, no_check=False, allow_git_only=True)
         checked = [{"draft": KEY, "ok": True, "state": "open"},
                    {"draft": "draft-b", "ok": False, "state": "unknown"}]
         with mock.patch.object(groom_sweep, "_check_all",

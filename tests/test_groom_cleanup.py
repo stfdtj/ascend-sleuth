@@ -17,7 +17,7 @@ import groom_cleanup  # noqa: E402
 import groom_common  # noqa: E402
 from groom_cleanup import cleanup  # noqa: E402
 from groom_common import assessment_path, atomic_write_text, dump_yaml, sanitize_key, short_sha  # noqa: E402
-from tests.groom_fixtures import git, init_repo, run_py  # noqa: E402
+from tests.groom_fixtures import aged_snapshot, git, init_repo, run_py  # noqa: E402
 
 
 def _sidecar(inbox: Path, key: str, commit: str, decision="new_pattern",
@@ -131,6 +131,27 @@ class CleanupTest(unittest.TestCase):
                            cleanup_snapshot_fn=_fake)
         self.assertIn("develop", calls)
         self.assertEqual(report["deleted"]["snapshot_records"][0]["branch"], "develop")
+
+    def test_snapshot_on_slash_branch_is_found_and_removed(self):
+        _sidecar(self.inbox, "draft-a", self.commit)
+        short = short_sha(self.commit)
+        wt = self.snap_dir / f"release_v1-{short}"
+        (wt / "knowledge").mkdir(parents=True, exist_ok=True)
+        (wt / "knowledge" / "x.yaml").write_text("x", encoding="utf-8")
+        meta = self.snap_dir / f"release_v1-{short}.json"
+        meta.write_text(json.dumps({"commit": self.commit, "branch": "release/v1"}),
+                        encoding="utf-8")
+        calls = []
+
+        def _fake(repo, snapshot_dir=None, commit=None, branch="main"):
+            calls.append(branch)
+            return {"ok": True, "worktree_removed": True, "meta_removed": True}
+
+        report = self._run([_marker("draft-a", self.commit)], cleanup_snapshot_fn=_fake)
+        self.assertEqual(calls, ["release_v1"])
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["deleted"]["snapshots"], [short])
+        self.assertEqual(report["findings"], [])
 
     def test_all_branch_snapshots_are_removed(self):
         _sidecar(self.inbox, "draft-a", self.commit)
@@ -470,12 +491,7 @@ class CleanupTest(unittest.TestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "second")
         other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        wt = self.snap_dir / f"main-{short_sha(other)}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = self.snap_dir / f"main-{short_sha(other)}.json"
-        meta.write_text(json.dumps({"commit": other}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, other)
         calls = []
 
         def _fake(repo, snapshot_dir=None, commit=None, branch="main"):
@@ -522,12 +538,7 @@ class CleanupTest(unittest.TestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "second")
         other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        wt = self.snap_dir / f"main-{short_sha(other)}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = self.snap_dir / f"main-{short_sha(other)}.json"
-        meta.write_text(json.dumps({"commit": other}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, other)
         _sidecar(self.inbox, "draft-a", self.commit)
         report = self._run([_marker("draft-a", self.commit)],
                            cleanup_snapshot_fn=lambda *a, **k: {"ok": True, "worktree_removed": True})
@@ -538,12 +549,7 @@ class CleanupTest(unittest.TestCase):
         self.assertIn("orphan-snapshot-still-there", codes)
 
     def test_orphan_snapshot_kept_when_referenced(self):
-        wt = self.snap_dir / f"main-{short_sha(self.commit)}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = self.snap_dir / f"main-{short_sha(self.commit)}.json"
-        meta.write_text(json.dumps({"commit": self.commit}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, self.commit)
         _sidecar(self.inbox, "draft-a", self.commit)
         _sidecar(self.inbox, "draft-b", self.commit)
         report = self._run([_marker("draft-a", self.commit)],
@@ -581,12 +587,7 @@ class CleanupTest(unittest.TestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "second")
         other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        wt = self.snap_dir / f"main-{short_sha(other)}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = self.snap_dir / f"main-{short_sha(other)}.json"
-        meta.write_text(json.dumps({"commit": other}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, other)
 
         preview = run_py(self.repo, "scripts/groom_cleanup.py", "--repo", str(self.repo),
                          "--orphan-snapshots", "--json")
@@ -615,12 +616,7 @@ class CleanupTest(unittest.TestCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "second")
         other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
-        wt = self.snap_dir / f"main-{short_sha(other)}"
-        wt.mkdir(parents=True, exist_ok=True)
-        meta = self.snap_dir / f"main-{short_sha(other)}.json"
-        meta.write_text(json.dumps({"commit": other}), encoding="utf-8")
-        stamp = time.time() - 2 * 86400
-        os.utime(wt, (stamp, stamp))
+        wt, meta = aged_snapshot(self.inbox, other)
         _sidecar(self.inbox, "draft-a", other)
 
         report = groom_cleanup.cleanup_orphan_snapshots(self.repo, apply=True)

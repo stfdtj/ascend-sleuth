@@ -139,9 +139,12 @@ try {
   assert.equal(fail.lastStatus, 'failed')
   assert.equal(fail.lastReason, 'boom from log')
   assert.equal(fail.mergeCommit, 'aaaaaaaaaaaa')
+  assert.equal(fail.closeReady, true, '旧登记仍可按 sidecar 收尾')
+  assert.deepEqual(fail.submissionIds, [])
   assert.ok(lock, 'E2E-LOCK 有本地草稿，应保留在待本地处理')
   assert.equal(lock.lastStatus, 'failed', '没有日志的失败要从插件 lastFailure 兜底')
   assert.equal(lock.lastReason, 'ledger denied')
+  assert.equal(lock.closeReady, false, '缺合入提交不给可执行指令')
   assert.equal(data.counts.merged, 4)
   assert.equal(data.counts.pending, 2)
   assert.equal(data.counts.noDraft, 1)
@@ -170,6 +173,37 @@ try {
   assert.equal((data.cleanupEntries || []).length, 2)
   assert.equal((data.manualErrors || [])[0].draft, 'E2E-FAIL')
   assert.equal((data.manualErrors || [])[0].reason, 'manual boom')
+
+  const ledgerPath = path.join(groom, 'pr-state.json')
+  const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+  const entry = ledger.prs['E2E-FAIL']
+  entry.url += '?from=panel&owner=O\'Brien'
+  entry.groom = { head: 'b'.repeat(40), delta: 'd'.repeat(64), case_id: 'CASE-A' }
+  entry.submission_id = '1'.repeat(64)
+  ledger.prs['E2E-FAIL-2'] = { ...entry, groom: { ...entry.groom, case_id: 'CASE-B' },
+    submission_id: '2'.repeat(64) }
+  const sibling = ledger.prs['E2E-FAIL-2']
+  const loadPending = async () => {
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger))
+    const reply = await rpc('ascend-autoclose-state', { sessionId: 'test' })
+    const value = (reply.result && reply.result.value) || reply.result
+    return value.pending.find(item => item.draft === 'E2E-FAIL')
+  }
+  const batch = await loadPending()
+  assert.equal(batch.closeReady, true)
+  assert.deepEqual(batch.drafts, ['E2E-FAIL', 'E2E-FAIL-2'])
+  assert.deepEqual(batch.submissionIds, ['1'.repeat(64), '2'.repeat(64)])
+  assert.equal(batch.prHead, entry.groom.head)
+  for (const [field, value] of [['state', 'open'], ['state', 'closed'],
+    ['merge_commit', 'different'], ['submission_id', ''], ['groom', null],
+    ['groom', { ...sibling.groom, head: 'different' }],
+    ['groom', { ...sibling.groom, delta: 'different' }],
+    ['groom', { ...sibling.groom, case_id: '' }]]) {
+    const saved = sibling[field]
+    sibling[field] = value
+    assert.equal((await loadPending()).closeReady, false, `同 PR 的 ${field} 不完整或不一致`)
+    sibling[field] = saved
+  }
   console.log('dsh-sleuth-panels autoclose-failure-smoke: ok')
 } finally {
   fs.rmSync(root, { recursive: true, force: true })

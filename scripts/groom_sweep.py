@@ -144,16 +144,18 @@ def _pending_snapshots(inbox, progress, merge, keys, prs):
 
 
 def _can_resume_cleanup(root, inbox, commits):
-    from groom_cleanup import _find_snapshots, _scan_references, _snapshot_in_use
+    from groom_cleanup import _find_snapshots, _referenced_snapshot_commits, _snapshot_in_use
     from groom_common import normalize_commit
 
-    used, unreadable = _scan_references(inbox, root)
+    snapshot_base = inbox / ".groom" / "snapshots"
+    used, unreadable = _referenced_snapshot_commits(inbox, root, snapshot_base)
     if unreadable:
         return False
     for raw in commits:
         commit = normalize_commit(root, raw)
         if commit and commit not in used and any(
-                not _snapshot_in_use(base, commit) for _, base, _, _ in _find_snapshots(inbox, None, commit)):
+                not _snapshot_in_use(snap_base, commit)
+                for _, snap_base, _, _ in _find_snapshots(inbox, None, commit)):
             return True
     return False
 
@@ -237,10 +239,16 @@ def _adapter_fetch(entry: dict) -> tuple:
                         or _normalize_repo(got.get("repo"))
                         != _normalize_repo(parsed.get("repo"))
                         or (want_number and got_number and got_number != want_number)):
-                    return None, "平台返回的证据不属于同一 PR"
+                    return None, "平台返回的证据身份不一致：不属于同一 PR"
             return fetched, None
         return None, f"适配器 {adapter.get('id')} 不支持取证"
     return None, "没有匹配的取证适配器"
+
+
+def _platform_conflict(why: str) -> bool:
+    """平台证据明确属于别的 PR 或与登记身份冲突：阻断 Git 回退。"""
+    text = str(why or "")
+    return "不属于同一 PR" in text or "不采用平台证据" in text
 
 
 def _normalize_repo(value: str) -> str:
@@ -283,6 +291,30 @@ def _match_remote(root: Path, entry: dict) -> str:
     return ""
 
 
+def _first_parent_introducer(head: str, base: str, graph: dict) -> str:
+    """沿目标分支的第一父链找到把 head 带入的提交；快进返回 head 本身。
+
+    graph 是 `git rev-list --ancestry-path --parents head..base` 的父关系表。
+    第一父还不是 head 且不在表中，说明该父提交尚未包含 head，当前合并就是把 head
+    带入目标分支的引入点；内层合并（如先合入 staging 再合入 main）不在第一父链上。
+    """
+    cur, seen = base, set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        if cur == head:
+            return head
+        parents = graph.get(cur)
+        if not parents:
+            return ""
+        first = parents[0]
+        if first != head and first not in graph:
+            if any(parent == head or parent in graph for parent in parents[1:]):
+                return cur
+            return ""
+        cur = first
+    return ""
+
+
 def _git_merge(root: Path, entry: dict) -> tuple:
     """用 git 找合入提交：先按登记 head 的父子关系判断合并或快进，再按标题兜底。
 
@@ -307,43 +339,37 @@ def _git_merge(root: Path, entry: dict) -> tuple:
             branch = base.split("/", 1)[1] if prefix in ("origin", "upstream", "fork") else base
         ref = f"refs/remotes/{remote}/{branch}"
     proc = _run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], root)
+    base_commit = ""
     if proc.returncode != 0:
         if entry.get("repo"):
             return "", f"远端引用缺失：{ref}"
         # 无 repo 的调用方明确要求本地或其他 ref：保留原值。
         ref = str(entry.get("base") or "").strip()
+        resolved = _run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], root)
+        if resolved.returncode == 0:
+            base_commit = resolved.stdout.strip()
+    else:
+        base_commit = proc.stdout.strip()
     base = ref
     groom = entry.get("groom") if isinstance(entry.get("groom"), dict) else {}
     head = str(entry.get("head") or groom.get("head") or "")
-    if head:
-        if _is_ancestor(root, head, base):
-            # 只取合并提交：登记分支头之后又加的提交不能当成合入点。
-            proc = _run(["git", "rev-list", "--ancestry-path", f"{head}..{base}",
-                         "--merges"], root)
-            bringing = []
-            if proc.returncode == 0:
-                for line in proc.stdout.splitlines():
-                    sha = line.strip()
-                    if not sha:
-                        continue
-                    parents_proc = _run(["git", "rev-list", "--parents", "-n", "1", sha],
-                                        root)
-                    if parents_proc.returncode != 0:
-                        continue
-                    parents = parents_proc.stdout.split()
-                    if len(parents) < 3:
-                        continue
-                    first, others = parents[1], parents[2:]
-                    # 正常合并：head 在非第一父提交的分支上，且第一父尚未包含 head。
-                    # 快进后再合并别的分支时，第一父已经包含 head，不能把后一次合并当成本 PR 的。
-                    if _is_ancestor(root, head, first):
-                        continue
-                    if any(_is_ancestor(root, head, parent) for parent in others):
-                        bringing.append(sha)
-            if bringing:
-                return bringing[-1], ""
-            # 没有把 head 带入的合并提交，按快进合入处理，合入点就是 head 本身。
-            return head, ""
+    if head and _is_ancestor(root, head, base):
+        # 一次拿到父关系，沿目标分支第一父链找把 head 带入的提交：
+        # 普通合并返回该合入提交，快进返回 head；内层（如先合入 staging）不算。
+        base_target = base_commit or base
+        proc = _run(["git", "rev-list", "--ancestry-path", "--parents",
+                     f"{head}..{base_target}"], root)
+        if proc.returncode != 0:
+            return "", "git 无法读取合入提交的父关系"
+        graph = {}
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if parts:
+                graph[parts[0]] = parts[1:]
+        bringing = _first_parent_introducer(head, base_target, graph)
+        if bringing:
+            return bringing, ""
+        return "", "git 里找不到把登记提交合入目标分支的提交"
     number = str(entry.get("number") or "")
     if number:
         # --grep 会命中正文；这里只认提交标题，且标题必须以 (#N) / !N 结尾，
@@ -386,6 +412,8 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
     if groom_entry:
         fetched, why = _adapter_fetch(entry)
         if not fetched or not fetched.get("ok"):
+            if _platform_conflict(why):
+                return "", "", why, ""
             merge, git_why = _git_merge(root, entry)
             if merge:
                 return "", merge, None, "git"
@@ -425,6 +453,8 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
             return "", merge, None, "git"
         return "", "", git_why or "平台缺少合入提交", ""
     fetched, why = _adapter_fetch(entry)
+    if _platform_conflict(why):
+        return "", "", why, ""
     if fetched and fetched.get("ok"):
         state = str(fetched.get("state") or "").lower()
         if state in ("open", "closed"):
@@ -452,7 +482,9 @@ def _record_git_merge(root: Path, keys, merge: str, expected: dict) -> None:
             raise ValueError(f"{key} 的 PR 记录在检查后不存在")
         if (current.get("submission_id") != prior.get("submission_id")
                 or (current.get("groom") or {}).get("head") != (prior.get("groom") or {}).get("head")
-                or current.get("url") != prior.get("url")):
+                or current.get("url") != prior.get("url")
+                or str(current.get("state") or "").lower() != str(prior.get("state") or "").lower()
+                or str(current.get("merge_commit") or "") != str(prior.get("merge_commit") or "")):
             raise ValueError(f"{key} 的 PR 登记在检查后发生变化，请重新预览")
         if str(current.get("state") or "").lower() == "closed":
             raise ValueError(f"{key} 的 PR 已关闭，不写合入状态")
@@ -619,27 +651,26 @@ def run(args) -> dict:
             and any(prs[k].get("state") != "merged"
                     or str(prs[k].get("merge_commit") or "") != merge for k in keys))
         if needs_ledger_update:
-            if args.apply:
-                try:
-                    _record_git_merge(root, keys, merge, {k: prs[k] for k in keys})
-                except Exception as exc:
-                    report(keys, "failed", reason=f"登记合入状态失败：{exc}")
-                    continue
-                for key in keys:
-                    prs[key]["state"] = "merged"
-                    prs[key]["merge_commit"] = merge
-            else:
-                validation_prs = dict(prs)
-                for key in keys:
-                    validation_prs[key] = dict(prs[key], state="merged", merge_commit=merge)
-        if not args.apply and "groom" in entry:
+            validation_prs = dict(prs)
+            for key in keys:
+                validation_prs[key] = dict(prs[key], state="merged", merge_commit=merge)
+        if "groom" in entry:
             from groom_close_after_merge import submitted_records
             try:
                 submitted_records(root, inbox, keys, validation_prs,
                                   entry["url"], entry["groom"]["head"], merge)
             except (OSError, ValueError, RuntimeError) as exc:
-                report(keys, "missing-evidence", reason=str(exc))
+                report(keys, "failed" if args.apply else "missing-evidence", reason=str(exc))
                 continue
+        if needs_ledger_update and args.apply:
+            try:
+                _record_git_merge(root, keys, merge, {k: prs[k] for k in keys})
+            except Exception as exc:
+                report(keys, "failed", reason=f"登记合入状态失败：{exc}")
+                continue
+            for key in keys:
+                prs[key]["state"] = "merged"
+                prs[key]["merge_commit"] = merge
         if not args.apply:
             report(keys, "ready", merge=merge[:12])
             continue
@@ -660,6 +691,8 @@ def run(args) -> dict:
                 cmd += ["--draft-key", key]
         if args.no_cleanup:
             cmd.append("--no-cleanup")
+        if selected:
+            cmd.append("--no-global-cleanup")
         try:
             proc = _run(cmd, root)
         except subprocess.TimeoutExpired:
@@ -688,7 +721,7 @@ def run(args) -> dict:
         report(keys, status, merge=merge[:12], reason=reason)
     failed = [r for r in results if r["status"] in ("failed", "cleanup-failed")]
     orphan = None
-    if not args.no_cleanup:
+    if not args.no_cleanup and not selected:
         try:
             from groom_cleanup import cleanup_orphan_snapshots
             orphan = cleanup_orphan_snapshots(root, apply=bool(args.apply))

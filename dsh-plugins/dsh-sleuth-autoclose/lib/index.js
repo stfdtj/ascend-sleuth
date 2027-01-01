@@ -643,8 +643,6 @@ export function apply(ctx, config = {}) {
             missing: items.filter(item => item && item.status === 'missing-evidence').length,
             already: items.filter(item => item && item.status === 'already-done').length,
             orphan: { deleted: orphanDeleted, findings: orphanFindings },
-            snapshots: orphanDeleted,
-            snapshotTotal: orphanDeleted.length,
           }
           state.lastOk = payload.ok === true
           if (state.lastOk) {

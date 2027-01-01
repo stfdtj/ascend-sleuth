@@ -242,8 +242,6 @@ async function startBlocked(ctx, isBlocked, repo) {
   }), { enabled: true, repo: dir, checkOnStart: false })
   assert.equal(plugin.state.preview.total, 2)
   assert.deepEqual(plugin.state.preview.orphan.deleted, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
-  assert.equal(plugin.state.preview.snapshotTotal, 2)
-  assert.deepEqual(plugin.state.preview.snapshots, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
   assert.equal(plugin.state.preview.ready.length, 0)
   cleanupTimers()
   calls.length = 0

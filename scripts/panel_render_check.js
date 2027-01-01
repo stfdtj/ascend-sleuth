@@ -5201,6 +5201,40 @@ print(json.dumps([{'role': s(t.get('role')), 'step': s(t.get('step')), 'action':
     expect('自动收尾的链接与说明分作两个子元素，不与字符串拼接',
       !/\) \+ statusText\(item\)/.test(ascSrc)
       && !/\)\s*\+ ' · '\s*\+ \(Array\.isArray\(item\.drafts\)/.test(ascSrc))
+    {
+      const item = { draft: 'draft-a', drafts: ['draft-a', 'draft-b'], closeReady: true,
+        mergeCommit: 'a'.repeat(40), groom: true, prHead: 'b'.repeat(40),
+        url: "https://example/pull/7?from=panel&owner=O'Brien",
+        submissionIds: ['1'.repeat(64), '2'.repeat(64)] }
+      const data = { ok: true, pending: [item], plugin: { repo: "D:\\O'Brien & team\\repo" } }
+      const host = method => method === 'ascend-autoclose-state' ? data : pageHost(method)
+      let copied = ''
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+      Object.defineProperty(globalThis, 'navigator', { configurable: true,
+        value: { clipboard: { writeText(text) { copied = text } } } })
+      try {
+        await renderAsync(ascSrc, { sessionId: 'sess-1' }, host, { views, requireSlots: false })
+        const rendered = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'autoclose' }, host, { views })
+        const handlers = []
+        hookIdx = 0
+        collectHandlers(rendered.regs.find(r => r.opts.name === 'main').comp({ sessionId: 'sess-1', view: 'autoclose' }), handlers)
+        const button = handlers.find(h => h.text.includes('复制收尾指令'))
+        if (button) button.fn({})
+        expect('多草稿收尾指令带对应版本、限定清理，并安全引用 PowerShell 参数',
+          copied === "python scripts/groom_close_after_merge.py --repo 'D:\\O''Brien & team\\repo'"
+            + " --merge '" + item.mergeCommit + "' --draft-key 'draft-a' --draft-key 'draft-b'"
+            + " --pr-url 'https://example/pull/7?from=panel&owner=O''Brien' --pr-head '" + item.prHead
+            + "' --submission-id '" + item.submissionIds[0] + "' --submission-id '" + item.submissionIds[1]
+            + "' --no-global-cleanup --apply", copied)
+        item.closeReady = false
+        const blocked = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'autoclose' }, host, { views })
+        expect('缺证据或版本冲突时不提供复制收尾指令',
+          !blocked.text.includes('复制收尾指令') && blocked.text.includes('先核对登记再收尾'))
+      } finally {
+        if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor)
+        else delete globalThis.navigator
+      }
+    }
 
     // 缺视图的那一页要显式点名：默认子页由整页自己登记，拿它验不出「没接上」。
     const empty = await renderAsync(consoleSrc, { sessionId: 'sess-1', view: 'metrics' }, pageHost, { views: {} })
