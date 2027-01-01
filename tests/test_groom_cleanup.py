@@ -628,6 +628,35 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(report["deleted"]["orphan_snapshots"], [])
         self.assertTrue(wt.exists())
 
+    def test_orphan_cleanup_keeps_snapshot_when_metadata_points_to_other_branch(self):
+        (self.repo / "knowledge" / "x.yaml").write_text("x", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "second")
+        other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        short = short_sha(other)
+        old_wt = self.snap_dir / f"main-{short}"
+        old_wt.mkdir(parents=True, exist_ok=True)
+        old_meta = self.snap_dir / f"main-{short}.json"
+        old_meta.write_text(json.dumps({"commit": other, "branch": "develop"}),
+                            encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(old_wt, (stamp, stamp))
+        new_wt = self.snap_dir / f"develop-{short}"
+        new_wt.mkdir(parents=True, exist_ok=True)
+        new_meta = self.snap_dir / f"develop-{short}.json"
+        new_meta.write_text(json.dumps({"commit": other, "branch": "develop"}),
+                            encoding="utf-8")
+
+        report = groom_cleanup.cleanup_orphan_snapshots(self.repo, apply=True)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["deleted"]["orphan_snapshots"], [])
+        self.assertTrue(old_wt.exists())
+        self.assertTrue(old_meta.exists())
+        self.assertTrue(new_wt.exists())
+        self.assertTrue(new_meta.exists())
+        codes = [f["code"] for f in report["findings"]]
+        self.assertIn("snapshot-identity-mismatch", codes)
+
     # —— 日志 ——
     def test_cleanup_log_is_jsonl_with_decision_details(self):
         _sidecar(self.inbox, "draft-a", self.commit)

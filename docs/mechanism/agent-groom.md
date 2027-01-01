@@ -74,6 +74,8 @@ PR 合入后跑 `groom_sweep.py --fetch` 预览，确认后加 `--apply` 执行�
 
 无主快照清理不依赖 PR 正文标记。`groom_cleanup.py --orphan-snapshots` 只检查 `.groom/snapshots/` 中没有任何评估或工作单引用、且超过 24 小时的快照，默认只报告，加 `--apply` 才删除；`groom_sweep.py` 每轮都会执行同样的检查，计划模式只预览，`--apply` 才删。没有 PR 合入时也会清。
 
+已登记的 PR 仍先向平台核对最新提交；本地 `merge_commit` 只作平台确认合入后的候选证据。平台不可用时，git 按登记的 head 推断合入点，普通合并用父子关系确认，快进合入取 head 本身；`--allow-git-only` 才把推断结果写回台账并收尾。快照目录与元数据推算的路径不一致时保留并报告，不删除。
+
 读不出评估视为引用未知、不删快照；非终态决定与 `approval_stale` 一律保留。单条失败只保留该项并继续；非预期异常折成 `internal-error`，退出 2。
 
 顺带清可弃中间件：`.groom/runs/` 下超过 1 天的目录与文件（可重生成，1 天是为了避开在途 run）；`.groom/` 下的 `*.tmp` 与 `.groom/tmp/` 内容超过 1 天（写盘或旧轮次残留）；没有任何评估或工作单引用、且超过 1 天的无主快照；「对应评估文件已不存在且超过 7 天」的残留锁，以及评估记录已归档到 `.done/<key>/` 的残留锁（归档后锁不可能再被持有，立即清）。有评估文件的锁一律保留，`.guard.lock` 不清，`latest.json` 指向的快照不删。
@@ -200,7 +202,7 @@ history: [...]
 - 把来源记录的 `sedimented` 改回 `none`（记录缺失或外部来源时跳过）；
 - 清掉记录里那条已关闭的 PR 条目。
 
-PR 关闭不会自动删除评估或快照。关闭只结束平台侧状态；只要评估还在，快照仍被引用。撤销（`sediment_undo.py --apply`）删掉评估后会立即检查无主快照，其他情况由下一轮 `groom_sweep.py` 或手动 `groom_cleanup.py --orphan-snapshots --apply` 处理。
+PR 关闭不会自动删除评估或快照。关闭只结束平台侧状态；只要评估还在，快照仍被引用。撤销（`sediment_undo.py --apply`）删掉评估后只检查这份评估引用的快照：不再被其他评估引用才清理，不触发全局回收；其他情况由下一轮 `groom_sweep.py` 或手动 `groom_cleanup.py --orphan-snapshots --apply` 处理。
 
 诊断状态不动：撤销还原 case 的沉淀状态，已收尾的单仍是收尾状态。`reject` 与 `defer` 是「认真看过但不采纳」，草稿与评估状态留在队列里；撤销是这份草稿本身被撤回，重新沉淀会从头开始。
 

@@ -166,6 +166,38 @@ def _find_snapshots(inbox: Path, snapshot_dir, commit: str) -> list:
     return found
 
 
+def _snapshot_identity_mismatch(inbox: Path, snapshot_dir, repo: Path, commit: str,
+                                branch: str, worktree: Path, meta: Path) -> str:
+    """快照目录、元数据与按分支/提交推算出的目标必须一致；不一致返回原因。"""
+    _, expected_wt, expected_meta = _snapshot_paths(inbox, snapshot_dir, commit, branch)
+    try:
+        if expected_wt.resolve() != Path(worktree).resolve():
+            return f"目录 {Path(worktree).name} 与分支 {branch}、提交 {commit[:12]} 推算的路径不一致"
+        if expected_meta.resolve() != Path(meta).resolve():
+            return f"元数据 {Path(meta).name} 与目录 {Path(worktree).name} 不配对"
+    except OSError as exc:
+        return f"无法核对快照路径：{exc}"
+    if not Path(meta).exists():
+        return ""
+    try:
+        doc = load_json(meta) or {}
+    except Exception as exc:
+        return f"{Path(meta).name}: 读不出（{exc}）"
+    if not isinstance(doc, dict):
+        return f"{Path(meta).name}: 元数据不是对象"
+    raw_branch = str(doc.get("branch") or "").strip()
+    if raw_branch and raw_branch != branch:
+        return f"{Path(meta).name} 记录的分支 {raw_branch} 与目录 {Path(worktree).name} 不一致"
+    raw_commit = str(doc.get("commit") or "").strip()
+    if raw_commit:
+        normalized = normalize_commit(repo, raw_commit)
+        if not normalized:
+            return f"{Path(meta).name} 记录的提交无法解析：{raw_commit}"
+        if normalized != commit:
+            return f"{Path(meta).name} 记录的提交 {normalized[:12]} 与 {commit[:12]} 不一致"
+    return ""
+
+
 def _snapshot_in_use(snapshot_dir: Path, commit: str) -> bool:
     """最近一次快照就是它、且刚写不久 → 可能有别的 session 正在用，不删。"""
     latest = snapshot_dir / "latest.json"
@@ -351,6 +383,14 @@ def _delete_snapshots(inbox: Path, repo: Path, eligible, report: dict, apply: bo
             report["already_deleted"]["snapshots"].append(commit[:12])
             continue
         for actual_branch, snap_base, worktree, meta in found:
+            mismatch = _snapshot_identity_mismatch(
+                inbox, snapshot_dir, repo, commit, actual_branch, worktree, meta)
+            if mismatch:
+                report["ok"] = False
+                report["findings"].append({
+                    "severity": "error", "code": "snapshot-identity-mismatch",
+                    "message": f"{commit[:12]}（{worktree.name}）：{mismatch}——保留待查"})
+                continue
             if _snapshot_in_use(snap_base, commit):
                 report["skipped_snapshots"].append(
                     {"commit": commit[:12], "reason": "最近一次快照就是它且刚创建，可能有 session 在用"})
@@ -515,6 +555,14 @@ def _clean_orphan_snapshots(inbox: Path, repo: Path, apply: bool, report: dict,
         except OSError:
             continue
         if mtime >= cutoff:
+            continue
+        mismatch = _snapshot_identity_mismatch(
+            inbox, snapshot_dir, repo, commit, actual_branch, child, meta)
+        if mismatch:
+            report["ok"] = False
+            report["findings"].append({
+                "severity": "error", "code": "snapshot-identity-mismatch",
+                "message": f"{commit[:12]}（{child.name}）：{mismatch}——保留待查"})
             continue
         if not apply:
             report["deleted"]["orphan_snapshots"].append(commit[:12])
@@ -789,6 +837,26 @@ def cleanup_orphan_snapshots(repo: Path, apply: bool = False, snapshot_dir=None,
             report["findings"].append({
                 "severity": "error", "code": "log-write-failed",
                 "message": f"{inbox / '.groom' / 'cleanup-log.jsonl'}: {exc}"})
+    return report
+
+
+def cleanup_snapshots_for_commits(repo: Path, commits, *, inbox=None, apply: bool = True,
+                                  snapshot_dir=None, branch: str = "main",
+                                  cleanup_snapshot_fn=cleanup_snapshot):
+    """只检查给定提交名下的快照；调用方须已持有目录锁。
+
+    撤销删除评估后用它处理该评估引用的快照：仍被别的评估引用就保留，不再被引用才删。
+    不扫描其他提交的无主快照；全局清理由独立命令与定时任务负责。
+    """
+    repo = Path(repo).resolve()
+    inbox = Path(inbox) if inbox is not None else shared_inbox(repo)
+    report = _new_report(apply)
+    markers = [{"assessed_commit": str(commit)}
+               for commit in (commits or []) if str(commit or "").strip()]
+    _delete_snapshots(inbox, repo, markers, report, apply, snapshot_dir, branch,
+                      cleanup_snapshot_fn, planned_paths=())
+    report["complete"] = bool(report["ok"] and not report["findings"]
+                              and not report["skipped_snapshots"])
     return report
 
 

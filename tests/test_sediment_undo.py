@@ -67,7 +67,7 @@ def write_directory_draft(repo: Path, key: str, cid: str = "DRAFT-B") -> Path:
 
 
 def write_sidecar(repo: Path, key: str, decision: str = "new_pattern",
-                  assessment_id: str = "assess-1") -> Path:
+                  assessment_id: str = "assess-1", commit: str = "") -> Path:
     path = repo / "postmortems" / "inbox" / ".groom" / "assessments" / f"{sanitize_key(key)}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -77,7 +77,8 @@ def write_sidecar(repo: Path, key: str, decision: str = "new_pattern",
         "human_decision:\n"
         f"  decision: {decision}\n"
         "  by: 张工\n"
-        '  decided_at: "2026-11-03T09:00:00+08:00"\n',
+        '  decided_at: "2026-11-03T09:00:00+08:00"\n'
+        + (f"provenance:\n  compared_against_commit: {commit}\n" if commit else ""),
         encoding="utf-8",
     )
     return path
@@ -182,9 +183,9 @@ class SedimentUndoTest(unittest.TestCase):
     def test_apply_cleans_old_orphan_snapshot_after_assessment_deleted(self):
         key = "draft-a"
         write_flat_draft(self.repo, key, source_session="2026-11-01-demo")
-        write_sidecar(self.repo, key)
         write_trace(self.repo, "2026-11-01-demo")
         commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        write_sidecar(self.repo, key, commit=commit)
         short = commit[:12]
         snap_dir = self.inbox / ".groom" / "snapshots"
         wt = snap_dir / f"main-{short}"
@@ -193,13 +194,55 @@ class SedimentUndoTest(unittest.TestCase):
         meta.write_text(json.dumps({"commit": commit}), encoding="utf-8")
         stamp = time.time() - 2 * 86400
         os.utime(wt, (stamp, stamp))
+        git(self.repo, "commit", "--allow-empty", "-m", "unrelated commit")
+        other = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        other_wt = snap_dir / f"main-{other[:12]}"
+        other_wt.mkdir(parents=True, exist_ok=True)
+        (snap_dir / f"main-{other[:12]}.json").write_text(
+            json.dumps({"commit": other}), encoding="utf-8")
+        os.utime(other_wt, (stamp, stamp))
 
         proc, payload = self.run_undo("--draft-key", key, "--apply", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(payload["ok"])
         self.assertFalse(wt.exists())
         self.assertFalse(meta.exists())
-        self.assertIn(short, payload["snapshotCleanup"]["deleted"]["orphan_snapshots"])
+        self.assertIn(short, payload["snapshotCleanup"]["deleted"]["snapshots"])
+        self.assertTrue(other_wt.exists(), "撤销不能清理本次评估之外的快照")
+        log = (self.inbox / ".groom" / "undo-log.jsonl").read_text(
+            encoding="utf-8").strip().splitlines()
+        entry = json.loads(log[-1])
+        self.assertEqual(entry["snapshot"]["commit"], commit)
+        self.assertIn(short, entry["snapshot"]["deleted"])
+        cleanup_log = (self.inbox / ".groom" / "cleanup-log.jsonl").read_text(
+            encoding="utf-8").strip().splitlines()
+        cleanup_entry = json.loads(cleanup_log[-1])
+        self.assertEqual(cleanup_entry["mode"], "undo")
+        self.assertIn(short, cleanup_entry["deleted"]["snapshots"])
+
+    def test_undo_without_assessment_leaves_unrelated_orphan_snapshot(self):
+        key = "draft-a"
+        write_flat_draft(self.repo, key, source_session="2026-11-01-demo")
+        write_trace(self.repo, "2026-11-01-demo")
+        commit = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        snap_dir = self.inbox / ".groom" / "snapshots"
+        wt = snap_dir / f"main-{commit[:12]}"
+        wt.mkdir(parents=True, exist_ok=True)
+        (snap_dir / f"main-{commit[:12]}.json").write_text(
+            json.dumps({"commit": commit}), encoding="utf-8")
+        stamp = time.time() - 2 * 86400
+        os.utime(wt, (stamp, stamp))
+
+        proc, payload = self.run_undo("--draft-key", key, "--apply", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(wt.exists(), "没有删除评估时不应触发快照清理")
+        self.assertEqual(payload["snapshotCleanup"]["deleted"]["snapshots"], [])
+        log = (self.inbox / ".groom" / "undo-log.jsonl").read_text(
+            encoding="utf-8").strip().splitlines()
+        entry = json.loads(log[-1])
+        self.assertEqual(entry["snapshot"]["commit"], "")
+        self.assertEqual(entry["snapshot"]["deleted"], [])
 
     def test_refuses_when_pr_exists(self):
         key = "draft-a"

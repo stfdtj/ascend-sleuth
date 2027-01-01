@@ -504,8 +504,10 @@ export function apply(ctx, config = {}) {
       && item.hasDraft === false).length
     const failed = items.filter((item) => item.status === 'failed'
       || item.status === 'cleanup-failed').length
+    const orphanDeleted = (((payload.orphanCleanup || {}).deleted || {}).orphan_snapshots || []).length
     return `收尾 ${closed} · 缺合入信息 ${missing}`
-      + (noLocal ? ` · 无本地草稿 ${noLocal}` : '') + ` · 失败 ${failed}`
+      + (noLocal ? ` · 无本地草稿 ${noLocal}` : '')
+      + (orphanDeleted ? ` · 清理无主快照 ${orphanDeleted}` : '') + ` · 失败 ${failed}`
   }
 
   // 失败不是只有一句 JSON 尾巴：优先取具体草稿的 status/reason，其次 cleanup，最后才是
@@ -533,6 +535,19 @@ export function apply(ctx, config = {}) {
         draft: '',
         status: 'cleanup-failed',
         reason: String(cleanup.error || (finding && finding.message) || '').trim() || '清理未完成',
+        merge: '',
+        at: state.lastRun,
+      }
+    }
+    const orphan = payload.orphanCleanup && typeof payload.orphanCleanup === 'object'
+      ? payload.orphanCleanup : null
+    if (orphan && orphan.ok === false) {
+      const findings = Array.isArray(orphan.findings) ? orphan.findings : []
+      const finding = findings.find((item) => item && item.severity === 'error') || findings[0] || null
+      return {
+        draft: '',
+        status: 'cleanup-failed',
+        reason: String((finding && finding.message) || '').trim() || '无主快照清理未完成',
         merge: '',
         at: state.lastRun,
       }
@@ -612,21 +627,30 @@ export function apply(ctx, config = {}) {
               ? item.drafts : [item.draft]
             return { draft: drafts.find(Boolean) || '', merge: String(item.merge || '') }
           }).filter(item => item.draft)
+          const orphan = payload.orphanCleanup && typeof payload.orphanCleanup === 'object'
+            ? payload.orphanCleanup : null
+          const orphanDeleted = Array.isArray(((orphan || {}).deleted || {}).orphan_snapshots)
+            ? orphan.deleted.orphan_snapshots : []
+          const orphanFindings = Array.isArray((orphan || {}).findings) ? orphan.findings : []
+          const total = ready.length + orphanDeleted.length
           state.firstRunPending = true
           state.preview = {
             at: state.lastRun,
             apply: false,
             checked: Number(payload.checked) || 0,
-            total: ready.length,
+            total,
             ready,
             missing: items.filter(item => item && item.status === 'missing-evidence').length,
             already: items.filter(item => item && item.status === 'already-done').length,
+            orphan: { deleted: orphanDeleted, findings: orphanFindings },
+            snapshots: orphanDeleted,
+            snapshotTotal: orphanDeleted.length,
           }
           state.lastOk = payload.ok === true
           if (state.lastOk) {
             state.lastFailure = null
-            state.lastSummary = ready.length
-              ? `首次预览：将处理 ${ready.length} 项，等待确认`
+            state.lastSummary = total
+              ? `首次预览：将处理 ${total} 项，等待确认`
               : '首次预览：没有待处理项，等待确认'
           } else {
             const failure = failureOf(payload, result, text)

@@ -989,12 +989,32 @@ return {
           if (!entry) continue
           const state = String(entry.state || '').toLowerCase()
           if (state === 'closed') {
-            closedPrItems.push({
-              draft: key,
-              url: String(entry.url || ''),
-              hasDraft: draftKeys.has(key),
-              checkedAt: String(entry.checked_at || ''),
-            })
+            const url = String(entry.url || '')
+            const repo = String(entry.repo || '').toLowerCase()
+            const number = String(entry.number || '').trim()
+            let host = ''
+            try { host = new URL(url).host.toLowerCase() } catch (e) { /* 旧记录可能没有合法链接 */ }
+            const ident = (number || repo)
+              ? [host || String(entry.platform || '').toLowerCase(), repo, number].join('|')
+              : url.split(/[?#]/)[0]
+            const existing = closedPrItems.find(item => item.ident === ident)
+            if (existing) {
+              existing.drafts.push(key)
+              existing.hasDraft = existing.hasDraft || draftKeys.has(key)
+              if (String(entry.checked_at || '') > existing.checkedAt) {
+                existing.checkedAt = String(entry.checked_at || '')
+                if (url) existing.url = url
+              }
+            } else {
+              closedPrItems.push({
+                ident,
+                draft: key,
+                drafts: [key],
+                url,
+                hasDraft: draftKeys.has(key),
+                checkedAt: String(entry.checked_at || ''),
+              })
+            }
             continue
           }
           if (state !== 'merged') continue

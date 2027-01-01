@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-host.js  (sha256:0b2a241090fd)
+//   dsh-plugins/ascend-panel/panel-host.js  (sha256:bb04d0e4a1b3)
 //   dsh-plugins/ev-panel/panel-host.js  (sha256:e332ffe412b8)
 // 校验：`node scripts/build_panel_bundle.js --check`（源文件改了没重跑生成器即红）。
 //
@@ -134,7 +134,7 @@ const PANELS = [
     id: 'ascend-panel',
     build(harness) {
       return (function () {
-// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:0b2a241090fd) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-host.js (sha256:bb04d0e4a1b3) 原文开始 ----
 return {
   apply(ctx) {
     const fs = ctx.get('fs')
@@ -1126,12 +1126,32 @@ return {
           if (!entry) continue
           const state = String(entry.state || '').toLowerCase()
           if (state === 'closed') {
-            closedPrItems.push({
-              draft: key,
-              url: String(entry.url || ''),
-              hasDraft: draftKeys.has(key),
-              checkedAt: String(entry.checked_at || ''),
-            })
+            const url = String(entry.url || '')
+            const repo = String(entry.repo || '').toLowerCase()
+            const number = String(entry.number || '').trim()
+            let host = ''
+            try { host = new URL(url).host.toLowerCase() } catch (e) { /* 旧记录可能没有合法链接 */ }
+            const ident = (number || repo)
+              ? [host || String(entry.platform || '').toLowerCase(), repo, number].join('|')
+              : url.split(/[?#]/)[0]
+            const existing = closedPrItems.find(item => item.ident === ident)
+            if (existing) {
+              existing.drafts.push(key)
+              existing.hasDraft = existing.hasDraft || draftKeys.has(key)
+              if (String(entry.checked_at || '') > existing.checkedAt) {
+                existing.checkedAt = String(entry.checked_at || '')
+                if (url) existing.url = url
+              }
+            } else {
+              closedPrItems.push({
+                ident,
+                draft: key,
+                drafts: [key],
+                url,
+                hasDraft: draftKeys.has(key),
+                checkedAt: String(entry.checked_at || ''),
+              })
+            }
             continue
           }
           if (state !== 'merged') continue

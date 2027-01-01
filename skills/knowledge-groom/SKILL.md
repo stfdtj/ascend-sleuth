@@ -263,7 +263,7 @@ python3 scripts/groom_close_after_merge.py --draft-key <key> --pr-url <PR链接>
 - 清理的 `--dry-run` 只是**计划**：执行时某条 sidecar 删不掉（unlink 被占用）会让对应快照也保留，所以实际删的只会比计划少，不会多。
 - **快照的保守判据**：还被别的 sidecar 引用 → 不删；最近 30 分钟内刚建、`latest.json` 正指向它（可能有别的 session 在用）→ 跳过；目录/JSON 对不上 → 记 skipped，不写进 deleted。
 - **顺带清可弃中间件**：`.groom/runs/` 下超过 1 天的工作单目录可清（可重生成；1 天是为了避开在途 run）。`.groom/` 下的 `*.tmp` 与 `.groom/tmp/` 内容超过 1 天的也清，那是写盘或旧轮次残留。没有任何评估或工作单引用、且超过 1 天的无主快照同样清。对应 sidecar 已不存在且超过 7 天的残锁也清；评估记录已归档到 `.done/<key>/` 的立刻清。锁文件只是互斥原语，有 sidecar 的一律保留；`.guard.lock` 不清。
-- **无主快照可单独清理**：`python3 scripts/groom_cleanup.py --orphan-snapshots` 默认只报告，确认后加 `--apply`；`groom_sweep.py` 每轮都会做同样的检查。PR 关闭不会自动删除评估或快照；撤销删掉评估后会立即检查，其他情况等下一轮 sweep 或手动清理。
+- **无主快照可单独清理**：`python3 scripts/groom_cleanup.py --orphan-snapshots` 默认只报告，确认后加 `--apply`；`groom_sweep.py` 每轮都会做同样的检查。PR 关闭不会自动删除评估或快照；撤销删掉评估后只检查这份评估引用的快照，没有其他引用才清理，不触发全局回收；其他情况等下一轮 sweep 或手动清理。
 - 只留 `latest.json`（约 2 KB，记录"上一次比的是哪个 commit"）；它不随清理消失。
 - sidecar 的删除是**有代价的**：人的决定与 `human_decision_history` 不可再生，所以 `cleanup-log.jsonl` 会原样记下 `by` / `decided_at` / `note` / `applies_to_commit` 与历史条数。只有本地登记与实际合入内容核对通过后才清理。
 - 单人机器上也可以直接删整个 `.groom/`，但那会连带删掉同克隆里别人未完成的评估。

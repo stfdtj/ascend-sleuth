@@ -232,6 +232,39 @@ async function startBlocked(ctx, isBlocked, repo) {
   calls.length = 0
 }
 
+// 首次预览要把待删的无主快照算进去并列出，不能显示“没有待处理项”。
+{
+  const dir = await mkdtemp(join(tmpdir(), 'autoclose-'))
+  const plugin = await start(fakeCtx({
+    ok: true, merged: 0, results: [],
+    orphanCleanup: { ok: true, applied: false,
+      deleted: { orphan_snapshots: ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'] }, findings: [] },
+  }), { enabled: true, repo: dir, checkOnStart: false })
+  assert.equal(plugin.state.preview.total, 2)
+  assert.deepEqual(plugin.state.preview.orphan.deleted, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
+  assert.equal(plugin.state.preview.snapshotTotal, 2)
+  assert.deepEqual(plugin.state.preview.snapshots, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'])
+  assert.equal(plugin.state.preview.ready.length, 0)
+  cleanupTimers()
+  calls.length = 0
+}
+
+// 无主快照清理失败时读取 orphanCleanup.findings，而不是只显示通用失败。
+{
+  const dir = await mkdtemp(join(tmpdir(), 'autoclose-'))
+  const plugin = await start(fakeCtx({
+    ok: false, merged: 0, results: [],
+    orphanCleanup: { ok: false, applied: false, deleted: { orphan_snapshots: [] },
+      findings: [{ severity: 'error', code: 'orphan-snapshot-scan-skipped',
+        message: '评估读不出' }] },
+  }), { enabled: true, repo: dir, checkOnStart: false })
+  assert.equal(plugin.state.lastFailure.status, 'cleanup-failed')
+  assert.equal(plugin.state.lastFailure.reason, '评估读不出')
+  assert.match(plugin.state.lastSummary, /清理未完成：评估读不出/)
+  cleanupTimers()
+  calls.length = 0
+}
+
 // 不是 sweep 结果、而是 shell 自己失败时，lastFailure 记 shell-error。
 {
   const dir = await mkdtemp(join(tmpdir(), 'autoclose-'))

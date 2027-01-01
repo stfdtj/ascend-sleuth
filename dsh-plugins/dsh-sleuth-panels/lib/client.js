@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 生成物 —— 勿手改。由 `node scripts/build_panel_bundle.js` 从下列源文件拼出：
-//   dsh-plugins/ascend-panel/panel-client.js  (sha256:9c0155539d99)
+//   dsh-plugins/ascend-panel/panel-client.js  (sha256:940d9e9939bc)
 //   dsh-plugins/ev-panel/panel-client.js  (sha256:e5adac1e7d22)
 //   dsh-plugins/sleuth-console/console-client.js  (sha256:c97c1635d31c)
 //   dsh-plugins/sleuth-console/settings-client.js  (sha256:cdcb5dd40750)
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       id: 'ascend-panel',
       build(host, styles) {
         return (function () {
-// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:9c0155539d99) 原文开始 ----
+// ---- dsh-plugins/ascend-panel/panel-client.js (sha256:940d9e9939bc) 原文开始 ----
 return {
   apply(ctx) {
     const slots = ctx.get('slots')
@@ -5386,6 +5386,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         && plugin.firstRunConfirmed !== true)
       const preview = plugin && plugin.preview && typeof plugin.preview === 'object'
         ? plugin.preview : null
+      const previewOrphans = preview && preview.orphan
+        && Array.isArray(preview.orphan.deleted) ? preview.orphan.deleted : []
       // 与上方 select 的选项文案对齐：整小时显示小时，其余显示分钟。
       const intervalText = minutes => {
         const value = Number(minutes)
@@ -5608,10 +5610,19 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
           React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
             '插件已经做过预览：将处理 ' + formatCount(preview && preview.total) + ' 项。',
             '确认后才会把草稿移入已收尾区、删除评估与快照；不确认就只保留预览。'),
-          preview && Array.isArray(preview.ready) && preview.ready.length
-            ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2 } },
-                '将处理：' + preview.ready.slice(0, 5).map(item => item.draft).filter(Boolean).join('、')
-                + (preview.ready.length > 5 ? ' 等' : ''))
+          preview && ((Array.isArray(preview.ready) && preview.ready.length) || previewOrphans.length)
+            ? React.createElement(React.Fragment, null,
+                Array.isArray(preview.ready) && preview.ready.length
+                  ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2 } },
+                      '将收尾：' + preview.ready.slice(0, 5).map(item => item.draft).filter(Boolean).join('、')
+                      + (preview.ready.length > 5 ? ' 等' : ''))
+                  : null,
+                previewOrphans.length
+                  ? React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2 } },
+                      '将清理无主快照 ' + formatCount(previewOrphans.length) + ' 个：'
+                      + previewOrphans.slice(0, 5).join('、')
+                      + (previewOrphans.length > 5 ? ' 等' : ''))
+                  : null)
             : React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2 } },
                 '这次预览没有待处理项，确认后只启用自动收尾。'),
           React.createElement('div', { style: { marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
@@ -5718,7 +5729,8 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
                   React.createElement('div', { style: { marginTop: 2, fontSize: 'var(--t-sm)', color: T.text2 } },
                     (/^https?:\/\//i.test(String(item.url || ''))
                       ? React.createElement('a', { href: item.url, target: '_blank', rel: 'noreferrer', style: linkStyle }, item.url)
-                      : (item.url || '（缺 PR 链接）')) + statusText(item)),
+                      : (item.url || '（缺 PR 链接）')),
+                    statusText(item)),
                   React.createElement('div', { style: { marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
                     React.createElement('button', { type: 'button', style: { ...btnGhost, fontSize: 'var(--t-tiny)' },
                       onClick: () => copyText(closeCommand(item), item.draft) }, '复制收尾指令'),
@@ -5732,14 +5744,17 @@ body[data-ds-dark-theme] .sleu{--c-blue:#7db3fc;--c-green:#5cd68f;--c-purple:#b3
         closedPrCount ? React.createElement('div', { style: card },
           React.createElement('div', { style: { fontSize: 'var(--t-lg)', fontWeight: 700 } }, '已关闭的 PR'),
           React.createElement('div', { style: { marginTop: 4, fontSize: 'var(--t-sm)', color: T.text2, lineHeight: 1.6 } },
-            '关闭不会删除评估或快照；评估仍引用快照时保留。撤销草稿并删除评估后，下一次自动清理会删除超过 24 小时的无主快照。'),
+            '关闭不会删除评估或快照；评估仍引用快照时保留。撤销草稿并删除评估后会立即检查该快照，其他无主快照由自动清理处理。'),
           closedPrs.slice(0, 5).map(item => React.createElement('div', { key: item.draft, style: rowStyle },
-            React.createElement('div', { style: { fontWeight: 600 } }, item.draft),
+            React.createElement('div', { style: { fontWeight: 600 } },
+              Array.isArray(item.drafts) && item.drafts.length ? item.drafts.join('、') : item.draft),
             React.createElement('div', { style: { marginTop: 2, fontSize: 'var(--t-sm)', color: T.text2 } },
               (/^https?:\/\//i.test(String(item.url || ''))
                 ? React.createElement('a', { href: item.url, target: '_blank', rel: 'noreferrer', style: linkStyle }, item.url)
-                : (item.url || '（缺 PR 链接）'))
-              + ' · ' + (item.hasDraft ? '草稿仍在 inbox' : '本地无草稿')))),
+                : (item.url || '（缺 PR 链接）')),
+              ' · ' + (Array.isArray(item.drafts) && item.drafts.length > 1
+                ? item.drafts.length + ' 份草稿 · ' : '')
+              + (item.hasDraft ? '草稿仍在 inbox' : '本地无草稿')))),
           closedPrCount > 5
             ? React.createElement('div', { style: { marginTop: 6, fontSize: 'var(--t-sm)', color: T.text2 } },
                 '显示前 5 条，共 ' + formatCount(closedPrCount) + ' 条。')

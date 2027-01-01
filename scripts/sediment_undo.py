@@ -276,6 +276,8 @@ def build_plan(root: Path, inbox: Path, traces: Path, key: str,
     except Exception as exc:
         raise Refused("E_ASSESSMENT", f"评估状态文件读不了，先确认它没坏再撤销：{exc}") from exc
     human = side_doc.get("human_decision") if isinstance(side_doc.get("human_decision"), dict) else {}
+    provenance = side_doc.get("provenance") if isinstance(side_doc.get("provenance"), dict) else {}
+    snapshot_commit = str(provenance.get("compared_against_commit") or "")
     trace = {"session": "", "path": "", "from": "none", "to": "none", "action": "skip",
              "sha256": "", "warnings": []}
     session, reason, ambiguous = "", "", False
@@ -321,6 +323,7 @@ def build_plan(root: Path, inbox: Path, traces: Path, key: str,
         "root": root, "inbox": inbox, "traces": traces, "key": key,
         "draft": draft, "sidecar": sidecar, "side_doc": side_doc, "human": human,
         "sidecarSha256": sidecar_sha, "trace": trace, "pr": pr,
+        "snapshotCommit": snapshot_commit,
     }
 
 
@@ -356,6 +359,7 @@ def plan_report(root: Path, inbox: Path, plan: dict, stamp: str) -> dict:
         "draftPath": _rel(root, plan["draft"].case_path),
         "layout": plan["draft"].layout,
         "assessment": _rel(root, plan["sidecar"]) if plan["sidecar"].exists() else "",
+        "snapshotCommit": plan.get("snapshotCommit") or "",
         "trace": _trace_plan_view(plan["trace"]),
         "pr": plan["pr"],
         "undoneTo": _rel(root, inbox / UNDONE_DIR) + "/" + stamp + "-"
@@ -375,6 +379,9 @@ def describe_plan(root: Path, plan: dict, stamp: str, apply: bool,
                      + (f"（人决定 {decision}，一并清除）" if decision else ""))
     else:
         lines.append("- 评估状态文件：没有")
+    if plan.get("snapshotCommit"):
+        lines.append(f"- 快照：{plan['snapshotCommit'][:12]}"
+                     "（删除评估后若不再被其他评估引用则清理）")
     pr = plan.get("pr")
     if pr:
         checked = pr.get("checked_at") or "未记录"
@@ -404,8 +411,11 @@ def _apply_plan(root: Path, inbox: Path, traces: Path, plan: dict,
     sidecar = Path(plan["sidecar"])
     sidecar_rel = _rel(root, sidecar) if sidecar.exists() else ""
     assessment_deleted = False
-    snapshot_cleanup = {"ok": True, "deleted": {"orphan_snapshots": []},
-                        "findings": []}
+    snapshot_cleanup = {"ok": True,
+                        "deleted": {"snapshots": [], "snapshot_records": [],
+                                    "orphan_snapshots": []},
+                        "already_deleted": {"snapshots": []},
+                        "skipped_snapshots": [], "kept_reasons": {}, "findings": []}
     trace = plan["trace"]
     trace_result = {"session": trace["session"], "from": trace["from"],
                     "to": trace["from"], "written": False}
@@ -501,21 +511,20 @@ def _apply_plan(root: Path, inbox: Path, traces: Path, plan: dict,
                         + "：成功即收工；返回 E_NOT_FOUND 说明记录已经被清掉，同样不用再收工。",
                         done)
 
-            # 评估被删掉后，快照可能从「被引用」变成无主。撤销已在目录级锁里，
-            # 直接复用清理脚本的同一套引用扫描，不再嵌套拿锁；清理失败不回滚撤销。
-            try:
-                from groom_cleanup import SNAPSHOT_ORPHAN_HOURS, _clean_orphan_snapshots
-                from groom_snapshot import cleanup_snapshot
-                _clean_orphan_snapshots(
-                    inbox, root, True, snapshot_cleanup, None, "main",
-                    cleanup_snapshot, SNAPSHOT_ORPHAN_HOURS)
-                if snapshot_cleanup.get("ok"):
-                    done.append("无主快照已检查")
-            except Exception as exc:
-                snapshot_cleanup["ok"] = False
-                snapshot_cleanup["findings"].append({
-                    "severity": "error", "code": "orphan-snapshot-error",
-                    "message": f"{exc.__class__.__name__}: {exc}"})
+            # 只有这次真的删了评估，才检查这份评估引用的快照；不触发全局回收。
+            snapshot_commit = str(plan.get("snapshotCommit") or "")
+            if assessment_deleted and snapshot_commit:
+                try:
+                    from groom_cleanup import cleanup_snapshots_for_commits
+                    snapshot_cleanup = cleanup_snapshots_for_commits(
+                        root, [snapshot_commit], inbox=inbox, apply=True, branch="main")
+                    if snapshot_cleanup.get("ok"):
+                        done.append("评估引用的快照已检查")
+                except Exception as exc:
+                    snapshot_cleanup["ok"] = False
+                    snapshot_cleanup["findings"].append({
+                        "severity": "error", "code": "snapshot-cleanup-error",
+                        "message": f"{exc.__class__.__name__}: {exc}"})
 
             human = plan["human"] or {}
             pr_log = None
@@ -540,6 +549,12 @@ def _apply_plan(root: Path, inbox: Path, traces: Path, plan: dict,
                     "human_decision_at": str(human.get("decided_at") or ""),
                     "human_decision_history": len(plan["side_doc"].get("human_decision_history") or []),
                 },
+                "snapshot": {
+                    "commit": snapshot_commit,
+                    "deleted": (snapshot_cleanup.get("deleted") or {}).get("snapshots") or [],
+                    "skipped": snapshot_cleanup.get("skipped_snapshots") or [],
+                    "ok": bool(snapshot_cleanup.get("ok", True)),
+                },
                 "pr": pr_log,
             }
             _append_undo_log(inbox, log_entry)
@@ -553,7 +568,26 @@ def _apply_plan(root: Path, inbox: Path, traces: Path, plan: dict,
     warnings = list(trace.get("warnings") or [])
     for finding in snapshot_cleanup.get("findings") or []:
         if finding.get("severity") == "error":
-            warnings.append("无主快照清理未完成：" + str(finding.get("message") or ""))
+            warnings.append("快照清理未完成：" + str(finding.get("message") or ""))
+    if snapshot_cleanup.get("deleted", {}).get("snapshots") or snapshot_cleanup.get("findings"):
+        try:
+            from groom_cleanup import _append_cleanup_log
+            _append_cleanup_log(inbox, {
+                "at": now_iso(),
+                "mode": "undo",
+                "draft": plan["key"],
+                "pr": None,
+                "applied": True,
+                "deleted": snapshot_cleanup.get("deleted") or {},
+                "already_deleted": snapshot_cleanup.get("already_deleted") or {},
+                "skipped_snapshots": snapshot_cleanup.get("skipped_snapshots") or [],
+                "kept_reasons": snapshot_cleanup.get("kept_reasons") or {},
+                "findings": snapshot_cleanup.get("findings") or [],
+                "ok": bool(snapshot_cleanup.get("ok", True)),
+                "complete": bool(snapshot_cleanup.get("complete", False)),
+            })
+        except Exception as exc:
+            warnings.append("清理日志未写入：" + str(exc))
     return {
         "ok": True, "dryRun": False, "draft": plan["key"],
         "movedTo": _rel(root, moved_to),
@@ -578,9 +612,9 @@ def print_apply_result(result: dict) -> None:
     if result.get("pr") and result.get("prCleared"):
         print("- PR 记录：已清掉已关闭的 PR 记录（" + _pr_ident(result["pr"]) + "）")
     deleted_snapshots = ((result.get("snapshotCleanup") or {}).get("deleted") or {}).get(
-        "orphan_snapshots") or []
+        "snapshots") or []
     if deleted_snapshots:
-        print("- 无主快照：已清理 " + "、".join(deleted_snapshots))
+        print("- 评估引用的快照：已清理 " + "、".join(deleted_snapshots))
     print(f"- undo-log：{result['undoLog']}")
     for warning in result["warnings"]:
         print("- 注意：" + warning)

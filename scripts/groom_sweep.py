@@ -39,6 +39,13 @@ def _run(cmd, root: Path, timeout: int = 300):
                           **_SUBPROCESS_WIN_KWARGS)
 
 
+def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    if not ancestor or not descendant:
+        return False
+    proc = _run(["git", "merge-base", "--is-ancestor", ancestor, descendant], root)
+    return proc.returncode == 0
+
+
 def _check_all(root: Path) -> dict:
     """调 pr_status 刷新 open/unknown 的 PR 状态；保留错误码供调用方决定是否继续。"""
     script = root / "scripts" / "pr_status.py"
@@ -277,7 +284,7 @@ def _match_remote(root: Path, entry: dict) -> str:
 
 
 def _git_merge(root: Path, entry: dict) -> tuple:
-    """用 git 找合入提交：只认提交标题，合并提交优先，不能确认仓库就不猜。
+    """用 git 找合入提交：先按登记 head 的父子关系判断合并或快进，再按标题兜底。
 
     B 方案：内网外网都只要 git fetch 通，就能判断合入并拿到合入提交；
     平台 CLI 只在 git 匹配不到时兜底。
@@ -309,14 +316,33 @@ def _git_merge(root: Path, entry: dict) -> tuple:
     groom = entry.get("groom") if isinstance(entry.get("groom"), dict) else {}
     head = str(entry.get("head") or groom.get("head") or "")
     if head:
-        proc = _run(["git", "merge-base", "--is-ancestor", head, base], root)
-        if proc.returncode == 0:
+        if _is_ancestor(root, head, base):
             # 只取合并提交：登记分支头之后又加的提交不能当成合入点。
             proc = _run(["git", "rev-list", "--ancestry-path", f"{head}..{base}",
                          "--merges"], root)
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip().splitlines()[-1], ""
-            # fast-forward：没有合并提交时，head 本身就是合入点。
+            bringing = []
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    sha = line.strip()
+                    if not sha:
+                        continue
+                    parents_proc = _run(["git", "rev-list", "--parents", "-n", "1", sha],
+                                        root)
+                    if parents_proc.returncode != 0:
+                        continue
+                    parents = parents_proc.stdout.split()
+                    if len(parents) < 3:
+                        continue
+                    first, others = parents[1], parents[2:]
+                    # 正常合并：head 在非第一父提交的分支上，且第一父尚未包含 head。
+                    # 快进后再合并别的分支时，第一父已经包含 head，不能把后一次合并当成本 PR 的。
+                    if _is_ancestor(root, head, first):
+                        continue
+                    if any(_is_ancestor(root, head, parent) for parent in others):
+                        bringing.append(sha)
+            if bringing:
+                return bringing[-1], ""
+            # 没有把 head 带入的合并提交，按快进合入处理，合入点就是 head 本身。
             return head, ""
     number = str(entry.get("number") or "")
     if number:
@@ -330,22 +356,6 @@ def _git_merge(root: Path, entry: dict) -> tuple:
             for line in proc.stdout.splitlines():
                 sha, _, subject = line.partition("\x00")
                 if re.search(rf"\(#{number}\)\s*$|!{number}\s*$", subject):
-                    return sha.strip(), ""
-    # CodeHub 的 merge 提交可能没有编号后缀，标题是
-    # `merge <source-branch> into <target-branch>`。登记里有源分支时才按标题匹配；
-    # 有登记 head 的旧记录已经在上面的祖先检查里按提交关系确认，不靠标题猜。
-    source_branch = str(entry.get("source_branch") or entry.get("head_ref")
-                        or entry.get("head_branch") or "").strip()
-    if source_branch:
-        proc = _run(["git", "log", base, "--format=%H%x00%s",
-                     "--fixed-strings", "--grep", source_branch], root)
-        if proc.returncode == 0:
-            pattern = re.compile(
-                rf"^merge\s+(?:branch\s+)?['\"]?{re.escape(source_branch)}['\"]?"
-                rf"\s+into\s+\S+\s*$", re.IGNORECASE)
-            for line in proc.stdout.splitlines():
-                sha, _, subject = line.partition("\x00")
-                if pattern.match(subject.strip()):
                     return sha.strip(), ""
     return "", "git 里找不到合入提交（可能还没 fetch，或 PR 号匹配不到）"
 
@@ -361,6 +371,8 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
         # 身份不一致在记录 SHA、平台、git 三个分支之前拦下。
         return "", "", identity, ""
     groom_entry = isinstance(entry.get("groom"), dict)
+    merged_state = str(entry.get("state") or "").lower() == "merged"
+    local_merge = str(entry.get("merge_commit") or "") if merged_state else ""
     body = ""
     if not groom_entry:
         body = str(entry.get("body") or "")
@@ -369,11 +381,8 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
             path = Path(str(body_path))
             if path.is_file():
                 body = path.read_text(encoding="utf-8-sig", errors="replace")
-    merge = ""
-    if str(entry.get("state") or "").lower() == "merged":
-        merge = str(entry.get("merge_commit") or "")
-    if merge:
-        return ("" if groom_entry else body), merge, None, "ledger"
+    if not groom_entry and local_merge:
+        return body, local_merge, None, "ledger"
     if groom_entry:
         fetched, why = _adapter_fetch(entry)
         if not fetched or not fetched.get("ok"):
@@ -381,34 +390,40 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
             if merge:
                 return "", merge, None, "git"
             return "", "", why or git_why or "平台未确认合入，保留草稿", ""
-        if fetched.get("state") != "merged":
+        if str(fetched.get("state") or "").lower() != "merged":
             return "", "", why or "平台未确认合入，保留草稿", ""
-        merge = fetched.get("merge_commit")
-        if not merge:
-            merge, git_why = _git_merge(root, entry)
-            if merge:
-                return "", merge, None, "git"
-            return "", "", git_why or "平台缺少合入提交", ""
         head = fetched.get("head")
+        fetched_merge = str(fetched.get("merge_commit") or "")
         if not head or head != entry["groom"].get("head"):
             reason = "PR 最新提交与本地记录不一致"
-            if (not refresh_batch or not merge or not head or fetched.get("url") != entry.get("url")
-                    or not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", str(sha)) for sha in (merge, head))):
+            if (not refresh_batch or not fetched_merge or not head
+                    or fetched.get("url") != entry.get("url")
+                    or not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", str(sha))
+                               for sha in (fetched_merge, head))):
                 return "", "", reason + "，保留草稿", ""
             # 手动推送漏登记时，只认平台确认的同一 PR。旧预览授权不能用于新版本。
             from groom_close_after_merge import default_base_ref, verify_merged
             from groom_recheck import refresh_registration
-            ok, why = verify_merged(root, merge, default_base_ref(root))
+            ok, why = verify_merged(root, fetched_merge, default_base_ref(root))
             if not ok:
                 return "", "", reason + "，" + why, ""
             try:
-                updated = refresh_registration(root, entry["url"], head, merge + "^1",
-                                               merged=merge, expected=refresh_batch)
+                updated = refresh_registration(root, entry["url"], head, fetched_merge + "^1",
+                                               merged=fetched_merge, expected=refresh_batch)
             except (OSError, ValueError, RuntimeError) as exc:
                 return "", "", f"{reason}，补登记失败：{exc}", ""
             for key, item in updated.items():
                 refresh_batch[key].update(item)
-        return "", merge, None, "platform"
+        if fetched_merge:
+            return "", fetched_merge, None, "platform"
+        # 平台确认已合入且 head 与登记一致，但没有返回合入提交：本地登记过的
+        # merge_commit 可作候选，但必须先证明它确实包含这个已确认的 head。
+        if local_merge and head and _is_ancestor(root, head, local_merge):
+            return "", local_merge, None, "ledger"
+        merge, git_why = _git_merge(root, entry)
+        if merge:
+            return "", merge, None, "git"
+        return "", "", git_why or "平台缺少合入提交", ""
     fetched, why = _adapter_fetch(entry)
     if fetched and fetched.get("ok"):
         state = str(fetched.get("state") or "").lower()
@@ -423,6 +438,27 @@ def _evidence(root: Path, entry: dict, *, refresh_batch=None) -> tuple:
     if merge:
         return body, merge, None, "git"
     return "", "", git_why or why or "缺合入提交", ""
+
+
+def _record_git_merge(root: Path, keys, merge: str, expected: dict) -> None:
+    """把 git 推断的合入状态写回台账，写前按身份与版本逐条核对。"""
+    sha = pr_status.ledger_sha256(root)
+    ledger = pr_status.load_ledger(root)
+    prs = ledger.get("prs") if isinstance(ledger.get("prs"), dict) else {}
+    for key in keys:
+        current = prs.get(key)
+        prior = expected.get(key) or {}
+        if not isinstance(current, dict):
+            raise ValueError(f"{key} 的 PR 记录在检查后不存在")
+        if (current.get("submission_id") != prior.get("submission_id")
+                or (current.get("groom") or {}).get("head") != (prior.get("groom") or {}).get("head")
+                or current.get("url") != prior.get("url")):
+            raise ValueError(f"{key} 的 PR 登记在检查后发生变化，请重新预览")
+        if str(current.get("state") or "").lower() == "closed":
+            raise ValueError(f"{key} 的 PR 已关闭，不写合入状态")
+        prs[key] = dict(current, state="merged", merge_commit=merge,
+                        source="git", checked_at=now_iso())
+    pr_status.save_ledger(root, ledger, expect_sha=sha)
 
 
 def _append_log(inbox: Path, payload: dict, source: str) -> None:
@@ -516,12 +552,17 @@ def run(args) -> dict:
 
     def report(keys, status, **details):
         # 面板按提交标识过滤旧结果。待核对、失败和成功都要带上同一份标识。
-        details["hasDraft"] = any(key in local_keys for key in keys)
         if any("groom" in prs[k] for k in keys):
-            results.extend({"draft": k, "status": status, "submission_id": prs[k].get("submission_id"),
-                            **details} for k in keys)
+            results.extend({
+                "draft": k, "status": status,
+                "submission_id": prs[k].get("submission_id"),
+                "hasDraft": k in local_keys, **details,
+            } for k in keys)
         else:
-            results.append({"draft": keys[0], "drafts": keys, "status": status, **details})
+            results.append({
+                "draft": keys[0], "drafts": keys, "status": status,
+                "hasDraft": any(key in local_keys for key in keys), **details,
+            })
 
     selected = set(getattr(args, "submission_id", None) or [])
     for ident, keys in groups.items():
@@ -572,10 +613,30 @@ def run(args) -> dict:
         if snapshots and (not args.apply or args.no_cleanup or not _can_resume_cleanup(root, inbox, snapshots)):
             report(keys, "already-done", merge=merge[:12])
             continue
+        validation_prs = prs
+        needs_ledger_update = (
+            source == "git" and "groom" in entry
+            and any(prs[k].get("state") != "merged"
+                    or str(prs[k].get("merge_commit") or "") != merge for k in keys))
+        if needs_ledger_update:
+            if args.apply:
+                try:
+                    _record_git_merge(root, keys, merge, {k: prs[k] for k in keys})
+                except Exception as exc:
+                    report(keys, "failed", reason=f"登记合入状态失败：{exc}")
+                    continue
+                for key in keys:
+                    prs[key]["state"] = "merged"
+                    prs[key]["merge_commit"] = merge
+            else:
+                validation_prs = dict(prs)
+                for key in keys:
+                    validation_prs[key] = dict(prs[key], state="merged", merge_commit=merge)
         if not args.apply and "groom" in entry:
             from groom_close_after_merge import submitted_records
             try:
-                submitted_records(root, inbox, keys, prs, entry["url"], entry["groom"]["head"], merge)
+                submitted_records(root, inbox, keys, validation_prs,
+                                  entry["url"], entry["groom"]["head"], merge)
             except (OSError, ValueError, RuntimeError) as exc:
                 report(keys, "missing-evidence", reason=str(exc))
                 continue

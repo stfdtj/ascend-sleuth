@@ -18,6 +18,7 @@ fs.mkdirSync(path.join(done, 'E2E-EXTRA'), { recursive: true })
 fs.writeFileSync(path.join(inbox, 'E2E-FAIL.case.yaml'), 'cases: []\n')
 fs.writeFileSync(path.join(inbox, 'E2E-LOCK.case.yaml'), 'cases: []\n')
 fs.writeFileSync(path.join(inbox, 'E2E-CLOSED.case.yaml'), 'cases: []\n')
+fs.writeFileSync(path.join(inbox, 'E2E-CLOSED-2.case.yaml'), 'cases: []\n')
 const stateAt = '2026-11-11T09:10:00+08:00'
 fs.writeFileSync(path.join(groom, 'pr-state.json'), JSON.stringify({
   schema: 'groom-pr-state/v1',
@@ -33,6 +34,8 @@ fs.writeFileSync(path.join(groom, 'pr-state.json'), JSON.stringify({
       repo: 'example/repo', number: 4, checked_at: '2026-11-11T09:00:03+08:00' },
     'E2E-CLOSED': { state: 'closed', url: 'https://example/pull/5', platform: 'github',
       repo: 'example/repo', number: 5, checked_at: '2026-11-11T09:00:04+08:00' },
+    'E2E-CLOSED-2': { state: 'closed', url: 'https://example/pull/5', platform: 'github',
+      repo: 'example/repo', number: 5, checked_at: '2026-11-11T09:00:05+08:00' },
   },
 }))
 fs.writeFileSync(path.join(groom, 'sweep-log.jsonl'), JSON.stringify({
@@ -147,6 +150,7 @@ try {
   assert.equal(data.counts.cleanupPending, 2)
   assert.equal(data.counts.prClosed, 1)
   assert.equal((data.closedPrs || [])[0].draft, 'E2E-CLOSED')
+  assert.deepEqual((data.closedPrs || [])[0].drafts, ['E2E-CLOSED', 'E2E-CLOSED-2'])
   assert.equal((data.closedPrs || [])[0].hasDraft, true)
   assert.equal((data.noDraft || [])[0].draft, 'E2E-NODRAFT')
   assert.equal((data.closed || [])[0].cleanupComplete, false)
