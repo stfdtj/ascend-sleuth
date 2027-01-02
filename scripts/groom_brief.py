@@ -51,8 +51,16 @@ def render_brief(cases, docs):
                     or doc["content_binding"]["sha256"] != case["content_sha256"]
                     or a["check"]["target"] != case["path"]):
                 raise ValueError(f"{cid} 条目与批准不符")
-            items.append(f"- {_inline(cid)} · {LABELS[kind]}。依据见提交文件 "
-                         f"{_inline(case['path'])} 的 source 和 sample_log。")
+            if a.get("causal_issues") or a.get("quote_issues") or not a.get("source_refs"):
+                raise ValueError(f"{cid} 缺少已核对的条目依据")
+            refs = "、".join(str(n) for n in a["source_refs"] if type(n) is int)
+            samples = len(case["case"].get("sample_log") or [])
+            location = (f"sample_log 第 1 至 {samples} 条" if samples > 1 else
+                        "sample_log 第 1 条" if samples else "暂无回放样本")
+            items.append(f"- {_inline(cid)} · {LABELS[kind]}。见 {_inline(case['path'])} "
+                         f"的 source，{location}。本地原文编号 {refs}。")
+            if a.get("causal_questions"):
+                questions.append(f"- {_inline(cid)} 已确认本次适用范围，请复核原因与处置条件。")
             if not a["check"]["verified"]:
                 questions.append(f"- {_inline(cid)} 仍待核实，不参与诊断匹配。")
             for hit in a["check"]["hits"]:
@@ -83,6 +91,9 @@ def render_brief(cases, docs):
             choice = _choice(a["proposed_novelty"], a.get("candidate_case"))
             reason = _inline(a["rationale"]).rstrip("。")
             items.append(f"- {label} · 比对建议{choice}。{reason}。最终选择{final}。")
+        # 本地疑点可能含原文、路径或型号，不把模型的原句写进公开简报。
+        if a.get("causal_questions"):
+            questions.append(f"- {label} · 已经人工确认。请评审复查证据是否支持当前的归因和处置范围。")
         for gap in a.get("uncertainties", []):
             reason = _inline(gap["reason"]).rstrip("。")
             impact = _inline(gap["impact"]).rstrip("。")

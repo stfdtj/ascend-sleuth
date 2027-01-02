@@ -120,8 +120,8 @@ def _check_actions(actions, where, problems):
         problems.append(f"{where}: actions 应为非空列表")
         return
     for i, action in enumerate(actions, 1):
-        if not isinstance(action, dict) or not action.get("do"):
-            problems.append(f"{where}: actions 第 {i} 条缺 do")
+        if not isinstance(action, dict) or not isinstance(action.get("do"), str) or not action["do"].strip():
+            problems.append(f"{where}: actions 第 {i} 条缺 do 或内容不是非空字符串")
             continue
         if action.get("severity") not in SEVERITIES:
             problems.append(

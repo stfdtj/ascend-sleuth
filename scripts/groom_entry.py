@@ -11,7 +11,7 @@ from groom_common import (
     ENTRY_WRITES, assessment_path, draft_source_sha, find_drafts, groom_domains,
     load_assessment, load_yaml, now_iso, repo_root, run_git, shared_inbox,
 )
-from groom_signature import LABELS, changed_inputs, content_sha, inspect_entry, local_record, read_entry
+from groom_signature import LABELS, changed_inputs, content_sha, inspect_entry, local_record, read_entry, require_review
 from groom_status import require_current
 from promote_entry_draft import promote
 
@@ -73,6 +73,7 @@ def execute(root, key, apply):
         raise ValueError("未批准，或草案、复盘、审核结果已有变化")
     base = require_current(root, inbox, key)
     if decision == "unchanged":
+        require_review(doc, draft)
         target = root / doc["assessment"]["check"]["target"]
         if not target.is_file() or content_sha(load_yaml(target)) != human["content_sha256"]:
             raise ValueError("原条目已变化或不存在，请重新审核")

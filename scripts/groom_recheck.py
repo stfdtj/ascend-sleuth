@@ -25,10 +25,11 @@ import sys
 from pathlib import Path
 
 from _lexical import tokens_of
+from groom_causality import REVIEW_SCHEMA
 from groom_common import (
     ENTRY_WRITES, SET_LIKE_FIELDS, canonical_case_content, canonical_content_sha, dump_json,
     case_fingerprint, draft_cases, find_drafts, is_ancestor, load_assessment, normalize_commit,
-    now_iso, repo_root, run_git, shared_inbox, stable_sha,
+    now_iso, repo_root, run_git, shared_inbox, stable_sha, sha256_full,
 )
 from _cli import main_entry
 
@@ -406,6 +407,55 @@ def _missing_entries(repo, head, cases):
     return sorted(related)
 
 
+def _report_keys(records):
+    from groom_common import groom_domains
+    domains = groom_domains()
+    default = next(d["name"] for d in domains if d.get("default"))
+    policies = {d["name"]: d["groom"]["report"] for d in domains}
+    return {r["draft"] for r in records
+            if policies.get(r.get("domain") or default) == "covered"}
+
+
+def _local_evidence(repo, base, head, records):
+    """硬件配套复盘不能改名提交，也不能冒用同批软件案例的季度复盘路径。"""
+    entries = [r for r in records if r.get("schema") == "groom-entry-pr/v1"]
+    if not entries:
+        return False
+    keys = _report_keys(records)
+    hashes = {r["report_hash"] for r in entries if r.get("report_hash")}
+    paths = run_git(["diff", "--no-renames", "--name-only", "-z", base, head], cwd=repo)
+    for path in paths.stdout.split("\0"):
+        if path.startswith("postmortems/") and not (
+                re.fullmatch(r"postmortems/\d{4}-Q[1-4]/[^/]+\.md", path) and Path(path).stem in keys):
+            return True
+        if hashes and path.lower().endswith(".md"):
+            content = run_git(["show", f"{head}:{path}"], cwd=repo, check=False)
+            if not content.returncode and sha256_full(content.stdout.lstrip("\ufeff")) in hashes:
+                return True
+    return False
+
+
+def _entry_conflicts(changes, markers):
+    """分别批准的条目也可能合在一个提交里。用提交内容重新双向回放。"""
+    from itertools import combinations
+    from promote_entry_draft import replay_pairs
+    approved = {r["target_path"]: set(r.get("reviewed_hits") or []) for r in markers
+                if r.get("schema") == "groom-entry-pr/v1"}
+    for left, right in combinations((c for c in changes if c.get("entry")), 2):
+        if Path(left["path"]).parts[1] != Path(right["path"]).parts[1]:
+            continue
+        a, b = left["case"], right["case"]
+        try:
+            if re.sub(r"\s+", "", a["signature"]["primary"]) == re.sub(r"\s+", "", b["signature"]["primary"]):
+                yield f"{left['id']} 和 {right['id']} 的主签名相同，请核对后分开处理"
+                continue
+            seen = approved.get(left["path"], set()) & approved.get(right["path"], set())
+            if set(replay_pairs(a, b)) - seen:
+                yield f"{left['id']} 和 {right['id']} 有未经双方核对的交叉命中，请一起重审"
+        except (KeyError, AttributeError, TypeError, re.error):
+            yield "无法回放提交中的签名，请检查条目和样本"
+
+
 def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
           post_merge: bool = False):
     findings = []
@@ -467,9 +517,19 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
     changed_cases = _changed_cases(repo, base, head)
     for cid in _missing_entries(repo, head, changed_cases):
         add("error", "missing-related-entry", f"related_entries 指向未入库条目 {cid}，请核对依赖")
-    if any(m.get("domain") for m in valid_markers) and run_git(
-            ["diff", "--name-only", base, head, "--", "postmortems/inbox"], cwd=repo).stdout:
-        add("error", "local-evidence", "本地草稿与配套复盘不能提交，请移出 postmortems/inbox 的改动")
+    entries = {c["id"] for c in changed_cases if c.get("entry")}
+    software = [c for c in changed_cases if not c.get("entry")]
+    if entries and software and not post_merge:
+        linked = {rid for c in software for rid in c["case"].get("related_entries", [])
+                  if isinstance(rid, str)}
+        if entries - linked or any(not entries.intersection(c["case"].get("related_entries", []))
+                                   for c in software):
+            add("error", "unrelated-domains", "独立的案例和条目请分开提 PR，合提须由 related_entries 明确关联")
+    if entries and not post_merge:
+        for reason in _entry_conflicts(changed_cases, valid_markers):
+            add("error", "entry-conflict", reason)
+    if _local_evidence(repo, base, head, valid_markers):
+        add("error", "local-evidence", "本地草稿与配套复盘不能提交，仅保留已批准的软件季度复盘")
     if not post_merge:
         for path, reason in _postmortem_issues(repo, base, head):
             add("error", "no-increment", f"{path}：{reason}", path=path)
@@ -500,6 +560,12 @@ def _check(body, repo: Path, base_ref: str, head_ref: str, enforce_marker: bool,
             add("error", "category-mismatch",
                 f"{case['id']} 的评估分类与提交内容不一致，不能据此缩小复核范围。",
                 case=case["id"])
+        # 已合入的旧 PR 仍可按当时的批准收尾。新提交必须有单案例审核结论。
+        if (not post_merge and marker.get("human_decision") in ("new_pattern", "variant", *ENTRY_WRITES)
+                and (marker.get("causal_review") != "supported"
+                     or marker.get("causal_schema") != REVIEW_SCHEMA)):
+            add("error", "causal-review-required",
+                f"{case['id']} 缺少通过的单案例因果审核，请重跑 groom 并重新登记。", case=case["id"])
         covered_ids.add(id(marker))
         if marker.get("assessed_content_sha256") != case["content_sha256"]:
             add("error", "content-mismatch",
@@ -599,7 +665,7 @@ def default_base(root: Path) -> str:
         return "origin/main"
 
 
-def local_record(inbox, draft, final_id=""):
+def local_record(inbox, draft, final_id="", *, closing=False):
     """按批准时的内容复核，记录原始草稿及配套材料，避免旧 PR 清掉新版草稿。"""
     from groom_record import assessment_record
     doc = load_assessment(inbox, draft.key)
@@ -611,7 +677,10 @@ def local_record(inbox, draft, final_id=""):
     human = doc.get("human_decision") or {}
     if human.get("decision") in ("variant", "covered"):
         final_id = final_id or human.get("candidate_case")
-    record = assessment_record(doc, final_id)
+    # 只有已合入的旧登记按原格式重算。收尾仍须逐项比对旧 submission_id。
+    assessment = doc.get("assessment") or {}
+    legacy = closing and "causal_review" not in assessment and "source_hashes" not in assessment
+    record = assessment_record(doc, final_id, legacy=legacy)
     if record["proposed_novelty"] not in CLASSIFICATIONS - {"ambiguous"}:
         raise ValueError(f"{draft.key} 缺少具体推荐，请重新评估后再登记")
     if (record["draft"] != draft.key or record["human_decision"] not in ("new_pattern", "variant", "covered")
@@ -624,6 +693,10 @@ def local_record(inbox, draft, final_id=""):
             or canonical_content_sha(cases[0]) != record["assessed_content_sha256"]
             or (doc.get("source_sha256") and doc["source_sha256"] != stable_sha(files[:2]))):
         raise ValueError(f"{draft.key} 草稿或配套复盘在评估后有变化，请重评")
+    if not legacy and human.get("decision") in ("new_pattern", "variant"):
+        from groom_causality import promotion_issue
+        if issue := promotion_issue(doc, draft.case_path, cases[0], closing=closing):
+            raise ValueError(f"{draft.key} {issue}，请重评")
     record["files_sha256"] = stable_sha(files)
     return record
 
@@ -647,14 +720,13 @@ def submission_delta(root, base, head, records):
     if diff.returncode:
         raise GitReadError(f"读取提交差异失败：{diff.stderr.strip()}")
     fields = diff.stdout.split("\0")
-    if any(r.get("domain") for r in records) and any(
-            path.startswith("postmortems/inbox/") for path in fields[1::2]):
+    if _local_evidence(root, base, head, records):
         raise ValueError("本地草稿和配套复盘不能提交")
     changed = {path: meta for meta, path in zip(fields[::2], fields[1::2])
                if _knowledge_file(path)
                or re.fullmatch(r"postmortems/\d{4}-Q[1-4]/[^/]+\.md", path)}
     keys = {r["draft"] for r in records}
-    report_keys = {r["draft"] for r in records if r.get("schema") != "groom-entry-pr/v1"}
+    report_keys = _report_keys(records)
     reports = set()
     for path, meta in changed.items():
         if meta[-1] not in "AM":

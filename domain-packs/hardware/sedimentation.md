@@ -24,11 +24,13 @@
 
 - **物理层（保留）**：光模块在位/温度/访问、端口 link down、线缆/PCIe AER、交换板/Fabric/retimer、UB 平面、供电与芯片 RAS。动作是隔离、更换、重插、停机、保留现场。
 - **传输层（需物理证据）**：RoCE/UB 的 CQE、闪断、重传。必须同时有链路计数器、光模块或对端日志指向物理层，才作为硬件条目；否则按软件排查。
-- **会话/算法层（不进硬件域）**：socket/notify 超时、ranktable、rank 参数、算法选择（SoleMeshConcur）、AIV 展开、端口绑定、Mooncake、ReduceScatter 等。动作是环境变量、配置、版本或参数修改——归软件 case 或先验层 known-issue；需要指回硬件时用 `related_entries`。
+- **会话与算法层**包括 socket/notify 超时、ranktable、rank 参数和算法选择（SoleMeshConcur）。AIV 展开、端口绑定、Mooncake 和 ReduceScatter 等也不进硬件域。
+  如果处置是修改环境变量、配置、版本或参数，归软件 case 或先验层 known-issue。需要指回硬件时用 `related_entries`。
 
 动作写不成「隔离/更换/重插/停机/保留现场」时，先按软件 case 或 known-issue 沉淀，不要为了凑设备面条目硬放进来。
 
-case 与条目同一次沉淀产出时放**同一个 PR**；只有 case 时，`root_cause` 里写清跨面结论。
+软件案例和硬件条目默认分开提 PR。只有软件案例通过 `related_entries` 引用本次变更的条目，且双方都获批时，才放入同一 PR。
+引用未入库的条目时先核对该条目，缺少依赖只暂缓相关改动。软件复盘用 `<id>.md`，硬件复盘用 `<id>-postmortem.md`，后者只在本地保留。
 
 **采集命令以 `references/tools/` 为权威**：平台语法差异（如 950 的 `hccn_tool` 三段式）写进工具词条；条目只在要跑的命令清单本身不同时用 `variants`，同一命令的不同写法不要每个条目抄一份。
 没有条目又该有的，记一条「缺条目」信号（evolve-check）。
@@ -52,5 +54,7 @@ python3 scripts/promote_entry_draft.py postmortems/inbox/<id>.entry.yaml
 
 `--check` 只校验，去掉后写入 `knowledge/hardware/<层级>/<id>.yaml`。与既有条目主签名相同会被拒绝，先核对修订目标。
 脚本还用草案签名匹配在库样本，再用在库签名匹配草案样本。交叉命中时核对告警码和处置条件。不同告警码可能共用一段告警描述，不能据此自动合并。
+
+试检和写入都会拒绝把原来待核实的条目改为 `verified: true`。涉及数据丢失风险时，默认处置和平台分支都只允许「停训练、保留现场、通知负责人」。
 
 修订已有目标时加 `--update`，提供完整条目，保留其他平台的差异。通过 Groom 修订时，草案顶层用 `draft.update` 指明原编号。写完按知识修改流程开 PR，索引由主干重建。

@@ -70,6 +70,36 @@ def _prepare_temp(root: Path, domain_name: str, draft_doc: dict, target_rel: str
     return tmp
 
 
+STOP = "停训练、保留现场、通知负责人"
+
+
+def risky(data):
+    if isinstance(data, dict):
+        return data.get("severity") == "data-loss-risk" or any(risky(v) for v in data.values())
+    return isinstance(data, list) and any(risky(v) for v in data)
+
+
+def _policy_error(case, target, update):
+    """独立试检、Groom 试检和最终写入共用。"""
+    before = {}
+    if update:
+        previous = yaml.safe_load(target.read_text(encoding="utf-8"))
+        records = previous.get("cases") if isinstance(previous, dict) else None
+        if not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict):
+            return "修订目标必须包含且只包含一条记录"
+        before = records[0]
+        if (before.get("id"), before.get("category")) != (case["id"], case["category"]):
+            return "修订目标的编号或层级不符"
+        if before.get("verified") is False and case["verified"] is True:
+            return "原条目待核实，不能通过草案升格改为 verified: true"
+    if risky(case) or risky(before):
+        for branch in [case, *(case.get("variants") or [])]:
+            for action in branch.get("actions", []):
+                if action.get("severity") != "data-loss-risk" or action.get("do") != STOP:
+                    return f"高风险条目只允许以下处置：{STOP}"
+    return None
+
+
 def replay_pairs(left, right):
     """每个方向、每个分支只报告首个命中的样本编号，不输出现场日志。"""
     for matcher, sampled in ((left, right), (right, left)):
@@ -138,6 +168,8 @@ def promote(draft_path: Path, root: Path, domain_name: str, *, check_only=False,
         for p in problems:
             print(f"  ✗ {p}", file=sys.stderr)
         return 1
+    if error := _policy_error(case, target, update):
+        return _fail(error)
     dup = [w for w in warnings if "signature.primary 相同" in w]
     if dup and not allow_duplicate:
         if report is not None:
